@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "scripts": {
+    "seguimiento.py": {"aplicar": "--aplicar", "reservados": ["--enviar"], "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"]},
+    "consulta.py": {"aplicar": null},
+    "publicar.py": {"aplicar": "siempre"}
+  }
+}

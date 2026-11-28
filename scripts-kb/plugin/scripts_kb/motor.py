@@ -1,0 +1,288 @@
+"""Costura con el motor: TODA llamada al motor que hacen estas herramientas pasa por acá, una función cada una.
+
+Cada función dice de dónde sale lo que usa, con la versión del motor contra la que se probó (CONTRATO.md §8):
+
+- PÚBLICA: figura en `API_PLUGINS.md` o en el docstring de `bot/plugins.py` como función de los motores para plugins.
+- VISTA: no figura en esos documentos, pero es un nombre sin guion bajo que el propio motor usa para lo mismo; el
+  borrador de pedido para declararla pública está en CONTRATO.md §8.
+- ESPERA AL MOTOR: la API no existe; la función rehúsa con un mensaje claro y el pedido está en CONTRATO.md §8.
+
+Las importaciones del motor son diferidas para que el paquete cargue aunque falte una pieza: lo que falta se rehúsa
+al usarlo, no al importar. Las pruebas sin motor reemplazan estas funciones; las pruebas contra el motor real las usan.
+"""
+import hashlib
+import mimetypes
+import os
+from pathlib import Path
+import tempfile
+
+
+class NoDisponible(RuntimeError):
+    """El motor todavía no ofrece esto, o no lo ofrece en este momento. El texto lo dice."""
+
+
+def config_funcion(nombre):
+    """PÚBLICA: `config.config_funcion` (bot/plugins.py, «como DATOS: un JSON por función»)."""
+    from bot import config
+    return config.config_funcion(nombre) or {}
+
+
+def ruta_estado(nombre):
+    """Archivo de estado propio de estas herramientas, en el volumen de datos del bot.
+    PÚBLICA: `config.DATA_DIR` (la misma carpeta donde el motor guarda los suyos)."""
+    from bot import config
+    return config.DATA_DIR / "scripts_kb" / nombre
+
+
+def sesion_nominal(ctx):
+    """True si quien pide es una persona con sesión abierta, en su chat privado.
+    PÚBLICA: `Ctx.nivel1()` y `Ctx.private_channel` (bot/broker.py, lo que todo plugin recibe)."""
+    return bool(ctx.nivel1() and ctx.private_channel)
+
+
+def raiz_clon(ctx):
+    """La carpeta con los clones del KB de la persona. VISTA: `workspace.user_root` (la usa el runner del catálogo
+    para confinar las rutas de una operación)."""
+    from bot import workspace
+    return workspace.user_root(ctx.user.login).resolve()
+
+
+def repos_de(ctx):
+    """Repos del KB que la persona tiene clonados y que el bot conoce. No inventa acceso: si el forge no le dio el
+    repo, la carpeta no existe. VISTA: `config.repo_conocido` (el predicado con que el motor decide qué repo existe)."""
+    from bot import config
+    raiz = raiz_clon(ctx)
+    if not raiz.is_dir():
+        return []
+    return sorted(p.name for p in raiz.iterdir()
+                  if p.is_dir() and not p.name.startswith(".") and (p / ".git").exists() and config.repo_conocido(p.name))
+
+
+async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
+    """Corre un script del KB desde el clon de la persona, con su credencial de Odoo. Devuelve (rc, salida).
+
+    PÚBLICA: `broker.ejecutar_toolbelt(ctx, repo, rel, argv, aplicar, deps=, al_correr=)` (bot/plugins.py la nombra
+    entre las funciones públicas de los motores). Probado contra el motor (CONTRATO.md §8):
+    (a) no exige que el script esté en el catálogo: corre cualquier ruta del clon; la política de qué corre es nuestra
+        (contrato.py);
+    (b) antes de correr sincroniza el repo y sus `deps` (árbol limpio o no corre), exige sesión de nivel 1, el servicio
+        Odoo y la credencial de Odoo de la persona, y confina las rutas de los argumentos a su workspace o a la carpeta
+        del turno;
+    (c) reserva solo `--apply` (lo agrega con `aplicar=True`, y descarta en silencio un `--apply` que venga en argv):
+        un `--aplicar` en argv llega tal cual al script. Por eso el ensayo nunca lo lleva (contrato.validar_argv lo
+        rechaza) y la aplicación lo agrega acá, después de la tarjeta.
+    """
+    from bot import broker
+    corrida = {}
+
+    def al_correr(rc, salida):
+        corrida.update(rc=rc, salida=salida)
+
+    respuesta = await broker.ejecutar_toolbelt(ctx, repo, script, list(argv), bool(aplicar), deps=tuple(deps),
+                                               al_correr=al_correr)
+    if "rc" not in corrida:
+        # No llegó a correr: el motor explica por qué (repo sin sincronizar, árbol sucio, sin credencial, ruta fuera).
+        raise NoDisponible(broker.texto_de(respuesta)[:600])
+    if corrida["rc"] == 1 and corrida["salida"] == "timeout":
+        # El runner lo cortó por tiempo: su texto dice que, si escribía, no se sabe si llegó. Se conserva ese texto.
+        return 1, broker.texto_de(respuesta)
+    return corrida["rc"], corrida["salida"]
+
+
+def consumir_aprobacion(ctx, tool, args):
+    """La huella que la persona aprobó en la tarjeta de esta llamada, o vacío.
+    PÚBLICA: `Ctx.consumir_aprobacion(nombre_corto, args)`: la deja la política del turno con la huella de
+    `Tool.huella` cuando la tool declara `con_huella` (agent.py y core.aplicar_pendiente)."""
+    return ctx.consumir_aprobacion(tool, args)
+
+
+def tapar(texto):
+    """PÚBLICA para el motor de resultados: `redaccion.tapar_vivos` (lo aplican broker._ok/_err)."""
+    from bot import redaccion
+    return redaccion.tapar_vivos(texto)
+
+
+def resultado(texto, error=False, publico=None):
+    """El resultado de tool del motor. PÚBLICA: `broker._ok` / `broker._err` (la excepción documentada de resultado);
+    `publico` es lo que ve la persona fuera del modelo (`broker.texto_publico`: «Un plugin opta por texto público»)."""
+    from bot import broker
+    if error:
+        r = broker._err(texto)
+        if publico:
+            # `texto_publico` lee `publico` también en un error: el cierre de una aprobación diferida lo muestra entero
+            # («❌ Hubo un error al aplicarlo: …») en lugar del genérico. Pasa por el mismo filtro de secretos que _ok.
+            r["publico"] = broker._ok(publico)["content"][0]["text"][:1500]
+        return r
+    return broker._ok(texto, publico=publico) if publico else broker._ok(texto)
+
+
+def auditar(evento, ctx, **datos):
+    """VISTA: `audit.log(evento, login, canal=, ...)` (la usan el motor y los plugins para su auditoría)."""
+    from bot import audit
+    audit.log(evento, ctx.user.login, canal=ctx.canal, **datos)
+
+
+def catalogo():
+    """El catálogo de operaciones (`toolbelt.json`) tal como está escrito. PÚBLICA: `config.config_funcion("toolbelt")`.
+
+    El motor valida el catálogo entero y, si no vale, no ofrece sus tools; acá se lee la misma fuente y cada
+    herramienta valida la entrada que usa (catalogo.py). Las claves propias de estas herramientas (`recibe_lote`,
+    `entrega`, `fijos`, `reservados_extra`, `aplicar`, `corrige`) el motor las ignora."""
+    return config_funcion("toolbelt")
+
+
+def carpeta_del_turno(ctx):
+    """Carpeta de trabajo de ESTE turno (0700), la misma que usa el runner del catálogo para los archivos intermedios.
+
+    VISTA: `Ctx.trabajo_tmp` es el atributo público del contexto donde el motor guarda esa carpeta; si está vacío se
+    crea como la crea el motor (`broker._tmp_turno`: mkdtemp con prefijo `toolbelt-turno-`, permisos 0700). El runner
+    del catálogo acepta rutas de argumentos dentro de ella."""
+    if not getattr(ctx, "trabajo_tmp", ""):
+        d = Path(tempfile.mkdtemp(prefix="toolbelt-turno-"))
+        os.chmod(d, 0o700)
+        ctx.trabajo_tmp = str(d)
+    return Path(ctx.trabajo_tmp)
+
+
+def _tipo_por_firma(ruta):
+    with open(ruta, "rb") as f:
+        cabeza = f.read(16)
+    if cabeza.startswith(b"%PDF"):
+        return "application/pdf"
+    if cabeza.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if cabeza.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if cabeza[:4] == b"RIFF" and cabeza[8:12] == b"WEBP":
+        return "image/webp"
+    if cabeza[4:8] == b"ftyp" and cabeza[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim", b"heis"):
+        return "image/heic"
+    if cabeza.startswith(b"OggS"):
+        return "audio/ogg"
+    return mimetypes.guess_type(str(ruta))[0] or "application/octet-stream"
+
+
+async def lote_de(ctx, lote_id):
+    """El estado del lote del bot y sus archivos, tal cual: (estado, [(item, tipo, ruta_local)]). Sin lógica de lote:
+    qué se arma, se agrega, se quita o se cierra lo decide el script de lotes del KB.
+
+    PÚBLICA: `bot.lotes.lote_ver(lote_id)` (API_PLUGINS.md, «Material y conversación»). Devuelve el dict del lote:
+    `login`, `estado`, `extra` e `items` (`{"tipo": "foto" | "audio" | "texto", "ruta", "sha256", ...}`). Pasan los ítems
+    con archivo (foto, que incluye un PDF que entra por la terminal, y audio), en su orden; el tipo real se lee de la
+    firma. Solo dos guardas, las del motor: el lote es de quien lo pide, y uno descartado no se retoma."""
+    from bot import lotes
+    try:
+        lote = lotes.lote_ver(lote_id)
+    except lotes.LoteError as exc:
+        raise NoDisponible(str(exc)) from None
+    if lote.get("login") != ctx.user.login:
+        raise NoDisponible("Ese lote no es tuyo.")
+    if (lote.get("extra") or {}).get("descartado"):
+        raise NoDisponible("Ese lote se descartó: mandá de nuevo el material.")
+    archivos = []
+    for item in lote.get("items") or []:
+        if item.get("tipo") not in ("foto", "audio") or not item.get("ruta"):
+            continue
+        ruta = Path(item["ruta"])
+        archivos.append((item["tipo"], _tipo_por_firma(ruta), ruta))
+    return lote.get("estado", ""), archivos
+
+
+async def correr_como_servicio(tarea, archivo_resultado):
+    """Corre una tarea aprobada sin una persona, con una identidad de servicio. Devuelve (rc, salida, cambios).
+    ESPERA AL MOTOR: el motor no corre un script sin la sesión de una persona (identidad de servicio, CONTRATO.md §8).
+    Hasta entonces ninguna tarea corre."""
+    raise NoDisponible("Correr un script sin una persona espera al motor (identidad de servicio).")
+
+
+async def tareas_declaradas(repos):
+    """{repo: {nombre: declaración}} de `apps/bot/tareas.json` de cada repo, leído del clon del servicio.
+    ESPERA AL MOTOR: sin identidad de servicio no hay un clon propio del bot para leerlo (CONTRATO.md §8)."""
+    raise NoDisponible("Leer las tareas declaradas espera al motor (identidad de servicio).")
+
+
+def salas_de_flujo():
+    """{slug: carpeta} de las salas ACTIVAS de los flujos que habilita el perfil: a qué sala puede avisar una tarea.
+    PÚBLICA: `plugins.flujos_sala_vigentes()` y `plugins.salas_de_flujo(flujo)` (API_PLUGINS.md, salas de flujo)."""
+    from bot import plugins
+    salas = {}
+    for flujo in plugins.flujos_sala_vigentes():
+        for sala in plugins.salas_de_flujo(flujo.nombre).values():
+            if sala.get("slug"):
+                salas[sala["slug"]] = sala.get("carpeta", "")
+    return salas
+
+
+def _transaccion(clave):
+    return "scripts-kb-" + hashlib.sha256(clave.encode("utf-8")).hexdigest()[:48]
+
+
+async def publicar(destino, texto, clave):
+    """Publica un aviso fijo, sin pasar por el modelo. `destino` es ('sala', slug) o ('persona', mail).
+
+    Sala: PÚBLICA `flow_events.send_fixed(canal, flujo, room_id, texto, transaction, mentions=())` (API_PLUGINS.md,
+    «Un servicio de fondo puede usar...»): exige una sala cifrada y activa de un flujo habilitado que se atienda con
+    `atender`, y con la misma transacción Matrix no repite la entrega. El canal se toma con VISTA `core.canal_de`
+    (`"matrix:"`), como lo toma el motor para el circuito de mail. Sin menciones: el texto ya sale plano (tareas.py).
+    Persona: ESPERA AL MOTOR (CONTRATO.md §8): no hay una API pública para dejar un aviso fijo en el chat privado de
+    alguien desde un servicio de fondo; un aviso a una persona se descarta, nunca se manda por otro medio."""
+    from bot import core, flow_events, plugins
+    tipo, nombre = destino
+    if tipo != "sala":
+        raise NoDisponible("Avisar a una persona desde una tarea espera al motor (aviso fijo al chat privado).")
+    for flujo in plugins.flujos_sala_vigentes():
+        for room_id, sala in plugins.salas_de_flujo(flujo.nombre).items():
+            if sala.get("slug") == nombre:
+                canal = core.canal_de("matrix:")
+                if canal is None or not getattr(canal, "listo", None) or not canal.listo.is_set():
+                    raise ConnectionError("el canal Matrix no está listo")     # se reintenta en la próxima corrida
+                return await flow_events.send_fixed(canal, flujo.nombre, room_id, texto, _transaccion(clave))
+    raise NoDisponible(f"La sala «{nombre}» no es una sala activa de un flujo habilitado.")
+
+
+def credencial_odoo(ctx):
+    """El entorno de un script con la credencial de Odoo de la persona, el mismo contrato que usa el runner del
+    catálogo: login y clave como secretos (viajan por archivo), URL, base e idioma como configuración pública.
+    PÚBLICA: `Ctx.secreto`, `user.puede("odoo")` y `config.ODOO_URL/ODOO_DB/ODOO_LANG`. None si falta algo."""
+    from bot import config
+    if not ctx.user.puede("odoo"):
+        return None
+    login, key = ctx.secreto("ODOO_LOGIN"), ctx.secreto("ODOO_API_KEY")
+    if not (login and key):
+        return None
+    env = {"ODOO_LOGIN": login, "ODOO_API_KEY": key}
+    for nombre in ("ODOO_URL", "ODOO_DB", "ODOO_LANG"):
+        valor = getattr(config, nombre, "")
+        if valor:
+            env[nombre] = valor
+    return env
+
+
+async def sincronizar(ctx, repo):
+    """El clon de la persona al día (pull --ff-only con el árbol limpio). Devuelve su carpeta; NoDisponible con el
+    motivo. VISTA: `broker.sincronizar_repo` (la usan `documentos.entregar_pdf` y el circuito de mail para lo mismo)."""
+    from bot import broker
+    d, err = await broker.sincronizar_repo(ctx, repo)
+    if err:
+        raise NoDisponible(broker.texto_de(err)[:600])
+    return d
+
+
+async def entregar_pdf(ctx, repo, script, argv_de, env, que):
+    """Corre el script para armar UN PDF y lo adjunta en el chat privado. Devuelve {"archivo", "bytes"}.
+    PÚBLICA: `documentos.entregar_pdf(ctx, repo, rel, argv_de, env, que=)` (bot/plugins.py y el uso de referencia):
+    exige el chat privado, sincroniza el repo, corre en una carpeta efímera 0700, exige exactamente un PDF regular con
+    firma `%PDF` y tope de tamaño, y revalida la sesión justo antes de adjuntar. Siempre borra la carpeta."""
+    from bot import documentos
+    try:
+        return await documentos.entregar_pdf(ctx, repo, script, argv_de, env, que=que)
+    except documentos.DocumentoError as exc:
+        raise NoDisponible(str(exc)) from None
+
+
+def perfil_habilita(grupo):
+    """PÚBLICA: `perfil.habilita(perfil.actual(), grupo)` (bot/plugins.py: quien escribe una tarea de fondo mira el
+    perfil en cada vuelta)."""
+    from bot import perfil
+    return perfil.habilita(perfil.actual(), grupo)
+
