@@ -335,6 +335,8 @@ def escenarios(base):
         assert r["entry_id"], r
         otra = k.cli("borrar", r["entry_id"], esperado=1, json_=False)
         assert "ya está en la Papelera" in otra, otra
+        ensayo = k.cli("borrar", r["entry_id"], "--ensayo")
+        assert ensayo[0]["accion"].startswith("ya está en la Papelera"), ensayo
         return r
     k.paso("borrar (a la Papelera; dos veces se niega)", borrar)
 
@@ -420,6 +422,7 @@ def escenarios(base):
         r = k.cli("agregar-adjunto", estado["nuevo"], "--archivo", archivo)
         assert r["adjuntos"] == ["anexo.txt"], r
         nuevo_id = k.cli("buscar", "--asunto", "Nuevo de prueba", "--carpeta", "borradores")[0]["entry_id"]
+        assert r["entry_id"] == nuevo_id, (r, nuevo_id)
         q = k.cli("quitar-adjunto", nuevo_id, "--nombre", "anexo.txt")
         assert q["adjuntos"] == [], q
         return {"agregar": r, "quitar": q}

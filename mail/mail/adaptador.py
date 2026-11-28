@@ -32,9 +32,10 @@ class Adaptador:
     def _no(self, que, por=""):
         raise NoSoportado(f"{self.nombre}: {que} no está disponible" + (f" ({por})" if por else ""))
 
-    def resolver_carpeta(self, carpeta, cuenta=None):
+    def resolver_carpeta(self, carpeta, cuenta=None, entry_id=None):
         """El nombre de la carpeta `carpeta` si existe (para `--ensayo`), sin tocar nada. Levanta si no existe. None =
-        este cliente no lo puede comprobar sin mover."""
+        este cliente no lo puede comprobar sin mover. `entry_id` es el mail que se movería: sin `cuenta`, un cliente
+        que mueve dentro de la casilla del mail busca ahí."""
         return None
 
     def en_papelera(self, entry_id):

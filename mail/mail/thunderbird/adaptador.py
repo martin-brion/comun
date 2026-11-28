@@ -6,8 +6,9 @@ Thunderbird no puede hacer sale con `NoSoportado` (código 3): enviar, `actualiz
 Decisiones propias de este cliente, cada una con su porqué en el comentario que la resuelve:
 
 - **El id** es `<número>.<huella>`: el número es el id de la API (vale mientras Thunderbird no se reinicie) y la
-  huella son 8 hex del SHA-1 del `Message-ID`. Después de un reinicio el número puede apuntar a otro mail: la huella
-  lo detecta y el comando se niega, en vez de mover o borrar el mail equivocado.
+  huella son 8 hex del SHA-1 de la sesión del complemento, ese número, la carpeta y el `Message-ID`. Después de un
+  reinicio el número puede apuntar a otro mail, o a otra copia del mismo en otra carpeta: la huella no coincide y el
+  comando se niega, en vez de mover o borrar el equivocado. Dos mails sin `Message-ID` no comparten huella.
 - **Las carpetas** se nombran como en Outlook (alias o ruta con `/`). Una ruta suelta se busca debajo de la bandeja de
   entrada (como en Outlook) y en la raíz de la casilla (donde Thunderbird suele tener las carpetas propias); si
   aparece en las dos, se pide la ruta completa. `raiz` (o `/`) es la raíz de la casilla.
@@ -20,6 +21,7 @@ Decisiones propias de este cliente, cada una con su porqué en el comentario que
 """
 import base64
 import hashlib
+import json
 import os
 import re
 from datetime import date, datetime, time as dtime
@@ -54,13 +56,21 @@ class CarpetaInexistente(LookupError):
     """La carpeta pedida no está en esa casilla."""
 
 
-def _huella(message_id):
-    return hashlib.sha1((message_id or "").encode("utf-8")).hexdigest()[:8]
+class _NoQuedo(RuntimeError):
+    """Lo releído de un borrador reescrito no es lo que se armó."""
+
+
+def _huella(cab):
+    """8 hex del SHA-1 de dónde está el mail y en qué sesión: la sesión del complemento (cambia al reiniciar
+    Thunderbird), el número de la API, la carpeta y el `Message-ID`."""
+    clave = json.dumps([cab.get("sesion") or "", cab.get("id"), (cab.get("carpeta") or {}).get("id") or "",
+                        cab.get("message_id") or ""])
+    return hashlib.sha1(clave.encode("utf-8")).hexdigest()[:8]
 
 
 def id_de(cab):
-    """El id que imprime la CLI: `<id de la API>.<huella del Message-ID>`."""
-    return f"{cab['id']}.{_huella(cab.get('message_id'))}"
+    """El id que imprime la CLI: `<id de la API>.<huella>`."""
+    return f"{cab['id']}.{_huella(cab)}"
 
 
 def _fecha_local(iso):
@@ -341,7 +351,7 @@ class Adaptador(_Base):
             cab = self._llamar("mensaje", id=int(m.group(1)), entero=True)
         except puente.ErrorComplemento as e:
             raise LookupError(f"{falta} [{e}]") from None
-        if not cab or _huella(cab.get("message_id")) != m.group(2):
+        if not cab or _huella(cab) != m.group(2):
             raise LookupError(falta)
         return cab
 
@@ -379,6 +389,8 @@ class Adaptador(_Base):
                 for m in fn(n=n, cuenta=a, **kw):
                     m["casilla"] = origen
                     out.append(m)
+            except puente.PuenteAusente:
+                raise                   # sin puente no hay casilla que barrer: código 4, no un aviso
             except CarpetaInexistente:
                 avisos.append(f"{origen} (no tiene la carpeta pedida)")
             except Exception as e:
@@ -550,7 +562,9 @@ class Adaptador(_Base):
             return id_de(cab)
         r = self._llamar("mover", ids=[cab["id"]], carpeta=destino["id"])
         nuevo = r[0].get("nuevo") if r else None
-        return f"{nuevo}.{_huella(cab.get('message_id'))}" if nuevo else None
+        if not nuevo:
+            return None
+        return id_de(dict(cab, id=nuevo, carpeta=dict(cab.get("carpeta") or {}, id=destino["id"])))
 
     def mover(self, entry_id, carpeta, cuenta=None):
         cab = self._cab(entry_id)
@@ -591,6 +605,25 @@ class Adaptador(_Base):
             raise RuntimeError("la casilla del mail no tiene Papelera: no se borra (el conector nunca borra para "
                                "siempre)")
         return papelera
+
+    def resolver_carpeta(self, carpeta, cuenta=None, entry_id=None):
+        """El nombre de la carpeta para `--ensayo`, sin tocar nada; levanta si no existe. Con `entry_id` y sin
+        `cuenta` se busca en la casilla del mail, que es donde `mover` la busca; sin ninguno de los dos, en la
+        predeterminada."""
+        donde = cuenta
+        if donde is None and entry_id is not None:
+            donde = self._cuenta_de(self._cab(entry_id))
+        return self._carpeta(carpeta, donde)["nombre"]
+
+    def en_papelera(self, entry_id):
+        """True si el mail ya está en la Papelera de su casilla (`borrar` lo rehúsa), sin tocarlo."""
+        cab = self._cab(entry_id)
+        carpeta = cab.get("carpeta") or {}
+        if "trash" in (carpeta.get("especial") or []):
+            return True
+        a = self._cuenta_de(cab)
+        papelera = _especial(self._arbol(a["id"]), "trash") if a else None
+        return bool(papelera and papelera["id"] == carpeta.get("id"))
 
     def borrar(self, entry_id):
         cab = self._cab(entry_id)
@@ -675,7 +708,12 @@ class Adaptador(_Base):
             except Exception:
                 pass
             raise
-        return b, g.get("borrador"), quitados, notas
+        if not g.get("borrador"):
+            # Thunderbird no devolvió el mensaje guardado: no se da por guardado. La ventana queda abierta con lo
+            # escrito (el complemento no la cierra), para que la persona lo guarde o lo descarte.
+            raise RuntimeError("Thunderbird no confirmó que guardó el borrador: no se da por guardado. La ventana "
+                               "de redacción quedó abierta con el texto: guardalo o descartalo desde ahí")
+        return b, g["borrador"], quitados, notas
 
     def nuevo(self, to, subject, cuerpo, cc=None, bcc=None, attachments=None, cuenta=None, send=False, draft=False,
               diferir=None, **opciones):
@@ -683,10 +721,12 @@ class Adaptador(_Base):
             self._no("enviar (--send)", SIN_ENVIO)
         if diferir:
             self._no("--diferir", SIN_DIFERIR)
-        # Los dos llamados de Outlook (`redaccion.enviar` y `redaccion.crear`), con sus datos, en el mismo orden.
+        # Los dos llamados de Outlook (`redaccion.enviar` y `redaccion.crear`), con sus datos, en el mismo orden:
+        # `enviar` ve el cuerpo como llegó; `crear`, ya pasado a HTML, como en `redaccion.crear`.
         politicas.antes_de_armar("enviar", dict(cuerpo=cuerpo, attachments=attachments, to=to, cc=cc, bcc=bcc),
                                  opciones)
-        politicas.antes_de_armar("crear", dict(to=to, cc=cc, bcc=bcc, cuerpo=cuerpo, attachments=attachments),
+        html = cuerpo if (not cuerpo or B.es_html(cuerpo)) else texto_a_html(cuerpo)
+        politicas.antes_de_armar("crear", dict(to=to, cc=cc, bcc=bcc, cuerpo=html, attachments=attachments),
                                  opciones)
         if cuenta is None:
             cuenta = politicas.cuenta_por_defecto(opciones)
@@ -696,7 +736,6 @@ class Adaptador(_Base):
             if i is None:
                 raise ValueError(f"no hay una identidad {cuenta!r} en este Thunderbird (ver 'cuentas')")
             detalles["identityId"] = i["id"]
-        html = cuerpo if (not cuerpo or B.es_html(cuerpo)) else texto_a_html(cuerpo)
         b, _, _, notas = self._redactar("crear", "nuevo", detalles=detalles, cuerpo_html=html or "",
                                         attachments=attachments, draft=draft, opciones=opciones,
                                         politicas_de=("con_cuerpo",))
@@ -717,11 +756,11 @@ class Adaptador(_Base):
 
     def responder(self, entry_id, cuerpo, responder_a_todos=False, attachments=None, send=False, draft=False,
                   cc=None, desde_casilla=None, diferir=None, quitar=None, **opciones):
-        politicas.antes_de_armar("responder", dict(cuerpo=cuerpo, attachments=attachments, cc=cc), opciones)
-        if send:
+        if send:                        # lo que este cliente no puede, antes de cualquier política (código 3)
             self._no("enviar (--send)", SIN_ENVIO)
         if diferir:
             self._no("--diferir", SIN_DIFERIR)
+        politicas.antes_de_armar("responder", dict(cuerpo=cuerpo, attachments=attachments, cc=cc), opciones)
         cab = self._cab(entry_id)
         detalles = {}
         aviso = self._salida(desde_casilla, detalles)
@@ -737,9 +776,9 @@ class Adaptador(_Base):
 
     def reenviar(self, entry_id, to, cuerpo="", attachments=None, send=False, draft=False, desde_casilla=None,
                  quitar=None, cc=None, **opciones):
-        politicas.antes_de_armar("reenviar", dict(cuerpo=cuerpo, attachments=attachments, to=to, cc=cc), opciones)
-        if send:
+        if send:                        # lo que este cliente no puede, antes de cualquier política (código 3)
             self._no("enviar (--send)", SIN_ENVIO)
+        politicas.antes_de_armar("reenviar", dict(cuerpo=cuerpo, attachments=attachments, to=to, cc=cc), opciones)
         cab = self._cab(entry_id)
         detalles = {"to": _direcciones(to)}
         if cc:
@@ -757,34 +796,56 @@ class Adaptador(_Base):
 
     # --- cambios a un borrador guardado: uno nuevo y el viejo a la Papelera ----------------------------------
     def _no_abierto(self, cab):
+        """Una ventana de redacción abierta sobre este borrador: la que lo guardó o la que lo abrió desde Borradores
+        (el complemento las ata por id; el asunto no identifica nada)."""
         for r in self._llamar("redacciones"):
-            if r.get("relacionado") == cab["id"] or (r.get("asunto") or "") == (cab.get("asunto") or ""):
+            if r.get("borrador") == cab["id"]:
                 raise RuntimeError("el borrador esta abierto en una ventana: cerrala GUARDANDO y repeti "
                                    "(si no, al guardar o enviar desde ahi pisa el cambio)")
 
     def _reescribir(self, entry_id, cambiar, invariantes):
-        """Reescribe el `.eml` del borrador con `cambiar(msg)`, lo importa a su carpeta, lo verifica con
-        `invariantes(antes, despues)` y recién entonces manda el viejo a la Papelera. Si la verificación falla, el
-        nuevo va a la Papelera y el viejo queda."""
+        """Reescribe el `.eml` del borrador con `cambiar(msg)`, lo importa a su carpeta, lo verifica y recién entonces
+        manda el viejo a la Papelera.
+
+        - La Papelera se busca antes de importar: sin ella no se cambia nada.
+        - Lo releído se compara con lo que se armó (cuerpo, sobre, hilo y los bytes de cada adjunto) y con
+          `invariantes(antes, despues)`, lo que la operación promete conservar o cambiar.
+        - Si algo falla después de importar (la relectura, la verificación, mover el viejo), el nuevo va a la
+          Papelera y el viejo queda."""
         cab = self._cab(entry_id)
         carpeta = cab.get("carpeta") or {}
         if "drafts" not in (carpeta.get("especial") or []):
             raise RuntimeError("el mail no es un borrador (no está en Borradores): no se modifica")
+        papelera = self._papelera(cab)
         self._no_abierto(cab)
         msg = B.leer_eml(base64.b64decode(self._llamar("crudo", id=cab["id"])["b64"]))
         antes = B.resumen(msg)
         cambiar(msg)
         B.renovar(msg)
+        datos = B.a_bytes(msg)
+        esperado = B.resumen(B.leer_eml(datos))
         nueva = self._llamar("importar", carpeta=carpeta["id"], propiedades={"read": True},
-                             b64=base64.b64encode(B.a_bytes(msg)).decode("ascii"))
-        despues = B.resumen(B.leer_eml(base64.b64decode(self._llamar("crudo", id=nueva["id"])["b64"])))
-        ok = invariantes(antes, despues)
-        papelera = self._papelera(cab)
-        if not all(ok.values()):
-            self._llamar("mover", ids=[nueva["id"]], carpeta=papelera["id"])
-            raise RuntimeError(f"el borrador nuevo no quedó como se esperaba ({ok}): fue a la Papelera y el "
-                               f"original sigue en Borradores")
-        self._llamar("mover", ids=[cab["id"]], carpeta=papelera["id"])
+                             b64=base64.b64encode(datos).decode("ascii"))
+        try:
+            despues = B.resumen(B.leer_eml(base64.b64decode(self._llamar("crudo", id=nueva["id"])["b64"])))
+            ok = invariantes(antes, despues)
+            ok.update({f"igual_a_lo_armado.{k}": despues[k] == v for k, v in esperado.items()})
+            malos = sorted(k for k, v in ok.items() if not v)
+            if malos:
+                raise _NoQuedo(f"el borrador nuevo no quedó como se esperaba (difiere: {', '.join(malos)})")
+            self._llamar("mover", ids=[cab["id"]], carpeta=papelera["id"])
+        except Exception as e:
+            try:
+                self._llamar("mover", ids=[nueva["id"]], carpeta=papelera["id"])
+                destino = "el nuevo fue a la Papelera"
+            except Exception:
+                destino = f"el nuevo ({id_de(nueva)}) no se pudo mandar a la Papelera: quedaron los dos"
+            motivo = str(e) if isinstance(e, _NoQuedo) else (
+                f"falló después de importar el borrador nuevo ({e.__class__.__name__}: {e})")
+            texto = f"{motivo}; {destino} y el original sigue en Borradores"
+            if isinstance(e, puente.PuenteAusente):
+                raise puente.PuenteAusente(texto) from e
+            raise RuntimeError(texto) from e
         return nueva, antes, despues
 
     def editar_borrador(self, entry_id, cuerpo=None, cuenta=None, nuevo_asunto=None, reemplazar=None, por=None):
@@ -808,7 +869,8 @@ class Adaptador(_Base):
         def invariantes(a, d):
             return {"asunto": d["asunto"] == (nuevo_asunto.strip() if nuevo_asunto is not None else a["asunto"]),
                     "para": d["para"] == a["para"], "cc": d["cc"] == a["cc"], "cco": d["cco"] == a["cco"],
-                    "adjuntos": d["adjuntos"] == a["adjuntos"], "hilo": d["hilo"] == a["hilo"]}
+                    "adjuntos": d["adjuntos"] == a["adjuntos"], "hilo": d["hilo"] == a["hilo"],
+                    "bytes_de_los_adjuntos": d["adjuntos_huellas"] == a["adjuntos_huellas"]}
 
         nueva, _, d = self._reescribir(entry_id, cambiar, invariantes)
         return {"asunto": d["asunto"], "para": "; ".join(d["para"]), "cc": "; ".join(d["cc"]),
@@ -823,7 +885,7 @@ class Adaptador(_Base):
             raise ValueError("el Para no puede quedar vacio")
 
         def invariantes(a, d):
-            ok = {k: d[k] == a[k] for k in ("asunto", "cco", "adjuntos", "hilo", "cuerpo")}
+            ok = {k: d[k] == a[k] for k in ("asunto", "cco", "adjuntos", "adjuntos_huellas", "hilo", "cuerpo")}
             if para_nuevo is not None:
                 ok["para"] = sorted(d["para"]) == sorted(B.direccion(x) for x in para_nuevo)
             if cc_nuevo is not None:
@@ -853,9 +915,9 @@ class Adaptador(_Base):
                 raise RuntimeError(f"el borrador ya tiene un adjunto llamado {nuevo!r}: {B.nombres_adjuntos(msg)}")
             B.agregar_adjunto(msg, _ruta_larga(ruta), nuevo)
 
-        _, _, d = self._reescribir(entry_id, cambiar,
-                                   self._adjuntos_igual(lambda a: [n.casefold() for n in a] + [nuevo.casefold()]))
-        return {"asunto": d["asunto"], "nuevo": nuevo, "adjuntos": d["adjuntos"]}
+        nueva, _, d = self._reescribir(
+            entry_id, cambiar, self._adjuntos_igual(lambda a: [n.casefold() for n in a] + [nuevo.casefold()]))
+        return {"asunto": d["asunto"], "nuevo": nuevo, "adjuntos": d["adjuntos"], "entry_id": id_de(nueva)}
 
     def quitar_adjunto(self, entry_id, nombre):
         def esperado(a):
@@ -863,8 +925,9 @@ class Adaptador(_Base):
             out.remove(nombre.casefold())
             return out
 
-        _, _, d = self._reescribir(entry_id, lambda m: B.quitar_adjunto(m, nombre), self._adjuntos_igual(esperado))
-        return {"asunto": d["asunto"], "quitado": nombre, "adjuntos": d["adjuntos"]}
+        nueva, _, d = self._reescribir(entry_id, lambda m: B.quitar_adjunto(m, nombre),
+                                       self._adjuntos_igual(esperado))
+        return {"asunto": d["asunto"], "quitado": nombre, "adjuntos": d["adjuntos"], "entry_id": id_de(nueva)}
 
     def reemplazar_adjunto(self, entry_id, archivo, nombre=None):
         ruta = os.path.abspath(archivo)
@@ -882,8 +945,9 @@ class Adaptador(_Base):
             out.remove(objetivo.casefold())
             return out + [nuevo.casefold()]
 
-        _, _, d = self._reescribir(entry_id, cambiar, self._adjuntos_igual(esperado))
-        return {"asunto": d["asunto"], "reemplazado": objetivo, "nuevo": nuevo, "adjuntos": d["adjuntos"]}
+        nueva, _, d = self._reescribir(entry_id, cambiar, self._adjuntos_igual(esperado))
+        return {"asunto": d["asunto"], "reemplazado": objetivo, "nuevo": nuevo, "adjuntos": d["adjuntos"],
+                "entry_id": id_de(nueva)}
 
     def abrir(self, entry_id):
         cab = self._cab(entry_id)

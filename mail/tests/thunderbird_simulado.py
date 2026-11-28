@@ -31,7 +31,7 @@ def _carpeta(id_, cuenta, nombre, ruta, especial=(), padre=None, nivel=1):
 
 
 def eml(asunto, de="Ana Prueba <ana@ejemplo.test>", para=f"Persona Prueba <{PERSONA}>", cc=None, texto="Hola.\n",
-        html=None, adjuntos=(), dias=0, message_id=None, extra=None):
+        html=None, adjuntos=(), dias=0, message_id=None, extra=None, sin_message_id=False):
     m = EmailMessage()
     m["From"] = de
     m["To"] = para
@@ -39,7 +39,8 @@ def eml(asunto, de="Ana Prueba <ana@ejemplo.test>", para=f"Persona Prueba <{PERS
         m["Cc"] = cc
     m["Subject"] = asunto
     m["Date"] = email.utils.format_datetime((datetime(2026, 11, 28, 10, 0) - timedelta(days=dias)).astimezone())
-    m["Message-ID"] = message_id or email.utils.make_msgid(domain="ejemplo.test")
+    if not sin_message_id:
+        m["Message-ID"] = message_id or email.utils.make_msgid(domain="ejemplo.test")
     for k, v in (extra or {}).items():
         m[k] = v
     m.set_content(texto)
@@ -59,6 +60,8 @@ class ThunderbirdSimulado:
         self.abiertos = []
         self.llamadas = []
         self.contactos = []
+        self.sesion = "s1"              # la del complemento: cambia si Thunderbird se reinicia
+        self.no_guarda = False          # compose.saveMessage no devuelve el mensaje guardado
         self.cuentas = [
             {"id": "account1", "nombre": PERSONA, "tipo": "pop3", "raiz": "account1://",
              "identidades": [{"id": "id1", "email": PERSONA, "nombre": "Persona Prueba", "cuenta": "account1",
@@ -88,8 +91,8 @@ class ThunderbirdSimulado:
     def agregar(self, carpeta, datos, leido=False, bandera=False):
         if not any(c["id"] == carpeta for c in self.carpetas):
             raise ErrorSimulado(f"no existe la carpeta {carpeta}")
-        mid = self._msg(datos).get("Message-ID", "")
-        if any(m["carpeta"] == carpeta and self._mid(m["eml"]) == mid.strip("<> ") for m in self.mensajes.values()):
+        mid = str(self._msg(datos).get("Message-ID") or "").strip().strip("<>")
+        if mid and any(m["carpeta"] == carpeta and self._mid(m["eml"]) == mid for m in self.mensajes.values()):
             raise ErrorSimulado("la carpeta ya tiene un mensaje con ese Message-ID")
         n = next(self.ids)
         self.mensajes[n] = {"carpeta": carpeta, "eml": datos, "leido": leido, "bandera": bandera}
@@ -124,7 +127,7 @@ class ThunderbirdSimulado:
                 "autor": str(msg.get("From") or ""), "asunto": asunto, "para": lista("To"), "cc": lista("Cc"),
                 "cco": lista("Bcc"), "leido": m["leido"], "bandera": m["bandera"], "message_id": self._mid(m["eml"]),
                 "carpeta": {k: c[k] for k in ("id", "cuenta", "nombre", "ruta", "especial", "raiz")},
-                "tamano": len(m["eml"]), "externo": False}
+                "tamano": len(m["eml"]), "externo": False, "sesion": self.sesion}
 
     def _adjuntos(self, msg):
         out = []
@@ -327,6 +330,8 @@ class ThunderbirdSimulado:
 
     def o_guardar_redaccion(self, pestana, detalles=None, adjuntos=None, cerrar=False):
         r = self.redacciones[pestana]
+        if self.no_guarda:
+            return {"borrador": None}
         d = r["detalles"]
         d.update(detalles or {})
         ident = self._identidad(d["identityId"])
@@ -358,6 +363,8 @@ class ThunderbirdSimulado:
         n = self.agregar(borradores, m.as_bytes(), leido=True)
         if cerrar:
             del self.redacciones[pestana]
+        else:
+            r["borrador"] = n            # la ventana queda atada al borrador que guardó
         return {"borrador": self._cabecera(n)}
 
     def o_descartar_redaccion(self, pestana):
@@ -366,7 +373,18 @@ class ThunderbirdSimulado:
 
     def o_redacciones(self):
         return [{"pestana": p, "ventana": 100 + p, "asunto": r["detalles"]["subject"], "tipo": r["detalles"]["type"],
-                 "relacionado": r["detalles"].get("relatedMessageId")} for p, r in self.redacciones.items()]
+                 "relacionado": r["detalles"].get("relatedMessageId"),
+                 "borrador": r.get("borrador") or (r["detalles"].get("relatedMessageId")
+                                                   if r["detalles"]["type"] == "draft" else None)}
+                for p, r in self.redacciones.items()]
+
+    def abrir_borrador_en_ventana(self, n):
+        """Lo que hace la persona con doble clic en Borradores: una redacción de tipo «draft» sobre ese mensaje."""
+        c = self._cabecera(n, entero=True)
+        p = next(self.pestanas)
+        self.redacciones[p] = {"detalles": {"subject": c["asunto"], "type": "draft", "relatedMessageId": n},
+                               "tipo": "draft", "original": None, "adjuntos": []}
+        return p
 
     def o_abrir(self, id):
         self._cabecera(id)

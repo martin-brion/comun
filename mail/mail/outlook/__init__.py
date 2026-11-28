@@ -21,7 +21,8 @@ class Adaptador(_Base):
     def propio(self, que):
         return redaccion if "firma" in que else lectura
 
-    def resolver_carpeta(self, carpeta, cuenta=None):
+    def resolver_carpeta(self, carpeta, cuenta=None, entry_id=None):
+        # en Outlook, `mover` sin --cuenta busca el destino en la casilla principal, venga de donde venga el mail
         return lectura._carpeta(lectura._ns(), carpeta, cuenta).Name
 
     def en_papelera(self, entry_id):

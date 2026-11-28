@@ -6,11 +6,13 @@
 - **Al cambiar un borrador guardado** (`editar-borrador`, `destinatarios-borrador`, `*-adjunto`): la API no deja
   editar un borrador en el lugar. Se reescribe su `.eml` (este módulo), se importa a Borradores como uno nuevo y el
   viejo va a la Papelera. Las cabeceras del hilo (`In-Reply-To`, `References`) y las de Thunderbird
-  (`X-Mozilla-Draft-Info`, `X-Identity-Key`) viajan tal cual; cambian el `Message-ID` y la fecha.
+  (`X-Mozilla-Draft-Info`, `X-Identity-Key`) viajan tal cual; cambian el `Message-ID` y la fecha. Un mail adjunto
+  (`message/rfc822`) es un adjunto indivisible: no se abre, no se lista lo de adentro y sale con sus mismos bytes.
 """
 import email
 import email.policy
 import email.utils
+import hashlib
 import mimetypes
 import os
 import re
@@ -186,8 +188,53 @@ def direccion(texto):
 
 
 # ------------------------------------------------------------------------------------------ borrador guardado
+_SEPARA_CABECERA = re.compile(rb"\r?\n\r?\n")
+
+
+def _cabecera_y_cuerpo(crudo):
+    m = _SEPARA_CABECERA.search(crudo)
+    return (crudo[:m.end()], crudo[m.end():]) if m else (crudo, b"")
+
+
+def _partes_crudas(cuerpo, limite):
+    """Los bytes de cada parte de un cuerpo multipart, sin el salto de línea que pertenece al delimitador."""
+    marcas = list(re.finditer(rb"(?:\A|\r?\n)--" + re.escape(limite.encode("ascii", "surrogateescape"))
+                              + rb"(--)?[ \t]*(?=\r?\n|\Z)", cuerpo))
+    out = []
+    for a, b in zip(marcas, marcas[1:]):
+        if a.group(1):
+            break
+        inicio = a.end()
+        salto = re.match(rb"\r?\n", cuerpo[inicio:])
+        out.append(cuerpo[inicio + (salto.end() if salto else 0):b.start()])
+    return out
+
+
+def _cerrar_mails_adjuntos(parte, crudo):
+    """Un `message/rfc822` es un adjunto indivisible: se le deja como cuerpo los bytes originales del mail adjunto,
+    sin abrirlo. Así no se listan ni se tocan sus partes de adentro, y al volver a escribir el borrador salen tal cual
+    entraron (`email` escribe un cuerpo de texto como está; un mail abierto lo volvería a armar)."""
+    if parte.get_content_type() == "message/rfc822":
+        if isinstance(parte.get_payload(), list):
+            parte.set_payload(_cabecera_y_cuerpo(crudo)[1].decode("ascii", "surrogateescape"))
+        return
+    if not parte.is_multipart():
+        return
+    hijos = parte.get_payload()
+    crudos = _partes_crudas(_cabecera_y_cuerpo(crudo)[1], parte.get_boundary() or "")
+    if len(crudos) != len(hijos):
+        if any(p.get_content_type() == "message/rfc822" for p in parte.walk()):
+            raise RuntimeError("el borrador trae un mail adjunto y no se pudieron separar sus bytes: no se modifica "
+                               "(se perderían los de ese mail)")
+        return
+    for hijo, bytes_hijo in zip(hijos, crudos):
+        _cerrar_mails_adjuntos(hijo, bytes_hijo)
+
+
 def leer_eml(datos):
-    return email.message_from_bytes(datos, policy=email.policy.default)
+    msg = email.message_from_bytes(datos, policy=email.policy.default)
+    _cerrar_mails_adjuntos(msg, datos)
+    return msg
 
 
 def a_bytes(msg):
@@ -201,8 +248,23 @@ def _con_padres(msg):
             yield from _con_padres(parte)
 
 
+def _nombre(parte):
+    return parte.get_filename() or ("mensaje.eml" if parte.get_content_type() == "message/rfc822" else None)
+
+
+def _hojas_con_nombre(msg):
+    return [p for p in msg.walk() if not p.is_multipart() and _nombre(p)]
+
+
 def nombres_adjuntos(msg):
-    return [p.get_filename() for p in msg.walk() if not p.is_multipart() and p.get_filename()]
+    return [_nombre(p) for p in _hojas_con_nombre(msg)]
+
+
+def _bytes_de(parte):
+    carga = parte.get_payload()
+    if parte.get_content_type() == "message/rfc822" and isinstance(carga, str):
+        return carga.encode("ascii", "surrogateescape")
+    return parte.get_payload(decode=True) or b""
 
 
 def resumen(msg):
@@ -215,6 +277,7 @@ def resumen(msg):
         "cc": [direccion(d) for d in _lista_cabecera(msg, "Cc")],
         "cco": [direccion(d) for d in _lista_cabecera(msg, "Bcc")],
         "adjuntos": nombres_adjuntos(msg),
+        "adjuntos_huellas": [hashlib.sha256(_bytes_de(p)).hexdigest() for p in _hojas_con_nombre(msg)],
         "hilo": (str(msg.get("In-Reply-To") or ""), " ".join(str(msg.get("References") or "").split())),
     }
 
@@ -311,7 +374,7 @@ def agregar_adjunto(msg, ruta, nombre=None):
 def quitar_adjunto(msg, nombre):
     """Quita el único adjunto llamado exactamente `nombre` (sin distinguir mayúsculas)."""
     hallados = [(padre, p) for padre, p in _con_padres(msg)
-                if not p.is_multipart() and (p.get_filename() or "").casefold() == nombre.casefold()]
+                if not p.is_multipart() and (_nombre(p) or "").casefold() == nombre.casefold()]
     if len(hallados) != 1:
         raise RuntimeError(f"esperaba exactamente 1 adjunto llamado {nombre!r}; encontre {len(hallados)}. "
                            f"Adjuntos actuales: {nombres_adjuntos(msg)}")

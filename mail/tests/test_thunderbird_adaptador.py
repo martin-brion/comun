@@ -199,7 +199,7 @@ class TestCambios(Base):
         r = self.ad.mover(i, "Clientes")
         self.assertEqual((r["asunto"], r["carpeta"]), ("Lista de precios", "Clientes"))
         self.assertNotEqual(r["entry_id"], i)
-        self.assertEqual(r["entry_id"].split(".")[1], i.split(".")[1])
+        self.assertNotEqual(r["entry_id"].split(".")[1], i.split(".")[1], "la huella cubre la carpeta")
         self.assertEqual(self.ad.leer(r["entry_id"])["asunto"], "Lista de precios")
         with self.assertRaises(LookupError):
             self.ad.leer(i)

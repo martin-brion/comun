@@ -9,6 +9,9 @@
  * - Si el puerto se cae (el host no está registrado todavía, o se cerró), se reintenta a 1, 5 y 15 s, y después
  *   una vez por minuto con `alarms`, que despierta al fondo aunque esté suspendido.
  * - Un pedido de más de 1 MB llega partido en trozos `{id, trozo, fin}`: se juntan antes de atenderlo.
+ * - La respuesta vuelve por el puerto que trajo el pedido, y solo si ese puerto sigue conectado. Si se cayó mientras
+ *   Thunderbird trabajaba, la respuesta se descarta: el host nuevo numera sus pedidos desde 1 y una respuesta vieja
+ *   completaría uno suyo con el mismo id. Los trozos también son de su puerto.
  */
 
 const NOMBRE_HOST = "mail.thunderbird.puente";
@@ -18,7 +21,8 @@ function crearPuente(messenger, ordenes, reloj) {
   const programar = (reloj && reloj.setTimeout) || setTimeout;
   let puerto = null;
   let intento = 0;
-  const trozos = new Map();
+  const trozos = new WeakMap();      // puerto -> Map(id -> texto juntado)
+  const caidos = new WeakSet();      // los puertos que ya se desconectaron
 
   async function atender(pedido) {
     const { id, orden, args } = pedido;
@@ -33,24 +37,41 @@ function crearPuente(messenger, ordenes, reloj) {
     }
   }
 
-  async function recibir(m) {
+  async function recibir(m, origen) {
+    const via = origen === undefined ? puerto : origen;
     let pedido = m;
     if (m && m.tipo === "hola") {
-      intento = 0;            // el host contestó: la conexión está viva y los reintentos vuelven a empezar
+      if (via && via === puerto) {
+        intento = 0;          // el host contestó: la conexión está viva y los reintentos vuelven a empezar
+      }
       return null;
     }
     if (m && m.trozo !== undefined) {
-      const junto = (trozos.get(m.id) || "") + m.trozo;
-      if (!m.fin) {
-        trozos.set(m.id, junto);
+      if (!via || caidos.has(via)) {
         return null;
       }
-      trozos.delete(m.id);
-      pedido = Object.assign({ id: m.id }, JSON.parse(junto));
+      let mapa = trozos.get(via);
+      if (!mapa) {
+        mapa = new Map();
+        trozos.set(via, mapa);
+      }
+      const junto = (mapa.get(m.id) || "") + m.trozo;
+      if (!m.fin) {
+        mapa.set(m.id, junto);
+        return null;
+      }
+      mapa.delete(m.id);
+      try {
+        pedido = Object.assign({ id: m.id }, JSON.parse(junto));
+      } catch (e) {
+        pedido = null;        // trozos que no forman un pedido (le falta el comienzo): se contesta el error
+      }
     }
-    const r = await atender(pedido);
-    if (puerto) {
-      puerto.postMessage(r);
+    const r = pedido
+      ? await atender(pedido)
+      : { id: m.id, ok: false, tipo: "Protocolo", error: "pedido partido incompleto o ilegible" };
+    if (via && via === puerto && !caidos.has(via)) {
+      via.postMessage(r);
     }
     return r;
   }
@@ -74,11 +95,14 @@ function crearPuente(messenger, ordenes, reloj) {
       return null;
     }
     const este = puerto;
-    puerto.onMessage.addListener(recibir);
+    puerto.onMessage.addListener(m => {
+      recibir(m, este);
+    });
     puerto.onDisconnect.addListener(() => {
+      caidos.add(este);
+      trozos.delete(este);
       if (puerto === este) {
         puerto = null;
-        trozos.clear();
         reintentar();
       }
     });
@@ -86,7 +110,12 @@ function crearPuente(messenger, ordenes, reloj) {
     return puerto;
   }
 
-  return { conectar, recibir, atender, estado: () => ({ conectado: !!puerto, trozos: trozos.size }) };
+  return {
+    conectar,
+    recibir,
+    atender,
+    estado: () => ({ conectado: !!puerto, trozos: puerto && trozos.has(puerto) ? trozos.get(puerto).size : 0 }),
+  };
 }
 
 if (typeof module !== "undefined" && module.exports) {

@@ -33,6 +33,23 @@ function deBase64(b64) {
 }
 
 function crearOrdenes(messenger) {
+  // La sesión de este complemento: cambia cuando Thunderbird se reinicia (y con él los ids de la API). Va en cada
+  // cabecera para que el id de la CLI no sirva en otra sesión.
+  const SESION = Math.random().toString(36).slice(2, 10);
+
+  // La ventana de redacción y el borrador que guardó: `compose.saveMessage` y cada guardado desde la ventana
+  // (`compose.onAfterSave`) la atan a su mensaje en Borradores, por id. Así un borrador abierto se reconoce por lo que
+  // es, no por su asunto.
+  const borradorDe = new Map();
+  if (messenger.compose && messenger.compose.onAfterSave) {
+    messenger.compose.onAfterSave.addListener((tab, info) => {
+      const m = info && !info.error && info.messages && info.messages[0];
+      if (tab && m) {
+        borradorDe.set(tab.id, m.id);
+      }
+    });
+  }
+
   // Por forma y no con `instanceof Date`: la fecha puede venir de otro compartimento (otro `Date`).
   const fecha = d => (d && typeof d.toISOString === "function" ? d.toISOString() : d == null ? null : String(d));
 
@@ -68,6 +85,7 @@ function crearOrdenes(messenger) {
       carpeta: carpeta(m.folder),
       tamano: m.size || 0,
       externo: !!m.external,
+      sesion: SESION,
     };
   }
 
@@ -164,8 +182,6 @@ function crearOrdenes(messenger) {
       relatedMessageId: d.relatedMessageId || null,
     };
   }
-
-  const SESION = Math.random().toString(36).slice(2, 10);
 
   return {
     async ping() {
@@ -387,14 +403,22 @@ function crearOrdenes(messenger) {
       }
       const r = await messenger.compose.saveMessage(pestana, { mode: "draft" });
       const guardado = r && r.messages && r.messages.length ? r.messages[0] : null;
+      if (!guardado) {
+        // Sin el mensaje guardado no hay borrador que dar por bueno: la ventana queda abierta, con lo escrito.
+        return { borrador: null };
+      }
       if (cerrar) {
         await cerrarRedaccion(pestana);
+        borradorDe.delete(pestana);
+      } else {
+        borradorDe.set(pestana, guardado.id);
       }
       return { borrador: cabecera(guardado) };
     },
 
     async descartar_redaccion({ pestana }) {
       await cerrarRedaccion(pestana);
+      borradorDe.delete(pestana);
       return true;
     },
 
@@ -403,8 +427,12 @@ function crearOrdenes(messenger) {
       const out = [];
       for (const t of tabs) {
         const d = await messenger.compose.getComposeDetails(t.id);
+        // El borrador de la ventana: el que guardó (si la abrió este complemento o se guardó desde ella), o el que
+        // la persona abrió desde Borradores (una redacción de tipo «draft» es sobre ese mensaje).
+        const borrador = borradorDe.has(t.id) ? borradorDe.get(t.id)
+          : d.type === "draft" ? d.relatedMessageId || null : null;
         out.push({ pestana: t.id, ventana: t.windowId, asunto: d.subject || "", tipo: d.type || null,
-          relacionado: d.relatedMessageId || null });
+          relacionado: d.relatedMessageId || null, borrador });
       }
       return out;
     },

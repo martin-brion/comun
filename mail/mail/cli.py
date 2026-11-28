@@ -565,7 +565,7 @@ def _correr(ad, a, casa):
                 print("   " + " | ".join(fila))
     elif a.cmd == "mover":
         if a.ensayo:
-            destino = ad.resolver_carpeta(a.carpeta, cuenta=a.cuenta)   # levanta si la carpeta no existe
+            destino = ad.resolver_carpeta(a.carpeta, cuenta=a.cuenta, entry_id=a.entry_id)   # levanta si no existe
             texto = f"movería a «{destino}»" if destino else f"movería a «{a.carpeta}» (sin comprobar la carpeta)"
             return _ensayo(ad, [a.entry_id], texto, js)
         r = ad.mover(a.entry_id, a.carpeta, cuenta=a.cuenta)

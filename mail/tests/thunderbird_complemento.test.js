@@ -36,11 +36,16 @@ function cabeceraApi(id, extra) {
   }, extra || {});
 }
 
+// Todas las llamadas a la API de todas las pruebas: con MAIL_TB_LLAMADAS, se escriben en ese archivo para que
+// test_thunderbird_esquemas.py compruebe sus argumentos contra los esquemas de Thunderbird.
+const TODAS = [];
+
 // Un Thunderbird mínimo: guarda cada llamada para que las pruebas vean qué se pidió.
 function crearMessenger() {
   const llamadas = [];
   const anotar = (nombre, f) => async (...args) => {
     llamadas.push([nombre, args]);
+    TODAS.push([nombre, args]);
     return f(...args);
   };
   const mensajes = new Map([1, 2, 3, 4, 5].map(i => [i, cabeceraApi(i)]));
@@ -172,8 +177,9 @@ function crearMessenger() {
       setComposeDetails: anotar("compose.setComposeDetails", (tabId, d) => Object.assign(redacciones.get(tabId), d)),
       addAttachment: anotar("compose.addAttachment", async (tabId, a) => ({ id: 1, name: a.name,
         bytes: Buffer.from(await a.file.arrayBuffer()).toString("hex") })),
-      saveMessage: anotar("compose.saveMessage", () => ({ mode: "draft", messages: [cabeceraApi(77,
-        { subject: "Re: x" })] })),
+      saveMessage: anotar("compose.saveMessage", () => (m.sinGuardar ? { mode: "draft", messages: [] }
+        : { mode: "draft", messages: [cabeceraApi(77, { subject: "Re: x" })] })),
+      onAfterSave: evento(),
     },
     tabs: {
       get: anotar("tabs.get", id => ({ id, windowId: id + 1000 })),
@@ -351,7 +357,7 @@ prueba("redacciones, abrir y libretas", async () => {
   const o = cargar(m, true).crearOrdenes(m);
   await o.redactar({ tipo: "responder", id: 3 });
   igual(await o.redacciones(), [{ pestana: 60, ventana: 1060, asunto: "Re: x", tipo: "reply",
-    relacionado: 3 }]);
+    relacionado: 3, borrador: null }]);
   igual(nombres(m, "tabs.query")[0][1], [{ type: "messageCompose" }]);
   await o.abrir({ id: 1 });
   igual(nombres(m, "messageDisplay.open")[0][1], [{ messageId: 1, location: "window" }]);
@@ -422,6 +428,63 @@ prueba("fondo: reintenta a 1, 5 y 15 s y vuelve a empezar cuando el host contest
   assert.equal(pu.estado().conectado, false);
 });
 
+prueba("fondo: la respuesta va por el puerto que trajo el pedido; si se cayó, se descarta", async () => {
+  const m = crearMessenger();
+  let a = puerto();
+  const b = puerto();
+  m.runtime.connectNative = () => a;
+  let soltar;
+  const ordenes = {
+    lento: () => new Promise(r => {
+      soltar = r;
+    }),
+    rapido: async () => "listo",
+  };
+  const ctx = cargar(m, true);
+  const pu = ctx.module.exports.crearPuente(m, ordenes, { setTimeout: () => 0 });
+  pu.conectar();
+  a.onMessage.disparar({ id: 1, orden: "lento", args: {} });
+  a.onDisconnect.disparar();
+  m.runtime.connectNative = () => b;
+  pu.conectar();
+  soltar("tarde");
+  await new Promise(r => setImmediate(r));
+  igual(a.enviados.map(x => x.tipo || x.id), ["hola"], "el puerto caído no recibe nada");
+  igual(b.enviados.map(x => x.tipo || x.id), ["hola"], "la respuesta vieja no entra en la conexión nueva");
+  b.onMessage.disparar({ id: 1, orden: "rapido", args: {} });
+  await new Promise(r => setImmediate(r));
+  igual(b.enviados[1], { id: 1, ok: true, resultado: "listo" });
+  const trozo = JSON.stringify({ orden: "rapido", args: {} });
+  a = puerto();
+  b.onMessage.disparar({ id: 2, trozo: trozo.slice(0, 5), fin: false });
+  b.onDisconnect.disparar();
+  m.runtime.connectNative = () => a;
+  pu.conectar();
+  a.onMessage.disparar({ id: 2, trozo: trozo.slice(5), fin: true });
+  await new Promise(r => setImmediate(r));
+  igual(a.enviados.slice(1), [{ id: 2, ok: false, tipo: "Protocolo", error: "pedido partido incompleto o ilegible" }],
+    "un trozo de otra conexión no se junta con los de esta");
+});
+
+prueba("redacción: la ventana queda atada al borrador que guardó, y sin mensaje guardado no se cierra", async () => {
+  const m = crearMessenger();
+  const o = cargar(m, true).crearOrdenes(m);
+  const t = await o.redactar({ tipo: "nuevo" });
+  await o.guardar_redaccion({ pestana: t.pestana, detalles: {} });
+  igual((await o.redacciones()).map(r => r.borrador), [77]);
+  m.compose.onAfterSave.disparar({ id: t.pestana }, { mode: "draft", messages: [cabeceraApi(78)] });
+  igual((await o.redacciones()).map(r => r.borrador), [78], "un guardado desde la ventana la vuelve a atar");
+  m.compose.onAfterSave.disparar({ id: t.pestana }, { mode: "draft", error: "falló", messages: [] });
+  igual((await o.redacciones()).map(r => r.borrador), [78]);
+  const d = await o.redactar({ tipo: "responder", id: 1 });
+  m.compose.getComposeDetails = async () => ({ type: "draft", relatedMessageId: 5, subject: "x" });
+  igual((await o.redacciones()).find(r => r.pestana === d.pestana).borrador, 5, "un borrador abierto desde Borradores");
+  m.sinGuardar = true;
+  const g = await o.guardar_redaccion({ pestana: d.pestana, detalles: {}, cerrar: true });
+  igual(g, { borrador: null });
+  igual(nombres(m, "windows.remove"), [], "sin mensaje guardado la ventana no se cierra");
+});
+
 prueba("fondo como script de Thunderbird: oyentes, alarma y conexión al cargar", async () => {
   const m = crearMessenger();
   const p = puerto();
@@ -451,5 +514,10 @@ prueba("fondo como script de Thunderbird: oyentes, alarma y conexión al cargar"
     }
   }
   console.log(`${pruebas.length - fallas} de ${pruebas.length} bien`);
+  if (process.env.MAIL_TB_LLAMADAS) {
+    const aPlano = v => (v instanceof File ? { __instancia__: "File" } : v);
+    fs.writeFileSync(process.env.MAIL_TB_LLAMADAS, JSON.stringify(TODAS.map(([n, args]) =>
+      [n, args.map(aPlano)]), (k, v) => (v instanceof File ? { __instancia__: "File" } : v)));
+  }
   process.exit(fallas ? 1 : 0);
 })();
