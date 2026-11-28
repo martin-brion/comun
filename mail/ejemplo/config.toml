@@ -1,0 +1,3 @@
+# Configuración de una instalación (CONTRATO §6). Va fuera del componente; su ruta, en MAIL_CONFIG.
+cliente = "doble"                                   # "outlook" o "thunderbird" en una PC real
+politicas = 'ejemplo/fachadas/politicas_de_la_casa.py'

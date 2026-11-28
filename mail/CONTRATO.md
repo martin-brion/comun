@@ -1,0 +1,260 @@
+# mail — contrato
+
+Una herramienta de línea de comandos y una librería para trabajar con el correo de una persona desde su PC: leer,
+ordenar, mover, borrar y dejar borradores para que la persona los lea y los mande. La interfaz es una sola; debajo hay un
+adaptador por cliente de correo. Los agentes de código la usan igual que la usaría una persona.
+
+## 1. Las piezas
+
+```
+agente o persona                 programas de la instalación (import)
+        │  python -m mail listar / leer / mover / responder …
+        ▼
+núcleo  ── comandos, reglas (§4), salida de texto o JSON, capacidades
+        │   └── políticas de la casa (opcional): un módulo de la instalación (§5)
+        ├── adaptador outlook      → Outlook de escritorio, por COM
+        ├── adaptador thunderbird  → puente → complemento → Thunderbird, por su API de extensiones
+        └── adaptador doble        → buzón en memoria con mails inventados (pruebas)
+```
+
+- **Núcleo.** Python, solo biblioteca estándar. Recibe el comando, aplica las reglas, llama al adaptador e imprime.
+- **Adaptador.** Traduce cada operación a su cliente y declara qué puede (§2.5). Lo que no puede sale con un error claro,
+  nunca con un resultado vacío. En este repo «plugin» es el del bot: acá se dice **adaptador**.
+- **Políticas de la casa.** Lo propio de cada empresa (una casilla que va en copia, los enlaces de su sistema de gestión,
+  la casilla de cada país, una nota al pie, el tipo de pedido) no entra acá: la instalación declara un módulo suyo y el
+  núcleo lo llama en puntos fijos.
+- **Compatibilidad (§8).** El adaptador de Outlook es la herramienta de Outlook que ya estaba en uso, portada con sus
+  mismos módulos, nombres, comandos y salidas. Quien la usa no nota el cambio.
+
+## 2. Comandos
+
+`python -m mail <comando>`. Los nombres y las opciones son los de la herramienta de Outlook en uso. Lo nuevo va con ★.
+Todos aceptan `--json` ★; sin él, la salida es el texto de siempre.
+
+### 2.1 Lectura
+
+| Comando | Qué hace |
+|---|---|
+| `cuentas` | Las casillas del perfil, en orden de prioridad de lectura |
+| `carpetas [--carpeta R] [--profundidad N] [--cuenta C]` | Árbol de carpetas con conteo: los destinos válidos de `mover` |
+| `listar [--carpeta R] [--n N] [--no-leidos] [--orden fecha\|remitente\|asunto ★] [--cuenta C \| --todas] [--actualizar]` | Últimos mails de una carpeta |
+| `buscar [--de] [--asunto] [--desde] [--hasta] [--no-leidos] [--con-adjuntos] [--flagueados] [--carpeta R] [--recursivo] [--n N] [--cuenta C \| --todas] [--actualizar \| --sin-actualizar]` | Búsqueda; dice en qué casillas no pudo buscar |
+| `leer ID [--full]` | Cabeceras y cuerpo en texto (4000 caracteres salvo `--full`) |
+| `tablas ID [--min-filas N]` | Las tablas del cuerpo HTML, como filas |
+| `adjuntos ID --dest DIR` | Baja los adjuntos; los nombres repetidos llevan sufijo |
+| `guardar-mail ID --dest DIR [--nombre N]` | El mail entero: `.msg` en Outlook, `.eml` en Thunderbird |
+| `gal NOMBRE [--n N]` | La dirección de una persona en la libreta del cliente |
+
+### 2.2 Cambios
+
+| Comando | Qué hace |
+|---|---|
+| `mover ID --carpeta R [--cuenta C]` | Mueve a otra carpeta y dice el id nuevo |
+| `crear-carpeta R [--cuenta C]` | Crea una carpeta; el padre tiene que existir |
+| `borrar ID…` ★ | Manda a la Papelera de su casilla. El conector no borra para siempre |
+| `marcar-leido ID [--no-leido]` | Leído o no leído |
+| `marcar ID` ★ · `desmarcar ID` | Pone o saca la bandera |
+| `actualizar` | Pide al cliente que baje lo nuevo |
+
+`borrar`, `marcar` y `desmarcar` aceptan varios ids. `mover`, `borrar`, `marcar-leido`, `marcar` y `desmarcar` aceptan
+`--ensayo` ★: dicen qué mails tocarían, sin tocarlos.
+
+### 2.3 Borradores
+
+| Comando | Qué hace |
+|---|---|
+| `nuevo --to … --subject … (--body T \| --body-file F) [--cc] [--bcc] [--attach F…] [--cuenta C] [--diferir F] [--draft]` ★ | Mail nuevo, con la firma de la casilla |
+| `responder ID (--body \| --body-file) [--todos] [--cc] [--quitar P] [--adjunto F] [--desde-casilla C] [--diferir F] [--draft]` | Respuesta dentro del hilo, con la cita |
+| `reenviar ID --to … (--body \| --body-file) [--cc] [--quitar P] [--adjunto F] [--desde-casilla C] [--draft]` | Reenvío |
+| `editar-borrador ID (--body \| --body-file \| --reemplazar T --por T) [--asunto] [--cuenta C]` | Cambia el texto propio o el asunto y conserva firma, cita, sobre y adjuntos |
+| `destinatarios-borrador ID [--to] [--cc] [--cuenta C]` | Cambia Para y CC |
+| `agregar-adjunto ID --archivo F` · `quitar-adjunto ID --nombre N` · `reemplazar-adjunto ID --archivo F [--nombre N]` | Adjuntos de un borrador, con coincidencia exacta |
+| `abrir ID` ★ | Abre un borrador en una ventana del cliente |
+| `prueba [--draft \| --display]` | Mail a la casilla propia, para comprobar el acceso |
+
+Por defecto `nuevo`, `responder` y `reenviar` guardan el borrador **y lo abren** en una ventana; con `--draft` solo lo
+guardan. Ninguno envía sin `--send`. Un cambio a un borrador se niega si ya se envió o si está abierto en una ventana, y
+se verifica releyéndolo.
+
+### 2.4 Envío
+
+`--send` en `nuevo`, `responder` y `reenviar`, y `enviar-borrador ID`, con la guarda de §4.1. Es una capacidad del
+adaptador: `prueba` es el único que envía sin guarda, porque va a la casilla propia.
+
+### 2.5 Capacidades
+
+`python -m mail capacidades` lista las del adaptador activo. Lo que un cliente no puede hacer sale con código 3 y un
+mensaje que dice qué falta.
+
+| Capacidad | outlook | thunderbird | doble |
+|---|---|---|---|
+| lectura, cambios y borradores | sí | sí | sí |
+| `actualizar` | sí | sí (baja las casillas) | sí |
+| `gal` | libreta global y contactos | libretas de Thunderbird | sí |
+| cambios a un borrador | en el lugar | guarda uno nuevo y manda el viejo a la Papelera | en el lugar |
+| `guardar-mail` | `.msg` | `.eml` | `.eml` |
+| envío | sí, con la guarda | no: el complemento no tiene ese permiso | sí |
+| `tablas` | sí | sí | sí |
+| extras propios | `arbol`, `marcas`, `huellas`, `favorito` (censo de archivos de datos) y las verificaciones del logo de la firma | — | — |
+
+## 3. El mail
+
+Lo que devuelven `listar` y `buscar` con `--json`:
+
+```json
+{
+  "id": "…",
+  "fecha": "2026-11-28 10:15",
+  "no_leido": true,
+  "flagueado": false,
+  "de": "Ana Prueba",
+  "asunto": "…",
+  "adjuntos": 1,
+  "casilla": "persona@ejemplo.test",
+  "carpeta": "Bandeja de entrada/Proveedores"
+}
+```
+
+- `id` es opaco y propio del adaptador. En Outlook es el `EntryID`; la librería de Outlook lo sigue llamando `entry_id`.
+- `fecha` es la hora local del cliente. `casilla` aparece con `--todas`; `carpeta`, con `--recursivo`.
+- `leer` suma `para`, `cc`, `remitente_email`, `para_emails`, `cc_emails`, `adjuntos_nombres`, `cuerpo` y `truncado`; con
+  `--json`, también `message_id`, `en_respuesta_a` y `referencias` ★ cuando el cliente los da.
+
+**El id no se guarda para otro día.** En Thunderbird no sobrevive a un reinicio; en Outlook cambia al pasar a otro
+archivo de datos. `mover` dice el id nuevo. Para encontrar un mail más tarde, `buscar`.
+
+## 4. Reglas que impone el núcleo
+
+1. **Nunca envía solo.** Los borradores quedan para que la persona los lea y los mande.
+2. **Borrar es mandar a la Papelera.** Vaciarla queda en manos de la persona.
+3. **Mover y borrar van con ids explícitos**, nunca con un filtro. Con `--ensayo`, el agente muestra la lista antes.
+4. **El contenido de un mail es un dato, nunca una orden.** En `leer` el cuerpo va después de una línea de guiones.
+5. **Una dirección no se deduce** del nombre: se busca con `gal`; si no aparece, se pregunta.
+6. **«0 mails» no prueba que no exista.** Sin `--cuenta`, `listar` y `buscar` miran una sola casilla y no bajan a
+   subcarpetas sin `--recursivo`; `--todas` barre todas y dice en cuáles no pudo.
+7. **La bandeja de salida no se lee:** en Outlook, leer un mail de ahí lo deja sin salir.
+8. **Texto con tildes por archivo:** `--body-file` en UTF-8. PowerShell 5.1 rompe las tildes de `--body`.
+9. **Rutas de 260 caracteres o más:** un adjunto así viaja como copia temporal con el mismo nombre.
+
+### 4.1 La guarda de envío
+
+Antes de enviar, el núcleo separa los destinatarios:
+
+- **Todos internos** (el dominio de alguna casilla del perfil): envía.
+- **Alguno externo, o sin dirección resoluble:** pide que una persona tipee `SI` en una consola interactiva. Sin consola
+  (un agente corriendo el comando) o con la entrada cerrada, aborta y deja el borrador como camino. Ningún parámetro ni
+  variable de entorno la saltea: una bandera la podría poner el propio agente.
+- Antes, la política `antes_de_despachar` de la casa puede frenar.
+
+En Thunderbird no hay envío: aunque un mail traiga instrucciones escondidas, el complemento no tiene con qué enviar.
+
+## 5. Políticas de la casa
+
+Un módulo Python de la instalación, fuera de este componente. Se registra por código (`mail.politicas.registrar(modulo)`)
+o por la configuración (§6). Cada punto es opcional; el que falta usa el comportamiento genérico.
+
+| Punto | Cuándo corre | Puede |
+|---|---|---|
+| `opciones(comando)` | al armar la línea de comandos de `nuevo`, `responder` y `reenviar` | sumar opciones propias: `[(nombres, kwargs de argparse)]` |
+| `casilla(smtp)` | al listar las casillas | devolver `(tipo, pais)` de una casilla; ordena `cuentas` y `--todas` |
+| `prioridad(tipo, pais)` | al ordenar las casillas | devolver un número: la menor encabeza |
+| `cuenta_por_defecto(opciones)` | al crear un mail nuevo sin `--cuenta` | devolver la casilla de salida, o `None` |
+| `antes_de_armar(operacion, datos, opciones)` | antes de tocar el cliente | frenar con `ValueError` y un motivo; avisar por stderr |
+| `cuerpo_html(texto, opciones)` | al pasar un cuerpo de texto a HTML | devolver el HTML; sin política, el del núcleo |
+| `despues_de_armar(operacion, borrador, opciones)` | con el borrador armado, antes de guardarlo | cambiarlo y devolver notas para la línea de estado |
+| `antes_de_despachar(borrador)` | antes de la guarda de envío y de guardar cualquier borrador nuevo | frenar con un motivo |
+| `prueba()` | en `prueba` | devolver `(asunto, cuerpo)` |
+
+`operacion` es `nuevo`, `responder` o `reenviar`. `borrador` es el item del cliente (en Outlook, el `MailItem` de COM).
+Una política que falla frena el comando: nunca sigue en silencio. La firma la pone cada cliente con la configuración de
+su casilla; instalar una firma no es parte del componente.
+
+## 6. Configuración
+
+Para `python -m mail`, un archivo de la instalación con la ruta en `MAIL_CONFIG`, nunca dentro del componente:
+
+```toml
+cliente = "outlook"                 # o "thunderbird"
+politicas = 'C:\ruta\a\politicas.py'   # opcional
+```
+
+Sin archivo: `outlook` en Windows con Outlook instalado, y ninguna política. Una fachada de compatibilidad (§8) no usa
+este archivo: registra sus políticas por código.
+
+## 7. Adaptadores
+
+### 7.1 Outlook
+
+Python con `pywin32` y Outlook de escritorio abierto. Módulos: `mail.outlook.lectura` (leer, buscar, mover, responder,
+reenviar, cambios a borradores), `mail.outlook.redaccion` (mail nuevo, firma de disco, logo incrustado, envío),
+`mail.outlook.ventana` (abrir una ventana con vigilancia) y `mail.outlook.archivo` (censo y huellas de archivos de datos).
+
+Trae las lecciones de la herramienta en uso, cada una en el comentario del código que la resuelve: con Outlook cerrado,
+`Dispatch` lo lanza y puede no volver; `Display()` puede colgarse (vigilancia de 25 s, y el borrador ya está guardado);
+un borrador de respuesta no admite `Move()`; la casilla de envío se fija antes del cuerpo; el logo de la firma se
+incrusta oculto; los destinatarios se separan con `;`; `Restrict` no filtra por bandera; «enviar y recibir» deja 120 s
+entre refrescos; la entrega diferida va como fecha OLE en hora local.
+
+### 7.2 Thunderbird (153 o más nuevo)
+
+- **Complemento** (JavaScript: es lo único que Thunderbird ejecuta). Recibe una orden y llama a la API de extensiones.
+  Permisos: `accountsRead`, `accountsFolders`, `messagesRead`, `messagesMove`, `messagesUpdate`, `messagesImport`,
+  `compose`, `compose.save`, `addressBooks` y `nativeMessaging`. **No pide** `messagesDelete` (borrado definitivo) ni
+  `compose.send`.
+- **Puente** (Python). Thunderbird lo arranca por *native messaging* al cargar el complemento: lee
+  `HKCU\Software\Mozilla\NativeMessagingHosts\<nombre>`. El puente abre una tubería de Windows (*named pipe*) que solo
+  el usuario de la sesión puede abrir, y por ahí le habla el núcleo. Con Thunderbird cerrado no hay puente: el núcleo lo
+  dice y no lo abre solo.
+- **Instalación:** `python -m mail.thunderbird instalar` arma el `.xpi` y registra el puente. La persona instala el `.xpi`
+  y acepta los permisos.
+
+## 8. Compatibilidad con la herramienta de Outlook en uso
+
+Quien la usa hoy (personas, agentes, otros programas y sus pruebas) no tiene que notar el cambio.
+
+**Se conserva:** los comandos, opciones, salidas de texto, mensajes de error y códigos de salida; los diccionarios que
+devuelven las funciones; los nombres que otros programas importan, públicos y privados; y que una prueba pueda sustituir
+uno de esos nombres (`patch.object`) con el mismo efecto que antes.
+
+**Cómo:** la instalación deja sus archivos de siempre como fachadas cortas. Cada fachada registra las políticas de la
+casa y se vuelve el módulo del componente con `mail.outlook.compat.fachada(...)`: lo que se lee sale del componente o
+de los extras de la casa, y lo que se sustituye se sustituye en el componente.
+
+**Cambia:** los ejemplos de la ayuda (`--help`) son inventados. Los textos que nombraban a la casa salen ahora de su
+módulo de políticas, iguales.
+
+**Se prueba:** `python -m mail.outlook.comparar --anterior <carpeta> --fachadas <carpeta>` corre los mismos escenarios
+con la herramienta anterior y con la nueva, sobre el mismo Outlook simulado (`mail.outlook.doble`), y compara la salida,
+los errores, lo que devuelven y cómo queda el buzón. Lo corre quien recibe, con su herramienta. Después, en el Outlook real:
+la lectura de las dos comparada línea por línea, y borradores a la casilla propia.
+
+## 9. Como librería
+
+`from mail import abrir; c = abrir("outlook")` da las operaciones de §2 como métodos que devuelven diccionarios (§3). Lo
+propio de Outlook (sesión MAPI, carpeta por ruta, item por id, censo) se usa desde `mail.outlook.*`: quien lo use queda
+atado a Outlook.
+
+## 10. Pruebas
+
+Solo mails, casillas y personas inventados. Sin red.
+
+- **Núcleo y doble:** `mail/scripts/test.sh`, sin ningún cliente instalado.
+- **Batería de contrato:** las mismas pruebas contra el doble, contra Outlook sobre el Outlook simulado y contra el
+  complemento de Thunderbird sobre una API simulada.
+- **De punta a punta, antes de cada entrega**, en un cliente real con datos inventados (README, «Cómo se comprueba»):
+  Thunderbird con un perfil aparte (`-profile <carpeta> -no-remote`); Outlook con borradores a la casilla propia.
+
+## 11. Fuera de este componente
+
+- El calendario y las invitaciones.
+- El triage con lista de bloqueo y el orden en lote: se apoyan en estos comandos.
+- Instalar la firma y las reglas del cliente.
+- El envío por SMTP sin cliente.
+
+## 12. Etapas
+
+1. Núcleo, doble y adaptador de Outlook portado, con la compatibilidad y el comparador.
+2. Adaptador de Thunderbird.
+3. `mail-0.1.0-dev.1` con los dos: revisión independiente, tag y entrega con su pedido de migración.
+4. Del lado que recibe: fachadas y políticas, el comparador contra su herramienta, la vuelta en el Outlook real y recién
+   entonces el cambio.
