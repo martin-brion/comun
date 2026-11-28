@@ -620,6 +620,12 @@ def _utf8():
 def main(argv=None, cliente=None, programa="mail"):
     """`python -m mail` y las fachadas de compatibilidad. `cliente` None = el de la configuración."""
     _utf8()
+    if cliente is None:              # las políticas de la configuración suman opciones: antes de armar el parser
+        from .config import leer
+        conf = leer()
+        cliente = conf.get("cliente") or "outlook"
+        if conf.get("politicas") and politicas.registrada() is None:
+            politicas.cargar_archivo(conf["politicas"])
     ap, casa = _parser(programa)
     a = ap.parse_args(argv)
     from . import abrir

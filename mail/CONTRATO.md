@@ -29,7 +29,8 @@ núcleo  ── comandos, reglas (§4), salida de texto o JSON, capacidades
 ## 2. Comandos
 
 `python -m mail <comando>`. Los nombres y las opciones son los de la herramienta de Outlook en uso. Lo nuevo va con ★.
-Todos aceptan `--json` ★; sin él, la salida es el texto de siempre.
+Con `--json` antes del comando ★ (`python -m mail --json listar`), la salida es JSON; sin él, el texto de siempre.
+(Después del comando, `--json ARCHIVO` sigue siendo el archivo de salida de `arbol`, `marcas` y `huellas`.)
 
 ### 2.1 Lectura
 
@@ -161,13 +162,17 @@ o por la configuración (§6). Cada punto es opcional; el que falta usa el compo
 | `cuenta_por_defecto(opciones)` | al crear un mail nuevo sin `--cuenta` | devolver la casilla de salida, o `None` |
 | `antes_de_armar(operacion, datos, opciones)` | antes de tocar el cliente | frenar con `ValueError` y un motivo; avisar por stderr |
 | `cuerpo_html(texto, opciones)` | al pasar un cuerpo de texto a HTML | devolver el HTML; sin política, el del núcleo |
-| `despues_de_armar(operacion, borrador, opciones)` | con el borrador armado, antes de guardarlo | cambiarlo y devolver notas para la línea de estado |
-| `antes_de_despachar(borrador)` | antes de la guarda de envío y de guardar cualquier borrador nuevo | frenar con un motivo |
-| `prueba()` | en `prueba` | devolver `(asunto, cuerpo)` |
+| `con_cuerpo(operacion, borrador, opciones)` | con el cuerpo, la firma y la cita ya puestos, antes de los cambios genéricos de destinatarios | cambiarlo (una casilla que pasa a copia, un enlace que no va) o frenar |
+| `despues_de_armar(operacion, borrador, opciones)` | con los destinatarios ya puestos, antes del logo, los adjuntos y de guardarlo | cambiarlo y devolver notas para la línea de estado |
+| `antes_de_despachar(borrador)` | antes de la guarda de envío | frenar con un motivo |
+| `prueba(chiste)` | en `prueba` | devolver `(asunto, cuerpo, nota)`: la nota va al final de la línea de estado |
 
-`operacion` es `nuevo`, `responder` o `reenviar`. `borrador` es el item del cliente (en Outlook, el `MailItem` de COM).
-Una política que falla frena el comando: nunca sigue en silencio. La firma la pone cada cliente con la configuración de
-su casilla; instalar una firma no es parte del componente.
+`operacion` dice desde dónde se llama: `enviar` (un mail nuevo, al empezar), `crear` (el armado de un mail nuevo, que
+también usan otros programas de la casa), `responder` o `reenviar`. `datos` trae `cuerpo`, `attachments` y los
+destinatarios que la operación conoce (`to`, `cc`, `bcc`). `borrador` es el item del cliente (en Outlook, el `MailItem`
+de COM). Sin política, una opción que nadie recibe es un error (`TypeError`). Una política que falla frena el comando:
+nunca sigue en silencio. La firma la pone cada cliente con la configuración de su casilla; instalar una firma no es
+parte del componente.
 
 ## 6. Configuración
 
@@ -186,8 +191,10 @@ este archivo: registra sus políticas por código.
 ### 7.1 Outlook
 
 Python con `pywin32` y Outlook de escritorio abierto. Módulos: `mail.outlook.lectura` (leer, buscar, mover, responder,
-reenviar, cambios a borradores), `mail.outlook.redaccion` (mail nuevo, firma de disco, logo incrustado, envío),
-`mail.outlook.ventana` (abrir una ventana con vigilancia) y `mail.outlook.archivo` (censo y huellas de archivos de datos).
+reenviar, cambios a borradores, censo y huellas de archivos de datos), `mail.outlook.redaccion` (mail nuevo, firma de
+disco, logo incrustado, envío y las verificaciones del logo) y `mail.outlook.ventana` (abrir una ventana con
+vigilancia). Son los módulos de la herramienta en uso (`outlook_read`, `outlook_mail` y `outlook_ui`) con otro nombre;
+`mail.outlook.doble` es su Outlook simulado y `mail.outlook.comparar`, el comparador de §8.
 
 Trae las lecciones de la herramienta en uso, cada una en el comentario del código que la resuelve: con Outlook cerrado,
 `Dispatch` lo lanza y puede no volver; `Display()` puede colgarse (vigilancia de 25 s, y el borrador ya está guardado);
@@ -216,17 +223,22 @@ Quien la usa hoy (personas, agentes, otros programas y sus pruebas) no tiene que
 devuelven las funciones; los nombres que otros programas importan, públicos y privados; y que una prueba pueda sustituir
 uno de esos nombres (`patch.object`) con el mismo efecto que antes.
 
-**Cómo:** la instalación deja sus archivos de siempre como fachadas cortas. Cada fachada registra las políticas de la
-casa y se vuelve el módulo del componente con `mail.outlook.compat.fachada(...)`: lo que se lee sale del componente o
-de los extras de la casa, y lo que se sustituye se sustituye en el componente.
+**Cómo:** la instalación deja sus archivos de siempre como fachadas cortas, con su docstring de siempre. Cada fachada
+importa el módulo de políticas de la casa (que ubica el componente y registra sus políticas) y llama a
+`mail.outlook.compat.fachada(nombre, modulo, extras, nombres)`: desde ahí `import outlook_read` da `mail.outlook.lectura`
+mismo, no una copia, con los nombres propios de la casa sumados. Un extra con el nombre de una función del componente
+la reemplaza (una casa que necesita su propio `texto_a_html`). Los extras que llaman al componente lo buscan por el
+nombre viejo en el momento de la llamada, para que sustituirlo en una prueba siga funcionando.
 
-**Cambia:** los ejemplos de la ayuda (`--help`) son inventados. Los textos que nombraban a la casa salen ahora de su
-módulo de políticas, iguales.
+**Cambia:** los ejemplos de la ayuda (`--help`) son inventados; una traza de Python muestra los archivos del componente;
+unos pocos avisos ya no nombran documentos de la casa (los que la casa necesita iguales los trae en sus extras).
 
-**Se prueba:** `python -m mail.outlook.comparar --anterior <carpeta> --fachadas <carpeta>` corre los mismos escenarios
-con la herramienta anterior y con la nueva, sobre el mismo Outlook simulado (`mail.outlook.doble`), y compara la salida,
-los errores, lo que devuelven y cómo queda el buzón. Lo corre quien recibe, con su herramienta. Después, en el Outlook real:
-la lectura de las dos comparada línea por línea, y borradores a la casilla propia.
+**Se prueba:** `python -m mail.outlook.comparar --anterior <carpeta> --fachadas <carpeta> [--entorno <carpeta>]` corre
+los mismos escenarios (unos cien, más los de la casa con `--escenarios`) con la herramienta anterior y con la nueva, cada
+uno en un proceso aparte y sobre el mismo Outlook simulado (`mail.outlook.doble`), y compara la salida, los errores, el
+código de salida, lo que devuelve una llamada de librería y cómo queda el buzón entero. Lo corre quien recibe, con su
+herramienta. Después: sus propias pruebas con las fachadas, y en el Outlook real, la lectura de las dos comparada línea
+por línea y borradores a la casilla propia.
 
 ## 9. Como librería
 

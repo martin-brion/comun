@@ -111,6 +111,21 @@ class SinPolitica(ConOutlook, unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "sin una política"):
             redaccion.enviar("a@b.test", "x", "y", draft=True, algo="z")
 
+    def test_las_opciones_de_la_configuracion_llegan_a_la_linea_de_comandos(self):
+        import tempfile
+        from unittest import mock
+        from ayuda import RAIZ
+        pol = os.path.join(RAIZ, "ejemplo", "fachadas", "politicas_de_la_casa.py")
+        with tempfile.TemporaryDirectory() as d:
+            conf = os.path.join(d, "mail.toml")
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write(f"cliente = \"outlook\"\npoliticas = '{pol}'\n")
+            with mock.patch.dict(os.environ, {"MAIL_CONFIG": conf}):
+                out, _, _ = correr(["nuevo", "--to", "a@b.test", "--subject", "Caso", "--body", "x",
+                                    "--referencia", "AB-1234", "--draft"], cliente=None)
+        self.assertIn(">> guardado en BORRADORES", out)
+        self.assertTrue(item(self.app, "Caso [AB-1234]"))
+
     def test_cargar_desde_archivo(self):
         ruta = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ejemplo", "fachadas",
                             "politicas_de_la_casa.py")
