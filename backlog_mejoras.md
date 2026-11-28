@@ -18,6 +18,9 @@ Ideas de capacidad, workflow o herramientas que todavía no se construyen. Lo de
 | 8 | Media | vigia: avisos de los proyectos como señal que solo frena | Una versión retirada por un error grave o con una instrucción especial de actualización hoy no se ve: el registro y el escáner no la dicen | M `[SUPUESTO]` | idea | revisión independiente de vigia 0.5.0 |
 | 9 | Media | vigia: escáner en una hoja remota | El vigía observa una hoja por ssh pero no la escanea: sin escáner no hay urgencia ni KEV allí, salvo que el vigía corra en la hoja | M `[SUPUESTO]` | idea | revisión independiente de vigia 0.5.0 |
 | 10 | Media | gastos: borrador también ante un error de imputación o de categoría | Con ante_error=borrador, una imputación que el validador rechaza o una categoría ambigua siguen frenando el lote entero: la factura necesita cuenta y analítica para verificarse | M `[SUPUESTO]` | idea | pedido de borrador ante errores (gastos 0.1.0-dev.19) |
+| 11 | Media | mail: aprobación de un envío por un canal que el agente no maneje | La guarda de envío acepta un `SI` tipeado en una consola; un programa con una pseudoconsola podría tipearlo | M `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
+| 12 | Baja | mail: Outlook cerrado sale con código 4 en vez de abrirse | Con Outlook cerrado, el COM lo abre y la llamada puede no volver; la herramienta en uso se comporta así y por eso se mantuvo | S `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
+| 13 | Baja | mail: sustituir una función de texto desde `outlook_mail` llega al componente | `texto_a_html` y `_aviso_firma_a_mano` viven en `mail.texto`: un `patch.object(outlook_mail, …)` no cambia lo que el componente usa por dentro | S `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
 
 Estados: `idea → en evaluación → aprobada → en curso → hecha / descartada`.
 
@@ -105,3 +108,25 @@ Estados: `idea → en evaluación → aprobada → en curso → hecha / descarta
 - **Plan:** decidir con el dueño las claves nuevas (cuenta y analítica a regularizar) y si un imputador que falla con todo el
   lote marca todos los comprobantes; pedir al imputador un resultado por línea (`pendiente` por comprobante) en una versión
   nueva de su contrato.
+
+### 11 · mail: aprobación de un envío por un canal que el agente no maneje
+
+- **Problema:** `--send` a un externo pide `SI` en una consola interactiva. Eso prueba que hay una terminal, no que haya
+  una persona: un agente que maneje una pseudoconsola podría tipearlo.
+- **Propuesta:** la aprobación llega por otro canal, atada al borrador y a sus destinatarios finales: por ejemplo, la
+  persona aprieta Enviar en el cliente (que es lo que ya pasa por defecto) o confirma en un aviso del sistema.
+- **Plan:** medir si alguien usa `--send` a externos; si no, quitarlo y dejar solo el Enviar de la persona.
+
+### 12 · mail: Outlook cerrado sale con código 4 en vez de abrirse
+
+- **Problema:** con Outlook cerrado, `Dispatch` lo abre y la llamada puede no volver. Thunderbird cerrado sale con código 4.
+- **Propuesta:** el adaptador de Outlook usa `ns_sin_arrancar` (ya existe) en sus puntos de entrada y traduce «Outlook no
+  está abierto» a `ClienteAusente`.
+- **Plan:** con el OK de la instalación que usa la herramienta: cambia lo que ve su gente (hoy el comando abre Outlook).
+
+### 13 · mail: sustituir una función de texto desde `outlook_mail` llega al componente
+
+- **Problema:** las funciones de texto viven en `mail.texto`; sustituirlas en `outlook_mail` (una prueba) no cambia lo que
+  usa el componente, salvo que la casa traiga su versión en sus extras.
+- **Propuesta:** que `redaccion` llame a esas funciones por su propio nombre, en el momento de la llamada.
+- **Plan:** solo si una prueba de una casa lo necesita.
