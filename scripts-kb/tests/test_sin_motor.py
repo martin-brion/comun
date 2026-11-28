@@ -1,0 +1,389 @@
+"""Ejecutor, lote, operación directa y tareas de fondo de punta a punta, con la costura del motor (motor.py) simulada.
+
+    python -m unittest discover -s tests -p "test_*.py" -v      # desde scripts-kb/; ver scripts/test.sh
+
+Corre sin el motor: prueba la lógica de las herramientas, no su enlace. El enlace real lo prueba
+test_motor_scripts_kb_plugin.py contra una copia fijada del motor.
+"""
+import asyncio
+import importlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import ModuleType, SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+BASE = Path(__file__).resolve().parents[1]
+paquete = ModuleType("scripts_kb_prueba")
+paquete.__path__ = [str(BASE / "plugin" / "scripts_kb")]
+sys.modules.setdefault("scripts_kb_prueba", paquete)
+contrato = importlib.import_module("scripts_kb_prueba.contrato")
+motor = importlib.import_module("scripts_kb_prueba.motor")
+ejecutor = importlib.import_module("scripts_kb_prueba.ejecutor")
+lote = importlib.import_module("scripts_kb_prueba.lote")
+fondo = importlib.import_module("scripts_kb_prueba.fondo")
+catalogo = importlib.import_module("scripts_kb_prueba.catalogo")
+operaciones = importlib.import_module("scripts_kb_prueba.operaciones")
+
+
+def correr(coro):
+    return asyncio.run(coro)
+
+
+class EjecutorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raiz = Path(self.tmp.name)
+        self.toolbelt = self.raiz / "repo-a" / "apps" / "local" / "demo"
+        self.toolbelt.mkdir(parents=True)
+        for repo, commit in (("repo-a", "a" * 40), ("repo-b", "b" * 40)):
+            (self.raiz / repo / ".git" / "refs" / "heads").mkdir(parents=True)
+            (self.raiz / repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+            (self.raiz / repo / ".git" / "refs" / "heads" / "main").write_text(commit + "\n")
+        for nombre in ("demo.py", "lee.py", "publica.py", "sin_listar.py", "odoo_shell.py"):
+            (self.toolbelt / nombre).write_text("print('hola')\n")
+        self.declarar(**{"demo.py": {"aplicar": "--aplicar", "reservados": ["--send"],
+                                     "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"]},
+                         "lee.py": {"aplicar": None}, "publica.py": {"aplicar": "siempre"},
+                         "odoo_shell.py": {"aplicar": None}})
+        self.cfg = {"ejecutor": {"habilitado": True}}
+        self.corridas, self.aprobado, self.nominal = [], "", True
+        self.ctx = NS(user=NS(login="ana"), canal="matrix")
+
+        async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
+            self.corridas.append((repo, script, list(argv), aplicar))
+            return 0, "salida del script"
+
+        for nombre, valor in {
+            "config_funcion": lambda n: self.cfg, "sesion_nominal": lambda ctx: self.nominal,
+            "raiz_clon": lambda ctx: self.raiz, "repos_de": lambda ctx: ["repo-a"],
+            "correr_script": correr_script, "consumir_aprobacion": lambda ctx, tool, args: self.aprobado,
+            "auditar": lambda *a, **k: None,
+        }.items():
+            p = patch.object(motor, nombre, valor)
+            p.start()
+            self.addCleanup(p.stop)
+        self.args = {"repo": "repo-a", "script": "apps/local/demo/demo.py", "args": ["--id", "7"]}
+
+    def declarar(self, **scripts):
+        (self.toolbelt / "bot.json").write_text(json.dumps({"schema": 1, "scripts": scripts}), encoding="utf-8")
+
+    def de(self, nombre, *args):
+        return {"repo": "repo-a", "script": f"apps/local/demo/{nombre}", "args": list(args)}
+
+    def test_ensayo_corre_sin_flag_de_aplicar(self):
+        r = correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertEqual(self.corridas, [("repo-a", "apps/local/demo/demo.py", ["--id", "7"], False)])
+        self.assertEqual((r["rc"], r["escribe_con"]), (0, "--aplicar"))
+
+    def test_apagado_no_corre_nada(self):
+        for cfg in ({}, {"ejecutor": {}}, {"ejecutor": {"habilitado": "true"}}, {"ejecutor": {"habilitado": False}}):
+            self.cfg = cfg
+            for fn in (ejecutor.ensayar, ejecutor.aplicar):
+                with self.assertRaises(contrato.ContratoError):
+                    correr(fn(self.ctx, self.args))
+        self.assertEqual(self.corridas, [])
+
+    def test_fuera_del_privado_no_corre(self):
+        self.nominal = False
+        with self.assertRaises(contrato.ContratoError):
+            correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertEqual(self.corridas, [])
+
+    def test_no_es_una_shell(self):
+        (self.raiz / "repo-a" / "kb").mkdir()
+        (self.raiz / "repo-a" / "kb" / "x.py").write_text("")
+        (self.raiz / "repo-z" / "apps").mkdir(parents=True)
+        (self.raiz / "repo-z" / "apps" / "x.py").write_text("")
+        (self.toolbelt / "_archivo").mkdir()
+        (self.toolbelt / "_archivo" / "demo.py").write_text("")
+        (self.toolbelt / "_archivo" / "bot.json").write_text((self.toolbelt / "bot.json").read_text())
+        (self.toolbelt / "sub").mkdir()
+        (self.toolbelt / "sub" / "demo.py").write_text("")          # sin bot.json propio: no hereda el del padre
+        malos = [
+            {"repo": "repo-a", "script": "kb/x.py"},                       # fuera de apps/
+            {"repo": "repo-a", "script": "apps/local/demo/../../../kb/x.py"},
+            {"repo": "repo-z", "script": "apps/x.py"},                   # repo que la persona no tiene
+            self.de("no_existe.py"), self.de("bot.json"),                      # inexistente; no es un .py
+            self.de("sin_listar.py"),                                          # existe, pero el contrato no lo nombra
+            self.de("odoo_shell.py", "prod", "--code", "import os"),           # intérprete: ni listado corre
+            self.de("_archivo/demo.py"), self.de("sub/demo.py"),
+            {**self.args, "args": "--id 7; rm -rf /"}, self.de("demo.py", "--aplicar"), self.de("demo.py", "--appl"),
+            self.de("demo.py", "--target", "prod"), self.de("demo.py", "--send"), self.de("demo.py", "--sen"),
+            self.de("demo.py", "--"), self.de("demo.py", "x‮y"),
+            {**self.args, "interprete": "bash"}, {"repo": "bash", "script": "-c"}, "python -c 'import os'",
+        ]
+        for args in malos:
+            for fn in (ejecutor.ensayar, ejecutor.aplicar, ejecutor.huella):
+                with self.assertRaises(contrato.ContratoError, msg=str(args)[:70]):
+                    correr(fn(self.ctx, args))
+        self.assertEqual(self.corridas, [])
+
+    def test_sin_contrato_valido_no_corre(self):
+        for texto in ("", "no es json", "{}", '{"schema": 1, "scripts": {"demo.py": {}}}',
+                      "**Canal:** ambos · **Aplicar:** --aplicar"):
+            (self.toolbelt / "bot.json").write_text(texto, encoding="utf-8")
+            with self.assertRaises(contrato.ContratoError, msg=texto):
+                correr(ejecutor.ensayar(self.ctx, self.args))
+        (self.toolbelt / "bot.json").unlink()
+        (self.toolbelt / "README.md").write_text("**Canal:** ambos · **Aplicar:** --aplicar\n", encoding="utf-8")
+        with self.assertRaises(contrato.ContratoError):                       # un README no habilita nada
+            correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertEqual(self.corridas, [])
+
+    def test_clave_que_el_bot_no_entrega(self):
+        self.declarar(**{"demo.py": {"aplicar": "--aplicar", "credenciales": ["SERVICIO_CLAVE"]}})
+        with self.assertRaises(contrato.ContratoError) as cm:
+            correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertIn("SERVICIO_CLAVE", str(cm.exception))
+        self.assertEqual(self.corridas, [])
+
+    def test_aplicar_exige_la_tarjeta_de_esa_corrida(self):
+        with self.assertRaises(contrato.ContratoError):                       # sin OK
+            correr(ejecutor.aplicar(self.ctx, self.args))
+        self.aprobado = "0" * 64                                              # OK de otra cosa
+        with self.assertRaises(contrato.ContratoError):
+            correr(ejecutor.aplicar(self.ctx, self.args))
+        self.aprobado = correr(ejecutor.huella(self.ctx, self.args))
+        with self.assertRaises(contrato.ContratoError):                       # el OK no vale para otros argumentos
+            correr(ejecutor.aplicar(self.ctx, {**self.args, "args": ["--id", "8"]}))
+        self.assertEqual(self.corridas, [])
+        r = correr(ejecutor.aplicar(self.ctx, self.args))
+        self.assertTrue(r["aplicado"])
+        self.assertEqual(self.corridas, [("repo-a", "apps/local/demo/demo.py", ["--id", "7", "--aplicar"], False)])
+
+    def test_si_algo_cambia_despues_de_la_tarjeta_no_aplica(self):
+        (self.toolbelt / "spec.json").write_text("{}")
+        args = self.de("demo.py", "--spec", "apps/local/demo/spec.json")
+        cambios = [
+            lambda: (self.toolbelt / "demo.py").write_text("print('otra cosa')\n"),                 # el script
+            lambda: self.declarar(**{"demo.py": {"aplicar": "--apply"}}),                           # su contrato
+            lambda: (self.toolbelt / "spec.json").write_text('{"otro": 1}'),                        # un archivo de argv
+            lambda: (self.raiz / "repo-a" / ".git" / "refs" / "heads" / "main").write_text("c" * 40),  # el repo
+        ]
+        for cambio in cambios:
+            self.aprobado = correr(ejecutor.huella(self.ctx, args))
+            cambio()
+            with self.assertRaises(contrato.ContratoError):
+                correr(ejecutor.aplicar(self.ctx, args))
+        self.assertEqual(self.corridas, [])
+
+    def test_el_ok_de_una_persona_no_sirve_a_otra(self):
+        self.aprobado = correr(ejecutor.huella(self.ctx, self.args))
+        with self.assertRaises(contrato.ContratoError):
+            correr(ejecutor.aplicar(NS(user=NS(login="eva"), canal="matrix"), self.args))
+
+    def test_apply_lo_agrega_el_motor(self):
+        self.declarar(**{"demo.py": {"aplicar": "--apply"}})
+        self.aprobado = correr(ejecutor.huella(self.ctx, self.args))
+        correr(ejecutor.aplicar(self.ctx, self.args))
+        self.assertEqual(self.corridas, [("repo-a", "apps/local/demo/demo.py", ["--id", "7"], True)])
+
+    def test_solo_lectura_no_tiene_aplicar(self):
+        args = self.de("lee.py", "--id", "7")
+        self.assertEqual(correr(ejecutor.ensayar(self.ctx, args))["nota"], "Solo lectura.")
+        for fn in (ejecutor.aplicar, ejecutor.huella, lambda ctx, a: ejecutor.resumen(ctx, a, False)):
+            with self.assertRaises(contrato.ContratoError):
+                correr(fn(self.ctx, args))
+        self.assertEqual(len(self.corridas), 1)
+
+    def test_el_que_escribe_siempre_no_tiene_ensayo(self):
+        args = self.de("publica.py", "--id", "7")
+        with self.assertRaises(contrato.ContratoError):                       # sin tarjeta no corre: escribiría
+            correr(ejecutor.ensayar(self.ctx, args))
+        with self.assertRaises(contrato.ContratoError):
+            correr(ejecutor.aplicar(self.ctx, args))
+        self.assertEqual(self.corridas, [])
+        self.aprobado = correr(ejecutor.huella(self.ctx, args))
+        self.assertEqual(correr(ejecutor.resumen(self.ctx, args, False))[1], "repo-a/apps/local/demo/publica.py --id 7")
+        correr(ejecutor.aplicar(self.ctx, args))
+        self.assertEqual(self.corridas, [("repo-a", "apps/local/demo/publica.py", ["--id", "7"], False)])
+
+    def test_la_tarjeta_muestra_la_corrida_entera_o_no_hay_tarjeta(self):
+        self.assertEqual(correr(ejecutor.resumen(self.ctx, self.args, False))[1],
+                         "repo-a/apps/local/demo/demo.py --id 7 --aplicar")
+        largo = self.de("demo.py", "--motivo", "A" * 900, "--detalle", "B" * 900, "--ids", "1,2,999999", "--todos")
+        for fn in (ejecutor.huella, ejecutor.aplicar, lambda ctx, a: ejecutor.resumen(ctx, a, False)):
+            with self.assertRaises(contrato.ContratoError):
+                correr(fn(self.ctx, largo))
+        self.assertEqual(self.corridas, [])
+
+    def test_lista_de_repos_del_owner_acota(self):
+        self.cfg = {"ejecutor": {"habilitado": True, "repos": ["repo-b"]}}
+        with self.assertRaises(contrato.ContratoError):
+            correr(ejecutor.ensayar(self.ctx, self.args))
+
+
+class LoteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        (self.dir / "a.jpg").write_bytes(b"foto-a")
+        (self.dir / "b.pdf").write_bytes(b"%PDF-b")
+
+    def test_indice_con_huella_del_original_y_nombre_propio(self):
+        filas = lote.indice([("indice.json", "image/jpeg", self.dir / "a.jpg"),
+                             ("sitecustomize.py", "application/pdf", self.dir / "b.pdf")])
+        # El nombre que mandó la persona queda como dato; en la carpeta el archivo se llama por número y tipo.
+        self.assertEqual([(f["n"], f["archivo"], f["nombre"], f["tipo"]) for f in filas],
+                         [(1, "01.jpg", "indice.json", "image/jpeg"), (2, "02.pdf", "sitecustomize.py", "application/pdf")])
+        self.assertRegex(filas[0]["sha256"], "^[0-9a-f]{64}$")
+        destino = lote.escribir_indice(self.dir, filas)
+        self.assertEqual(json.loads(destino.read_text(encoding="utf-8"))["archivos"], filas)
+
+    def test_rechaza_lo_que_no_es_un_lote_sano(self):
+        a = ("a.jpg", "image/jpeg", self.dir / "a.jpg")
+        for archivos in ([], [a] * 2, [a, ("A.JPG", "image/jpeg", self.dir / "a.jpg")],
+                         [("../a.jpg", "image/jpeg", self.dir / "a.jpg")],
+                         [("a.exe", "application/x-msdownload", self.dir / "a.jpg")],
+                         [("no.jpg", "image/jpeg", self.dir / "no.jpg")], [a] * (lote.ARCHIVOS_MAX + 1)):
+            with self.assertRaises(lote.LoteError):
+                lote.indice(archivos)
+
+    def test_solo_operaciones_que_reciben_lote(self):
+        cfg = {"operaciones": {"x": {"script": ["repo-a", "apps/local/lotes/procesar_lote.py"], "recibe_lote": True},
+                               "y": {"script": ["repo-a", "apps/local/lotes/procesar_lote.py"]}}}
+        ok = catalogo.operacion(cfg, "x")
+        self.assertEqual(lote.validar_pedido({"lote_id": "L1", "operacion": "x", "args": []}, ok),
+                         ("repo-a", "apps/local/lotes/procesar_lote.py"))
+        for args, op in (({"lote_id": "L1", "operacion": "x"}, None),
+                         ({"lote_id": "L1", "operacion": "y"}, catalogo.operacion(cfg, "y")),
+                         ({"lote_id": "../1", "operacion": "x"}, ok), ({"lote_id": "L1", "script": "x"}, ok)):
+            with self.assertRaises(lote.LoteError):
+                lote.validar_pedido(args, op)
+
+    def test_el_modelo_no_desvia_la_carpeta_ni_pasa_un_reservado(self):
+        # Mismas reglas que arma la tool script_lote: reservados de la configuración, de la operación y --carpeta.
+        reservados = ["--confirmar", "--carpeta"]
+        for args in (["--carpeta", "/srv/bot/turnos/eva/lote-X"], ["--carp=/x"], ["--confirmar"], ["--"], ["--apply"]):
+            with self.assertRaises(contrato.ContratoError, msg=args):
+                contrato.validar_argv(args, reservados)
+
+
+DECL = {"repo-b": {"envios": {"script": "apps/x.py", "cada_min": 30, "aviso": {"sala": "avisos"}, "activa": True}}}
+APROB = {"repo-b/envios": {"script": ["repo-b", "apps/x.py"], "puede_escribir": ["kb/datos/*.md"],
+                                 "salas": ["avisos"], "cada_min_minimo": 15, "avisos_dia_max": 3}}
+
+
+class FondoTest(unittest.TestCase):
+    async def _declaradas(self, repos):
+        return DECL
+
+    def armar(self, *, cfg=None, resultado=None, cambios=(), rc=0, falla=None, falla_publicar=None, estado=None,
+              texto_resultado=None):
+        self.publicado, self.owner, self.corridas = [], [], []
+        self.t = getattr(self, "t", [1_000_000])
+
+        async def correr_tarea(tarea, archivo):
+            self.corridas.append(tarea["clave"])
+            if falla:
+                raise falla
+            if texto_resultado is not None:
+                archivo.write_text(texto_resultado, encoding="utf-8")
+            elif resultado is not None:
+                archivo.write_text(json.dumps(resultado() if callable(resultado) else resultado), encoding="utf-8")
+            return rc, "", list(cambios)
+
+        async def publicar(destino, texto, clave):
+            if falla_publicar and len(self.publicado) >= 1:
+                raise falla_publicar
+            self.publicado.append((destino, texto))
+
+        return fondo.Sondeo(leer_cfg=lambda: cfg if cfg is not None else {"habilitado": True, "aprobadas": APROB},
+                            leer_declaradas=self._declaradas, salas=lambda: {"avisos": "repo-b"},
+                            correr=correr_tarea, publicar=publicar, reloj=lambda: self.t[0],
+                            avisar_owner=self.owner.append, estado=estado or fondo.Estado())
+
+    def test_corre_publica_una_vez_y_respeta_el_intervalo(self):
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}], "commit": ""}
+        s = self.armar(resultado=res, cambios=["kb/datos/g1.md"])
+        self.assertEqual(correr(s.consultar()), [])
+        self.assertEqual(self.publicado, [(("sala", "avisos"), "Pedido 1 en tránsito")])
+        correr(s.consultar())                              # no venció: no corre
+        self.assertEqual(len(self.corridas), 1)
+        self.t[0] += 30 * 60
+        correr(s.consultar())                              # corre, pero el aviso ya salió
+        self.assertEqual((len(self.corridas), len(self.publicado)), (2, 1))
+
+    def test_un_reinicio_no_adelanta_la_corrida_ni_repite_el_aviso(self):
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "estado" / "tareas.sqlite3"
+            s = self.armar(resultado=res, estado=fondo.Estado(ruta))
+            correr(s.consultar())
+            self.assertEqual((len(self.corridas), len(self.publicado)), (1, 1))
+            s._estado._con.close()
+            otro = self.armar(resultado=res, estado=fondo.Estado(ruta))      # el bot reinició
+            correr(otro.consultar())
+            self.assertEqual((self.corridas, self.publicado), ([], []))      # ni corre antes de tiempo ni republica
+            self.t[0] += 30 * 60
+            correr(otro.consultar())
+            self.assertEqual((len(self.corridas), self.publicado), (1, []))
+            otro._estado._con.close()
+
+    def test_tope_diario_de_avisos(self):
+        cuenta = [0]
+
+        def resultado():
+            cuenta[0] += 1
+            return {"avisos": [{"clave": f"c{cuenta[0]}-{i}", "texto": f"aviso {i}"} for i in range(200)]}
+
+        s = self.armar(resultado=resultado)
+        for _ in range(4):
+            correr(s.consultar())
+            self.t[0] += 30 * 60
+        self.assertEqual(len(self.publicado), 3)           # avisos_dia_max de la aprobación
+        self.assertTrue(any("tope diario" in x for x in self.owner))
+
+    def test_apagado_no_corre(self):
+        s = self.armar(cfg={"aprobadas": APROB}, resultado={"avisos": []})
+        correr(s.consultar())
+        self.assertEqual(self.corridas, [])
+
+    def test_sin_aprobacion_avisa_al_owner_una_vez(self):
+        s = self.armar(cfg={"habilitado": True, "aprobadas": {"repo-b/otra": APROB["repo-b/envios"]}})
+        correr(s.consultar())
+        correr(s.consultar())
+        self.assertEqual((self.corridas, len(self.owner)), ([], 1))
+
+    def test_escritura_fuera_de_lo_aprobado_no_publica_nada(self):
+        res = {"avisos": [{"clave": "g1", "texto": "x"}]}
+        for cambios in (["kb/datos/g1.md", "apps/x.py"], ["kb/datos/sub/AGENTS.md"], ["kb/datos/a.md -> apps/x.py"]):
+            s = self.armar(resultado=res, cambios=cambios)
+            correr(s.consultar())
+            self.assertEqual(self.publicado, [], msg=cambios)
+            self.assertIn("fuera de lo aprobado", self.owner[0])
+
+    def test_sin_identidad_de_servicio_no_corre_ni_rompe(self):
+        s = self.armar(falla=motor.NoDisponible("espera al motor"))
+        correr(s.consultar())
+        self.assertEqual((self.publicado, self.owner), ([], []))
+
+    def test_enlace_real_todavia_rehusa(self):
+        with self.assertRaises(motor.NoDisponible):
+            correr(motor.correr_como_servicio({}, Path("x")))
+
+    def test_resultado_hostil_no_rompe_el_reloj(self):
+        casos = [dict(resultado={"avisos": {}}), dict(resultado={"avisos": [{"clave": "g", "texto": "x"}]}, rc=1),
+                 dict(texto_resultado="[" * 100000), dict(texto_resultado="x" * (fondo.RESULTADO_MAX + 1)),
+                 dict(resultado={"avisos": [{"clave": "p", "texto": "x", "para": {"persona": ["a@b.c"]}}]}),
+                 dict(falla=RuntimeError("el script explotó"))]
+        for caso in casos:
+            s = self.armar(**caso)
+            self.assertEqual(correr(s.consultar()), [], msg=str(caso)[:40])   # nunca sale una excepción del sondeo
+            self.assertEqual(self.publicado, [], msg=str(caso)[:40])
+
+    def test_si_publicar_falla_a_mitad_el_resto_se_reintenta(self):
+        res = {"avisos": [{"clave": f"g{i}", "texto": f"aviso {i}"} for i in range(3)]}
+        s = self.armar(resultado=res, falla_publicar=ConnectionError("sala caída"))
+        correr(s.consultar())
+        self.assertEqual(len(self.publicado), 1)           # salió uno; los otros dos no quedaron marcados
+        self.assertEqual(len(s.estado().publicadas("repo-b/envios")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

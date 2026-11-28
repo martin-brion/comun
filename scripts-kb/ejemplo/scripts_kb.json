@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "ejecutor": {
+    "habilitado": false,
+    "repos": [],
+    "reservados": [],
+    "dependencias": []
+  },
+  "lote": {
+    "habilitado": false,
+    "consumidores": []
+  },
+  "pdf": {
+    "habilitado": false
+  },
+  "mail": {
+    "habilitado": false
+  },
+  "operacion": {
+    "habilitado": false
+  },
+  "tareas": {
+    "habilitado": false,
+    "intervalo_s": 60,
+    "aprobadas": {}
+  }
+}

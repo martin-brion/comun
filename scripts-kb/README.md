@@ -1,0 +1,53 @@
+# scripts-kb · correr los workflows del KB desde el chat
+
+Un bot que rutea libre por el KB no necesita un plugin por circuito: cada regla vive en el toolbelt y el workflow de su
+repo. Le faltan pocas herramientas genéricas para correr esos scripts como los corre una persona en su PC. Este
+componente las trae, como un plugin de instancia del motor. Mecanismo, sin negocio. El contrato está en `CONTRATO.md`.
+
+| Herramienta | Qué hace | Interruptor | Estado |
+|---|---|---|---|
+| `script_ensayar` · `script_aplicar` | Corre un script del KB declarado en su `bot.json`, con la identidad de la persona; el efecto, tras la tarjeta | `ejecutor` | Probada contra el motor. **No se prende en producción** sin aislamiento de procesos en el motor o un OK expreso |
+| `script_lote` | Lleva un lote cerrado del chat (fotos normalizadas, PDF) a una operación del catálogo con `recibe_lote` | `lote` + `consumidores` | Probada contra el motor |
+| `script_pdf` | Adjunta en el chat privado el PDF que arma una operación con `entrega: "pdf"` | `pdf` | Probada contra el motor |
+| `script_mail` | El mail que arma una operación con `entrega: "mail"`: texto completo, OK a esa versión, despacho del mismo `.eml` | `mail` | Probada contra el motor |
+| `script_operacion` | Aplica uno o varios pasos del catálogo con UNA tarjeta y un solo OK; el aviso de «listo» dice cómo se corrige cada uno | `operacion` | Probada contra el motor |
+| reloj de tareas | Corre por reloj los scripts aprobados y publica lo que dejan | `tareas` | Política probada; **no corre nada** hasta la identidad de servicio del motor |
+
+Lo demás que un workflow necesita ya lo da el motor: el catálogo (`toolbelt_read` / `toolbelt_write`), Odoo con tarjeta,
+el fileserver, el archivo de correo, los generadores, el mail libre y guardar en el KB.
+
+## Instalar
+
+1. Copiar `plugin/scripts_kb/` a `PLUGINS_DIR` (solo lectura) y habilitar el grupo `scripts_kb` en el perfil.
+2. Copiar `ejemplo/scripts_kb.json` a `FUNCIONES_CONFIG_DIR` (todo apagado) y prender solo lo que se use.
+3. Sumar al catálogo (`toolbelt.json`) las operaciones con sus claves (`ejemplo/toolbelt.json`).
+4. Los toolbelts que corran por el ejecutor llevan su `bot.json` (`ejemplo/bot.json`).
+
+Probado con el motor `v0.6.33`.
+
+**Un solo OK por flujo.** La tarjeta de cada escritura es el único OK: el agente no pide un «dale» en el chat antes
+de llamar la herramienta (lo dicen sus descripciones). Varios actos de un pedido van en una sola llamada a
+`script_operacion`. El mail tiene su OK en el texto completo; el lote y el ensayo no piden OK. Ninguna escritura va
+sin tarjeta. Lo que se puede corregir lo declara el catálogo y el aviso de «listo» lo dice (CONTRATO.md §7).
+
+## Dónde está cada cosa
+
+- `plugin/scripts_kb/contrato.py` — política del ejecutor (qué es un script del KB, argumentos, contrato, huella,
+  tarjeta, rutas). Pura.
+- `plugin/scripts_kb/catalogo.py` — lectura y validación de una operación del catálogo, con su flag de aplicar y su corrección. Pura.
+- `plugin/scripts_kb/tareas.py` — política de las tareas de fondo. Pura.
+- `plugin/scripts_kb/ejecutor.py`, `operaciones.py`, `lote.py`, `fondo.py` — las herramientas.
+- `plugin/scripts_kb/motor.py` — **la costura**: cada llamada al motor, con su evidencia.
+
+## Pruebas
+
+```sh
+MOTOR_REPO=<clon de motor-chat> MOTOR_REF=v0.6.33 PYTHON=<python con requirements.txt del motor> bash scripts/test.sh
+```
+
+Primero `tests/` (política, herramientas y catálogo, sin motor, en cualquier sistema:
+`python -m unittest discover -s tests -p "test_*.py"`). Después arma una copia del motor con `git archive` de esa ref,
+revisa el árbol con su compuerta de identificadores y corre `tests_motor/` adentro: el paquete por el cargador real sin
+`plugins.FALLOS`, sus tools y marcas, la tarjeta y la huella que consume, el ejecutor con `--aplicar` y `--apply`, el
+lote desde la base real de lotes, el PDF entregado, el mail despachado con el OK, y varios pasos con una tarjeta y su
+corrección, también por la cola de pendientes del motor. Esa parte corre en Linux, con las dependencias del motor.

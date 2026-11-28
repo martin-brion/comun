@@ -1,0 +1,15 @@
+{
+  "dependencias": ["comun-kb"],
+  "reservados": {"--target": true},
+  "operaciones": {
+    "consultar": {"script": ["repo-ejemplo", "apps/local/registro/registro.py"], "verbo": true},
+    "procesar": {"script": ["repo-ejemplo", "apps/local/lotes/procesar.py"], "recibe_lote": true},
+    "imprimir": {"script": ["repo-ejemplo", "apps/local/registro/registro.py"], "verbo": true, "entrega": "pdf"},
+    "avisar": {"script": ["repo-ejemplo", "apps/local/registro/registro.py"], "verbo": true, "entrega": "mail",
+               "fijos": ["--aplicar"], "reservados_extra": ["--reenviar"]},
+    "cargar": {"script": ["repo-ejemplo", "apps/local/registro/registro.py"], "verbo": true, "escribe": true,
+               "aplicar": "--aplicar", "corrige": {"deshacer": "anular", "ventana_min": 30}},
+    "anular": {"script": ["repo-ejemplo", "apps/local/registro/registro.py"], "verbo": true, "escribe": true,
+               "aplicar": "--aplicar"}
+  }
+}
