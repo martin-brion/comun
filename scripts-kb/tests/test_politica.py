@@ -251,8 +251,9 @@ class HuellaTest(unittest.TestCase):
             self.assertEqual(c.commit_de(raiz / "no-existe"), "")
             (repo / "specs").mkdir()
             (repo / "specs" / "x.json").write_text("{}")
-            turno = raiz.parent / "turno-prueba"
-            turno.mkdir()
+            otro = tempfile.TemporaryDirectory()                 # la carpeta del turno vive fuera de los clones
+            self.addCleanup(otro.cleanup)
+            turno = Path(otro.name)
             (turno / "plan.json").write_text("{}")
             (raiz.parent / "ajeno-scripts-prueba.txt").write_text("x")
             cwd = repo / "apps"                                   # el script corre en su carpeta: desde ahí se mide
