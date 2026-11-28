@@ -255,6 +255,53 @@ def correr_uno(trabajo):
                     "resultado": resultado, "estado": estado})
 
 
+# ------------------------------------------------------------------------------------------------ la base
+BASE = os.path.join(AQUI, "base_portada.json")
+ARCHIVOS_BASE = ("outlook_read.py", "outlook_mail.py", "outlook_ui.py")
+
+
+def huellas_de_funciones(ruta):
+    """{nombre: sha256} de cada definición de nivel superior, sin docstrings: cambia si cambia el código, no la prosa."""
+    import ast
+    import hashlib
+    with open(ruta, encoding="utf-8") as fh:
+        arbol = ast.parse(fh.read())
+    out = {}
+    for nodo in arbol.body:
+        nombre = None
+        if isinstance(nodo, (ast.FunctionDef, ast.ClassDef)):
+            nombre = nodo.name
+        elif isinstance(nodo, ast.Assign) and len(nodo.targets) == 1 and isinstance(nodo.targets[0], ast.Name):
+            nombre = nodo.targets[0].id
+        if nombre is None:
+            continue
+        for n in ast.walk(nodo):
+            cuerpo = getattr(n, "body", None)
+            if isinstance(cuerpo, list) and cuerpo and isinstance(cuerpo[0], ast.Expr) \
+                    and isinstance(getattr(cuerpo[0], "value", None), ast.Constant) and isinstance(cuerpo[0].value.value, str):
+                n.body = cuerpo[1:] or [ast.Pass()]
+        out[nombre] = hashlib.sha256(ast.dump(nodo).encode("utf-8")).hexdigest()
+    return out
+
+
+def verificar_base(anterior):
+    """Lista lo que cambió en la herramienta anterior desde la versión que se portó: eso hay que portarlo antes de
+    migrar. Devuelve la lista de cambios (vacía = es la misma versión)."""
+    with open(BASE, encoding="utf-8") as fh:
+        base = json.load(fh)
+    cambios = []
+    for archivo in ARCHIVOS_BASE:
+        ruta = os.path.join(anterior, archivo)
+        if not os.path.isfile(ruta):
+            cambios.append(f"{archivo}: no está en --anterior")
+            continue
+        ahora, antes = huellas_de_funciones(ruta), base.get(archivo, {})
+        cambios += [f"{archivo}: {n} es nueva" for n in sorted(set(ahora) - set(antes))]
+        cambios += [f"{archivo}: {n} ya no está" for n in sorted(set(antes) - set(ahora))]
+        cambios += [f"{archivo}: {n} cambió" for n in sorted(set(ahora) & set(antes)) if ahora[n] != antes[n]]
+    return cambios
+
+
 # --------------------------------------------------------------------------------------------- comparación
 def _lado(lado, entorno, escenario, buzon):
     trabajo = {"lado": lado, "entorno": entorno, "escenario": escenario, "buzon": buzon}
@@ -290,12 +337,27 @@ def main(argv=None):
     ap.add_argument("--buzon", help="JSON con otro buzón inventado (mismo formato que doble.BUZON_EJEMPLO)")
     ap.add_argument("--solo", action="append", help="corre solo los escenarios con este nombre (repetible)")
     ap.add_argument("--informe", help="guarda el detalle en este .json")
+    ap.add_argument("--verificar-base", action="store_true",
+                    help="solo dice si la herramienta de --anterior es la versión que se portó (y qué cambió si no)")
     a = ap.parse_args(argv)
     if a.hijo:
         print(json.dumps(correr_uno(json.loads(sys.stdin.read())), ensure_ascii=False))
         return 0
+    if a.verificar_base:
+        if not a.anterior:
+            ap.error("--verificar-base va con --anterior")
+        cambios = verificar_base(a.anterior)
+        for c in cambios:
+            print("CAMBIO  " + c)
+        print("es la versión portada" if not cambios else
+              f"\n{len(cambios)} cambio(s) desde la versión portada: hay que portarlos al componente antes de migrar")
+        return 1 if cambios else 0
     if not (a.anterior and a.fachadas):
         ap.error("hacen falta --anterior y --fachadas")
+    cambios = verificar_base(a.anterior)
+    if cambios:
+        print(f"aviso: la herramienta de --anterior cambió desde la versión portada ({len(cambios)} cambio(s); "
+              "detalle con --verificar-base)\n")
     escenarios = list(ESCENARIOS)
     if a.escenarios:
         with open(a.escenarios, encoding="utf-8") as fh:

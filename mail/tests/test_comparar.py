@@ -45,5 +45,25 @@ class Comparador(unittest.TestCase):
         self.assertIn("igual     listar", out)
 
 
+class Base(unittest.TestCase):
+    def test_la_prosa_no_cambia_la_huella_y_el_codigo_si(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruta = os.path.join(d, "x.py")
+
+            def huella(texto):
+                with open(ruta, "w", encoding="utf-8") as fh:
+                    fh.write(texto)
+                return comparar.huellas_de_funciones(ruta)["f"]
+            a = huella('def f(x):\n    """Uno."""\n    return x + 1\n')
+            b = huella('def f(x):\n    """Otro texto, otra prosa."""\n    # comentario\n    return x + 1\n')
+            c = huella('def f(x):\n    """Uno."""\n    return x + 2\n')
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+
+    def test_otra_herramienta_no_es_la_base(self):
+        cambios = comparar.verificar_base(FACHADAS)
+        self.assertTrue(any("ya no está" in c for c in cambios))
+
+
 if __name__ == "__main__":
     unittest.main()
