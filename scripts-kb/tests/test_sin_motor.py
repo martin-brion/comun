@@ -8,6 +8,7 @@ test_motor_scripts_kb_plugin.py contra una copia fijada del motor.
 import asyncio
 import importlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -55,13 +56,24 @@ class EjecutorTest(unittest.TestCase):
 
         async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
             self.corridas.append((repo, script, list(argv), aplicar))
-            return 0, "salida del script"
+            return self.rc, "salida del script"
+
+        async def sincronizar(ctx, repo):
+            self.sincronizados.append(repo)
+            if self.al_sincronizar:
+                self.al_sincronizar()
+            return self.raiz / repo
+
+        self.rc, self.sincronizados, self.al_sincronizar = 0, [], None
+        self.turno = self.raiz / "turno"
+        self.turno.mkdir()
 
         for nombre, valor in {
             "config_funcion": lambda n: self.cfg, "sesion_nominal": lambda ctx: self.nominal,
             "raiz_clon": lambda ctx: self.raiz, "repos_de": lambda ctx: ["repo-a"],
             "correr_script": correr_script, "consumir_aprobacion": lambda ctx, tool, args: self.aprobado,
-            "auditar": lambda *a, **k: None,
+            "auditar": lambda *a, **k: None, "sincronizar": sincronizar,
+            "carpeta_del_turno": lambda ctx: self.turno,
         }.items():
             p = patch.object(motor, nombre, valor)
             p.start()
@@ -157,7 +169,7 @@ class EjecutorTest(unittest.TestCase):
 
     def test_si_algo_cambia_despues_de_la_tarjeta_no_aplica(self):
         (self.toolbelt / "spec.json").write_text("{}")
-        args = self.de("demo.py", "--spec", "apps/local/demo/spec.json")
+        args = self.de("demo.py", "--spec", "spec.json")         # relativo a la carpeta del script, donde corre
         cambios = [
             lambda: (self.toolbelt / "demo.py").write_text("print('otra cosa')\n"),                 # el script
             lambda: self.declarar(**{"demo.py": {"aplicar": "--apply"}}),                           # su contrato
@@ -209,6 +221,34 @@ class EjecutorTest(unittest.TestCase):
         for fn in (ejecutor.huella, ejecutor.aplicar, lambda ctx, a: ejecutor.resumen(ctx, a, False)):
             with self.assertRaises(contrato.ContratoError):
                 correr(fn(self.ctx, largo))
+        self.assertEqual(self.corridas, [])
+
+    def test_valida_lo_que_queda_despues_de_sincronizar(self):
+        # El remoto publicó una versión que escribe siempre: después de sincronizar ya no tiene ensayo, y no corre.
+        self.al_sincronizar = lambda: self.declarar(**{"demo.py": {"aplicar": "siempre"}})
+        with self.assertRaises(contrato.ContratoError):
+            correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertEqual((self.sincronizados, self.corridas), (["repo-a"], []))
+
+    def test_un_codigo_distinto_de_cero_es_un_error_con_texto_para_la_persona(self):
+        self.aprobado = correr(ejecutor.huella(self.ctx, self.args))
+        self.rc = 3
+        with self.assertRaises(contrato.ContratoError) as cm:
+            correr(ejecutor.aplicar(self.ctx, self.args))
+        self.assertIn("código 3", str(cm.exception))
+        self.assertIn("Puede haber quedado algo escrito", cm.exception.publico)
+
+    def test_un_enlace_suelto_en_la_carpeta_del_script_no_sale(self):
+        (self.raiz / "secreto.txt").write_text("x")
+        try:
+            os.symlink(self.raiz / "secreto.txt", self.toolbelt / "secreto.json")
+        except (OSError, NotImplementedError):
+            self.skipTest("este sistema no deja crear enlaces simbólicos")
+        (self.raiz / "secreto.txt").rename(self.raiz.parent / f"{self.raiz.name}-secreto.txt")
+        os.unlink(self.toolbelt / "secreto.json")
+        os.symlink(self.raiz.parent / f"{self.raiz.name}-secreto.txt", self.toolbelt / "secreto.json")
+        with self.assertRaises(contrato.ContratoError):
+            correr(ejecutor.ensayar(self.ctx, self.de("demo.py", "--spec", "secreto.json")))
         self.assertEqual(self.corridas, [])
 
     def test_lista_de_repos_del_owner_acota(self):

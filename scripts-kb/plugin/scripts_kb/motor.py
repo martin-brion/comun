@@ -83,6 +83,9 @@ async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
     if "rc" not in corrida:
         # No llegó a correr: el motor explica por qué (repo sin sincronizar, árbol sucio, sin credencial, ruta fuera).
         raise NoDisponible(broker.texto_de(respuesta)[:600])
+    if corrida["rc"] == 1 and corrida["salida"] == "timeout":
+        # El runner lo cortó por tiempo: su texto dice que, si escribía, no se sabe si llegó. Se conserva ese texto.
+        return 1, broker.texto_de(respuesta)
     return corrida["rc"], corrida["salida"]
 
 
@@ -104,7 +107,12 @@ def resultado(texto, error=False, publico=None):
     `publico` es lo que ve la persona fuera del modelo (`broker.texto_publico`: «Un plugin opta por texto público»)."""
     from bot import broker
     if error:
-        return broker._err(texto)
+        r = broker._err(texto)
+        if publico:
+            # `texto_publico` lee `publico` también en un error: el cierre de una aprobación diferida lo muestra entero
+            # («❌ Hubo un error al aplicarlo: …») en lugar del genérico. Pasa por el mismo filtro de secretos que _ok.
+            r["publico"] = broker._ok(publico)["content"][0]["text"][:1500]
+        return r
     return broker._ok(texto, publico=publico) if publico else broker._ok(texto)
 
 

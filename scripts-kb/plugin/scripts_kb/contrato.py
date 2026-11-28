@@ -43,6 +43,7 @@ PARTE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,79}")
 NOMBRE_CLAVE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
 FLAG = re.compile(r"--[a-z0-9][a-z0-9-]{0,39}")
 SEGURO = re.compile(r"[A-Za-z0-9_@%+=:,./-]+")
+NUMERO = re.compile(r"-\d+(?:[.,]\d+)?")
 SCRIPT_MAX, PROFUNDIDAD_MAX = 240, 12
 ARGS_MAX, ARG_MAX = 40, 1000
 TARJETA_MAX = 1400            # la tarjeta muestra la corrida ENTERA; lo que no entra, no corre
@@ -137,7 +138,7 @@ def validar_argv(args, reservados=()):
             nombre = arg.split("=", 1)[0].lower()
             if _prefijo_de_reservado(nombre, reservados) or _prefijo_de_reservado(nombre.replace("_", "-"), reservados):
                 raise ContratoError(f"{arg.split('=', 1)[0]} es un flag reservado: lo pone la herramienta, no el pedido.")
-        elif re.match(r"-[A-Za-z]", arg):
+        elif arg.startswith("-") and len(arg) > 1 and not NUMERO.fullmatch(arg):
             raise ContratoError(f"Usá la forma larga del flag en lugar de «{arg.split('=', 1)[0]}».")
     return list(args)
 
@@ -150,19 +151,25 @@ def _dentro(real, raices):
     return any(real == r or r in real.parents for r in raices)
 
 
-def confinar_rutas(argv, cwd, raices):
-    """ContratoError si un argumento con forma de ruta («/», «\\» o «:») cae fuera de `raices`.
+def _valor(arg):
+    return arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
 
-    Es la misma regla que aplica el motor a una operación del catálogo, para los caminos donde el motor no la aplica (el
-    PDF y el mail corren el script directo): una ruta relativa se mide desde la carpeta del script, se mide de las dos
-    maneras en que el script la puede abrir (siguiendo enlaces y normalizando el texto) y las dos tienen que caer adentro.
-    /proc y /dev se niegan sin medir."""
+
+def confinar_rutas(argv, cwd, raices):
+    """ContratoError si un argumento que el script puede abrir como archivo cae fuera de `raices`.
+
+    Se mide todo argumento con forma de ruta («/», «\\» o «:») y todo nombre suelto que exista en la carpeta del script
+    (un enlace sin barras también saca afuera). Una ruta relativa se mide desde la carpeta del script, que es donde corre;
+    de las dos maneras en que el script la puede abrir (siguiendo enlaces y normalizando el texto), y las dos tienen que
+    caer adentro. /proc y /dev se niegan sin medir. Es la regla del runner del catálogo, más el nombre suelto."""
     raices = [Path(r).resolve() for r in raices]
     for arg in argv:
-        valor = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
-        if not _parece_ruta(valor):
+        valor = _valor(arg)
+        if not valor or len(valor) > 4096:
             continue
         p = Path(valor) if Path(valor).is_absolute() else Path(cwd) / valor
+        if not _parece_ruta(valor) and not os.path.lexists(p):
+            continue
         texto = os.path.normpath(str(p)).replace("\\", "/")
         if texto == "/proc" or texto.startswith(("/proc/", "/dev/")) or texto == "/dev":
             raise ContratoError(f"Ruta no permitida: {valor}.")
@@ -254,28 +261,40 @@ def commit_de(repo_dir):
     return ""
 
 
-def archivos_de_argv(raiz_clon, repo, argv):
-    """{argumento: sha256} de cada argumento que es un archivo dentro de los clones de la persona.
+ARCHIVO_HUELLA_MAX = 20 * 1024 * 1024
 
-    Así un spec o un JSON que se pasa por argumento queda atado a la tarjeta: si cambia después del OK, no se aplica.
-    Las rutas relativas se toman desde la raíz del repo del script.
-    """
-    raiz = Path(raiz_clon).resolve()
+
+def archivos_de_argv(cwd, argv, raices):
+    """{argumento: sha256} de cada argumento que nombra un archivo existente, medido desde `cwd` (la carpeta del script,
+    donde corre) y dentro de `raices` (los clones de la persona y la carpeta del turno).
+
+    Así un spec o un JSON que se pasa por argumento queda atado a la tarjeta: si cambia después del OK, no se aplica. No
+    se omite nada en silencio: un enlace, algo que no es un archivo común o uno de más de 20 MiB rehúsan la corrida
+    (la tarjeta no puede atar lo que no mide). Lo que cae fuera de `raices` lo rechaza confinar_rutas."""
+    raices = [Path(r).resolve() for r in raices]
     hallados = {}
     for arg in argv:
-        valor = arg.split("=", 1)[1] if arg.startswith("--") and "=" in arg else arg
-        if not valor or valor.startswith("-") or len(valor) > 400:
+        valor = _valor(arg)
+        if not valor or len(valor) > 4096:
             continue
-        candidato = Path(valor) if Path(valor).is_absolute() else Path(raiz_clon) / repo / valor
+        candidato = Path(valor) if Path(valor).is_absolute() else Path(cwd) / valor
         try:
-            if candidato.is_symlink() or not candidato.is_file():
+            if not os.path.lexists(candidato):
+                continue
+            if candidato.is_symlink():
+                raise ContratoError(f"El argumento {valor} es un enlace: pasá el archivo real.")
+            if candidato.is_dir():
                 continue
             real = candidato.resolve(strict=True)
-            if raiz not in real.parents or real.stat().st_size > 20 * 1024 * 1024:
+            if not _dentro(real, raices):
                 continue
+            if not real.is_file():
+                raise ContratoError(f"El argumento {valor} no es un archivo común.")
+            if real.stat().st_size > ARCHIVO_HUELLA_MAX:
+                raise ContratoError(f"El archivo {valor} pesa más de 20 MiB: no se puede atar a la tarjeta.")
             hallados[arg] = sha_archivo(real)
         except OSError:
-            continue
+            raise ContratoError(f"No pude leer el archivo {valor} para atarlo a la tarjeta.") from None
     return hallados
 
 

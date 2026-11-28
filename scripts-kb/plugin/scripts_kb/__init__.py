@@ -35,7 +35,7 @@ from . import catalogo, contrato, ejecutor, fondo, lote, motor, operaciones
 log = logging.getLogger("scripts_kb")
 FUNCION = 'scripts_kb'
 GRUPO = 'scripts_kb'
-TECHO = 14000
+TECHO = 11000          # broker._ok corta en 12.000: el JSON tiene que entrar entero, con margen
 PLUGIN_CORREO = None
 
 
@@ -45,9 +45,11 @@ def _resultado(fn):
             valor = await fn(ctx, args)
         except (contrato.ContratoError, lote.LoteError, operaciones.OperacionError, catalogo.CatalogoError,
                 motor.NoDisponible) as exc:
-            return motor.resultado(motor.tapar(str(exc))[:1500], error=True)
+            publico = getattr(exc, "publico", None)
+            return motor.resultado(motor.tapar(str(exc))[:1500], error=True,
+                                   publico=motor.tapar(publico) if publico else None)
         publico = valor.pop("publico", None) if isinstance(valor, dict) else None
-        return motor.resultado(motor.tapar(json.dumps(valor, ensure_ascii=False))[:TECHO], publico=publico)
+        return motor.resultado(motor.tapar(operaciones.serializar(valor, TECHO)), publico=publico)
     return ejecutar
 
 

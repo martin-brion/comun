@@ -139,6 +139,12 @@ class ArgvTest(unittest.TestCase):
             with self.assertRaises(c.ContratoError, msg=repr(arg)):
                 c.validar_argv([arg])
 
+    def test_opciones_cortas_con_cualquier_letra(self):
+        for arg in ("-ñ", "-é", "-Ω", "-x", "-_", "-+", "-ñ=1"):
+            with self.assertRaises(c.ContratoError, msg=arg):
+                c.validar_argv([arg])
+        self.assertEqual(c.validar_argv(["-5", "-3.5", "-", "--id=-7"]), ["-5", "-3.5", "-", "--id=-7"])
+
     def test_forma_y_topes(self):
         for args in ("--opp 1", {"a": 1}, [1], [None], ["x"] * (c.ARGS_MAX + 1), ["x" * (c.ARG_MAX + 1)]):
             with self.assertRaises(c.ContratoError, msg=str(args)[:40]):
@@ -245,16 +251,31 @@ class HuellaTest(unittest.TestCase):
             self.assertEqual(c.commit_de(raiz / "no-existe"), "")
             (repo / "specs").mkdir()
             (repo / "specs" / "x.json").write_text("{}")
+            turno = raiz.parent / "turno-prueba"
+            turno.mkdir()
+            (turno / "plan.json").write_text("{}")
             (raiz.parent / "ajeno-scripts-prueba.txt").write_text("x")
+            cwd = repo / "apps"                                   # el script corre en su carpeta: desde ahí se mide
+            cwd.mkdir()
+            (cwd / "local.json").write_text("{}")
+            raices = [raiz, turno]
             try:
-                vistos = c.archivos_de_argv(raiz, "repo-x", ["--spec", "specs/x.json", "--otra=specs/x.json", "no-existe",
-                                                           str(raiz.parent / "ajeno-scripts-prueba.txt"), "--id", "7"])
+                vistos = c.archivos_de_argv(cwd, ["--spec", "../specs/x.json", "--otra=../specs/x.json", "no-existe",
+                                                  str(raiz.parent / "ajeno-scripts-prueba.txt"), "--id", "7",
+                                                  str(turno / "plan.json"), "local.json"], raices)
             finally:
                 (raiz.parent / "ajeno-scripts-prueba.txt").unlink()
-            self.assertEqual(set(vistos), {"specs/x.json", "--otra=specs/x.json"})   # solo lo que está en los clones
-            antes = vistos["specs/x.json"]
-            (repo / "specs" / "x.json").write_text('{"otro": 1}')
-            self.assertNotEqual(c.archivos_de_argv(raiz, "repo-x", ["specs/x.json"])["specs/x.json"], antes)
+            self.assertEqual(set(vistos), {"../specs/x.json", "--otra=../specs/x.json", str(turno / "plan.json"),
+                                           "local.json"})        # también la carpeta del turno y un nombre suelto
+            antes = vistos[str(turno / "plan.json")]
+            (turno / "plan.json").write_text('{"otro": 1}')
+            self.assertNotEqual(c.archivos_de_argv(cwd, [str(turno / "plan.json")], raices)[str(turno / "plan.json")], antes)
+            try:
+                os.symlink(repo / "specs" / "x.json", cwd / "enlace.json")
+            except (OSError, NotImplementedError):
+                return
+            with self.assertRaises(c.ContratoError):              # lo que no se puede atar no se omite: rehúsa
+                c.archivos_de_argv(cwd, ["enlace.json"], raices)
 
 
 DECL = {"repo-b": {"seguimiento": {"script": "apps/local/envios/seguimiento.py",
@@ -438,6 +459,15 @@ class CatalogoTest(unittest.TestCase):
             with self.assertRaises(cat.CatalogoError, msg=(ops, nombre)):
                 cat.operacion(catalogo_con(**ops), nombre)
 
+    def test_la_correccion_se_valida_entera(self):
+        bien = {"script": SCRIPT_OP, "escribe": True, "aplicar": "--aplicar",
+                "corrige": {"deshacer": "anular", "ventana_min": 30}}
+        for anular in ({"script": ["repo-a", "kb/anular.py"], "escribe": True, "aplicar": "--aplicar"},
+                       {"script": SCRIPT_OP, "escribe": True, "aplicar": "--aplicar", "fijos": "--x"},
+                       {"script": SCRIPT_OP, "escribe": True, "aplicar": "--aplicar", "entrega": "pdf"}):
+            with self.assertRaises(cat.CatalogoError, msg=anular):
+                cat.operacion(catalogo_con(cargar=bien, anular=anular), "cargar")
+
     def test_la_correccion_es_otra_operacion_aplicable_con_su_ventana(self):
         anular = {"script": SCRIPT_OP, "verbo": True, "escribe": True, "aplicar": "--aplicar"}
         bien = {"script": SCRIPT_OP, "verbo": True, "escribe": True, "aplicar": "--aplicar",
@@ -505,6 +535,13 @@ class RutasTest(unittest.TestCase):
             for malo in ("/etc/passwd", "../../../../fuera.txt", "--spec=/etc/x", "/proc/self/environ", "/dev/null"):
                 with self.assertRaises(c.ContratoError, msg=malo):
                     c.confinar_rutas(["--a", malo], cwd, [raiz, turno])
+            (Path(tmp) / "secreto.txt").write_text("x")
+            try:
+                os.symlink(Path(tmp) / "secreto.txt", cwd / "secreto.json")
+            except (OSError, NotImplementedError):
+                return
+            with self.assertRaises(c.ContratoError):              # un nombre suelto que es un enlace afuera
+                c.confinar_rutas(["--spec", "secreto.json"], cwd, [raiz, turno])
 
 
 if __name__ == "__main__":

@@ -54,6 +54,8 @@ def valor(flag):
     return args[args.index(flag) + 1]
 print("argv=" + json.dumps(args))
 print("cred=" + secreto("ODOO_LOGIN"))
+if "--fallar" in args:
+    print("se cortó a mitad"); sys.exit(3)
 if "--out" in args:
     open(os.path.join(valor("--out"), "registro 7.pdf"), "wb").write(b"%PDF-1.7 registro 7")
 elif args and args[0] == "avisar":
@@ -376,6 +378,31 @@ class OperacionRealTest(_Banco):
         cierre = cerrar.await_args.args[-1]
         self.assertTrue(cierre.startswith("✅ Aplicado. Listo «cargar»"), cierre)
         self.assertIn("«anular» dentro de 30 min", cierre)
+
+    async def test_un_paso_que_falla_cierra_con_error_y_dice_que_quedo_hecho(self):
+        pasos = {"pasos": [{"operacion": "cargar", "args": []}, {"operacion": "anotar", "args": ["--fallar"]}]}
+        h = await broker.huella(self.ctx, "script_operacion", pasos)
+        ch = AsyncMock()
+        ch.name = "matrix"
+        ch.status.return_value = "st"
+        item = {"tipo": "accion", "tool": "script_operacion", "input": pasos, "huella": h, "titulo": "x",
+                "uid": self.u.channel_uid, "msg": "", "sala": "", "cuerpo": "x"}
+        with patch.object(core, "_cerrar_progreso", AsyncMock()) as cerrar, \
+                patch.object(core, "notify_owner", AsyncMock()), \
+                patch.object(core.pendientes, "quitar", lambda *a, **k: True), \
+                patch.object(core.sessions, "get", lambda login: object()), \
+                patch.object(broker, "Ctx", lambda *a, **k: self.ctx):
+            await core.aplicar_pendiente(ch, self.u.channel_uid, User.load(LOGIN), dict(item, id=1), True)
+        cierre = cerrar.await_args.args[-1]
+        self.assertTrue(cierre.startswith("❌ Hubo un error al aplicarlo: El paso 2"), cierre)   # nunca «✅ Aplicado»
+        self.assertIn("Quedaron hechos: «cargar»", cierre)
+
+    async def test_el_ejecutor_con_codigo_distinto_de_cero_no_dice_aplicado(self):
+        args = {"repo": "repo-a", "script": RUTA, "args": ["--fallar"]}
+        self.ctx.aprobar("script_aplicar", args, await broker.huella(self.ctx, "script_aplicar", args))
+        r = await self.tool("script_aplicar", args)
+        self.assertTrue(r.get("is_error"))
+        self.assertIn("Puede haber quedado algo escrito", broker.texto_publico("script_aplicar", r))
 
     async def test_una_correccion_mal_declarada_no_corre(self):
         del self.catalogo["operaciones"]["cargar"]["corrige"]["ventana_min"]

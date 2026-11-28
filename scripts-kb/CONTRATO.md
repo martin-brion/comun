@@ -30,13 +30,20 @@ de su misma carpeta (ejemplo: `ejemplo/bot.json`). Lo escriben los mantenedores 
   `credenciales`: las claves que pide; si el bot no entrega alguna, no corre (hoy entrega solo las de Odoo de la persona).
 - No se habilitan, ni listados: intérpretes y lanzadores (`*shell*`, `*_run`, `run_*`, `exec*`, `*console*`), pruebas,
   `setup`, `conftest`, `__*__` y lo que vive en carpetas de archivo o de pruebas. Una subcarpeta no hereda el contrato.
-- El modelo no escribe ningún flag reservado, ni abreviado, ni con `=`, ni opciones cortas, ni `@archivo`, ni `--`, ni
-  caracteres invisibles o de control. Los de base: `--apply --aplicar --target --yes-prod --resultado-bot --estado-bot
+- El modelo no escribe ningún flag reservado, ni abreviado, ni con `=`, ni opciones cortas (con cualquier letra, también
+  no ASCII; pasan `-` suelto y un número negativo), ni `@archivo`, ni `--`, ni caracteres invisibles o de control. Los de base: `--apply --aplicar --target --yes-prod --resultado-bot --estado-bot
   --huella`.
+- Antes de validar se sincroniza el repo y sus dependencias: se valida el mismo código y el mismo `bot.json` que el
+  motor va a correr (queda la ventana entre esta sincronización y la del motor, §9).
+- Todo argumento que el script puede abrir como archivo (con forma de ruta, o un nombre suelto que existe en su carpeta)
+  tiene que caer en el workspace de la persona o en la carpeta del turno, medido desde la carpeta del script.
 - `script_aplicar` es de escritura y lleva huella: la tarjeta muestra la corrida entera (si no entra, no corre) y la
   huella ata persona, repo, script, argumentos, el contenido del script y de su `bot.json`, el commit del repo y de sus
-  dependencias, y el contenido de cada archivo pasado por argumento. Se aplica solo con esa huella aprobada, una vez.
-- El script tiene que definir el flag de aplicar exacto: si solo tiene uno más largo, argparse lo completa.
+  dependencias, y el contenido de cada archivo que nombra un argumento (también en la carpeta del turno; un enlace o un
+  archivo de más de 20 MiB rehúsan la corrida). Se aplica solo con esa huella aprobada, una vez. Un código de salida
+  distinto de cero es un error, con un texto para la persona que dice que puede haber quedado algo escrito.
+- El script tiene que definir el flag de aplicar exacto: si solo tiene uno más largo, argparse lo completa. Esto no lo
+  verifica la herramienta: es una condición del contrato, que se revisa al aprobar el `bot.json`.
 
 **Nace apagado y no se prende en producción sin el aislamiento de procesos de los scripts en el motor o un OK expreso
 de quien opera el bot.** El ejecutor no limita lo que hace el código de un script declarado: lo limitan quién escribe
@@ -124,7 +131,9 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
   no pida confirmación en prosa antes de llamarla; un ensayo no pide OK.
 - **Un flujo, una tarjeta.** `script_operacion` recibe `pasos`: de 1 a 5 `{operacion, args}` del catálogo. Una sola
   tarjeta los muestra todos, cada uno con su corrida entera y su huella corta, y un solo OK los cubre (la huella del
-  conjunto ata la de cada paso). Corren en orden; si uno falla, paran ahí y el error dice cuáles quedaron hechos.
+  conjunto ata la de cada paso). Cada paso se mide sobre su repo ya sincronizado. Corren en orden; si uno falla, no
+  llega a correr o se corta, paran ahí: el resultado es un error, y su texto para la persona dice qué paso falló, cuáles
+  quedaron hechos y si no se sabe si llegó a escribir.
 - Cuando un acto ya tiene su propio OK posterior en el motor, el anterior no pide otro: el mail (§6) se arma sin
   tarjeta y su OK es el del texto completo; un lote (§4) va en ensayo y el OK es el de la operación que lo aplica.
 - **Qué operaciones.** Las que declaran en el catálogo `"aplicar": "--aplicar" | "--apply"` (el flag con que se
@@ -132,11 +141,13 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 - **Corrección posterior.** Una operación puede declarar `"corrige": {"deshacer": "<operación>", "ventana_min": N}`: otra
   operación aplicable del catálogo (que no declare a su vez una corrección) y la ventana en que el script la acepta. El
   aviso de «listo» (el texto público del resultado, «✅ Aplicado. …») lo dice en una línea: «Listo «cargar»: <última línea
-  del script>. Si hay que corregirlo: «anular» dentro de 30 min.». Los argumentos de la corrección los imprime el script
+  del script>. Si hay que corregirlo: «anular» dentro de 30 min.». El aviso entra entero en el tope del motor (1500):
+  se recorta primero lo que dijo cada script, nunca la línea de corrección. Los argumentos de la corrección los imprime el script
   como última línea JSON `{"corregir": [...]}` (sin flags reservados; si no imprime, ninguno). **La corrección pasa por
   el mismo OK único:** es otra llamada a `script_operacion`, con su tarjeta.
 - Mal declarada (`corrige` sin sus dos claves, ventana fuera de 1..1440, una operación de corrección que no existe, que es
-  ella misma, que no declara su flag o que se corrige a su vez), la operación entera no corre por estas herramientas.
+  ella misma, que no vale entera como operación del catálogo, que no declara su flag o que se corrige a su vez), la
+  operación entera no corre por estas herramientas.
 - **Lo que sale de la casa no se deshace.** Una operación que entrega algo (PDF, mail) o recibe material no puede
   declarar `aplicar` ni `corrige`: su único OK es antes de salir.
 - La auditoría deja un evento `script_operacion` por paso, con su número, su código de salida y su huella corta.
@@ -183,11 +194,12 @@ ensayo; tarjeta entera o ninguna; argumentos de una tarea fijados por la aprobac
 aprobados; contrato en JSON estricto, sin leer el README; sin búsqueda por subcadena; caracteres invisibles y `--`
 rechazados; estado del reloj en disco y tope diario; glob por tramos y renombres rechazados; reservados del catálogo y
 `--carpeta` en el lote; huella con commits y archivos de los argumentos; excepciones que no cortan el reloj; texto de
-avisos plano; nombres de archivo del lote fijados por la herramienta; flag de aplicar exacto.
+avisos plano; nombres de archivo del lote fijados por la herramienta; `--` rechazado (el flag de aplicar exacto queda
+como condición del contrato, §2).
 
-Lo que sigue abierto: el ejecutor no limita lo que hace un script declarado (aislamiento de procesos); la huella ata el
-commit antes de que el motor sincronice para correr, así que un commit que entra en ese instante corre (pedido de commit
-fijado); un `bot.json` que declara mal sus flags reabre el efecto sin tarjeta, y se revisa al aprobarlo como una entrada
+Lo que sigue abierto: el ejecutor no limita lo que hace un script declarado (aislamiento de procesos); la herramienta
+sincroniza y valida, y el motor vuelve a sincronizar antes de correr, así que un commit que entra en ese instante corre
+(pedido de commit fijado); un script de lotes recibe las fotos sin normalizar y las decodifica en su propio proceso; un `bot.json` que declara mal sus flags reabre el efecto sin tarjeta, y se revisa al aprobarlo como una entrada
 del catálogo.
 
 ## 10. Tareas de fondo

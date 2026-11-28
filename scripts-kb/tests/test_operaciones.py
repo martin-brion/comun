@@ -76,6 +76,9 @@ class OperacionesTest(unittest.TestCase):
             return "juntando", [("foto", "image/jpeg", self.fotos / "001_foto.jpg"),
                                 ("foto", "application/pdf", self.fotos / "002_foto.pdf")]
 
+        async def sincronizar(ctx, repo):
+            return self.raiz / repo
+
         async def entregar_pdf(ctx, repo, script, argv_de, env, que):
             self.pdfs.append((repo, script, argv_de(Path("/salida")), env))
             return {"archivo": "x.pdf", "bytes": 10}
@@ -84,7 +87,7 @@ class OperacionesTest(unittest.TestCase):
             "config_funcion": lambda n: self.cfg, "catalogo": lambda: self.catalogo,
             "sesion_nominal": lambda ctx: True, "raiz_clon": lambda ctx: self.raiz,
             "carpeta_del_turno": lambda ctx: self.turno, "correr_script": correr_script, "lote_de": lote_de,
-            "entregar_pdf": entregar_pdf, "auditar": lambda *a, **k: None,
+            "entregar_pdf": entregar_pdf, "auditar": lambda *a, **k: None, "sincronizar": sincronizar,
             "credencial_odoo": lambda ctx: {"ODOO_LOGIN": "ana", "ODOO_API_KEY": "k"},
             "consumir_aprobacion": lambda ctx, tool, args: self.aprobado,
         }.items():
@@ -261,6 +264,60 @@ class OperacionesTest(unittest.TestCase):
                 correr(operaciones.aplicar_operacion(self.ctx, args))
         self.assertIn("paso 2", str(cm.exception))
         self.assertIn("quedaron hechos: «cargar»", str(cm.exception))
+        self.assertIn("Quedaron hechos: «cargar»", cm.exception.publico)         # también lo ve la persona
+
+    def test_si_un_paso_no_llega_a_correr_tambien_dice_que_quedo_hecho(self):
+        args = self.pasos(("cargar",), ("anotar",))
+        self.aprobado = correr(operaciones.huella_operacion(self.ctx, args))
+        llamadas = []
+
+        async def no_sincroniza_el_segundo(ctx, repo, script, argv, aplicar, deps=()):
+            llamadas.append(argv[0])
+            if len(llamadas) == 2:
+                raise motor.NoDisponible("repo con cambios sin guardar")
+            return 0, "ok"
+
+        async def se_corta(ctx, repo, script, argv, aplicar, deps=()):
+            if argv[0] == "anotar":
+                raise TimeoutError()
+            return 0, "ok"
+
+        for falla, estado in ((no_sincroniza_el_segundo, "no terminó bien"), (se_corta, "no sé si llegó a escribir")):
+            self.aprobado = correr(operaciones.huella_operacion(self.ctx, args))
+            with patch.object(motor, "correr_script", falla):
+                with self.assertRaises(operaciones.OperacionError) as cm:
+                    correr(operaciones.aplicar_operacion(self.ctx, args))
+            self.assertIn(estado, cm.exception.publico)
+            self.assertEqual([h["operacion"] for h in cm.exception.hechos], ["cargar"])
+
+    def test_el_aviso_de_listo_entra_entero_con_cinco_pasos_largos(self):
+        nombre = "a" * 41
+        for i in range(5):
+            self.catalogo["operaciones"][f"{nombre[:39]}{i}"] = {
+                "script": SCRIPT_OP, "escribe": True, "aplicar": "--aplicar",
+                "corrige": {"deshacer": "b" * 41, "ventana_min": 1440}}
+        self.catalogo["operaciones"]["b" * 41] = {"script": SCRIPT_OP, "escribe": True, "aplicar": "--aplicar"}
+        self.salida = "x" * 300 + "\n" + json.dumps({"corregir": ["--id", "7"]})
+        args = {"pasos": [{"operacion": f"{nombre[:39]}{i}", "args": []} for i in range(5)]}
+        self.aprobado = correr(operaciones.huella_operacion(self.ctx, args))
+        r = correr(operaciones.aplicar_operacion(self.ctx, args))
+        self.assertLessEqual(len(r["publico"]), 1400)
+        self.assertEqual(r["publico"].count("Si hay que corregirlo"), 5)        # la corrección de cada paso, entera
+
+    def test_un_fijo_que_abrevia_el_flag_de_aplicar_no_corre_sin_tarjeta(self):
+        for fijos in (["--aplic"], ["--apl"], ["--appl=1"], ["-a"], ["-ñ"]):
+            self.catalogo["operaciones"]["imprimir"]["fijos"] = fijos
+            with self.assertRaises(operaciones.OperacionError, msg=fijos):
+                correr(operaciones.pdf(self.ctx, {"operacion": "imprimir", "args": []}))
+        self.assertEqual(self.pdfs, [])
+
+    def test_el_resultado_largo_sigue_siendo_json_entero(self):
+        valor = {"pasos": [{"operacion": "x", "salida": "x" * 12000, "correccion": {"operacion": "y"}}] * 3,
+                 "salida": "z" * 12000, "aplicado": True}
+        texto = operaciones.serializar(valor, 11000)
+        self.assertLessEqual(len(texto), 11000)
+        datos = json.loads(texto)
+        self.assertEqual(datos["pasos"][2]["correccion"], {"operacion": "y"})
 
     def test_la_huella_cambia_si_cambia_la_operacion_o_el_script(self):
         args = self.pasos(("cargar", "--monto", "50"))

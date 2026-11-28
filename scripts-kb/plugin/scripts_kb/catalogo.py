@@ -105,8 +105,13 @@ def _validar_corrige(cfg, nombre, op):
     if not isinstance(inversa, str) or not NOMBRE.fullmatch(inversa) or inversa == nombre:
         raise CatalogoError(malo)
     otra = cfg["operaciones"].get(inversa)
-    if (not isinstance(otra, dict) or otra.get("aplicar") not in FLAGS_APLICAR or otra.get("escribe") is not True
-            or otra.get("entrega") is not None or otra.get("recibe_lote") or "corrige" in otra):
+    if not isinstance(otra, dict) or "corrige" in otra:      # una corrección no se corrige a su vez (y no hay recursión)
+        raise CatalogoError(malo)
+    try:
+        normal = operacion(cfg, inversa)                      # la corrección entera, con la misma validación
+    except CatalogoError:
+        raise CatalogoError(malo) from None
+    if not normal["aplicar"]:
         raise CatalogoError(malo)
 
 

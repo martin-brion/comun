@@ -11,7 +11,7 @@ import re
 from . import catalogo, contrato, lote, motor
 
 FUNCION = "scripts_kb"
-SALIDA_MAX = 12000
+SALIDA_MAX = 8000
 MAIL = re.compile(r"[^@\s,;<>\"']{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,63}")
 DESTINATARIOS_MAX, ASUNTO_MAX, CUERPO_MAIL_MAX = 20, 300, 20000
 PAIS = re.compile(r"[A-Z]{2,8}")
@@ -44,12 +44,41 @@ def _operacion(nombre):
 
 
 def _sin_aplicar_en_fijos(op):
-    if any(f.split("=", 1)[0] in contrato.FLAGS_APLICAR for f in op["fijos"]):
-        raise OperacionError(f"La operación «{op['nombre']}» lleva un flag de aplicar entre sus fijos: por acá no corre.")
+    """Una herramienta sin tarjeta (lote, PDF) no corre una operación cuyos fijos apliquen: ni el flag entero, ni una
+    abreviatura que argparse completaría (`--aplic`), ni una opción corta que pueda ser su alias."""
+    for fijo in op["fijos"]:
+        nombre = fijo.split("=", 1)[0].lower()
+        if (nombre.startswith("--") and contrato._prefijo_de_reservado(nombre, contrato.FLAGS_APLICAR)) or (
+                nombre.startswith("-") and not nombre.startswith("--") and not contrato.NUMERO.fullmatch(nombre)):
+            raise OperacionError(f"La operación «{op['nombre']}» lleva un flag de aplicar (o uno que podría serlo) entre "
+                                 "sus fijos: por acá no corre.")
 
 
 def _argv(op, args, propios):
     return contrato.validar_argv(args, list(op["reservados"]) + list(propios))
+
+
+# ------------------------------------------------------------------------------------------------------- resultado
+def _recortar(valor):
+    """Achica a la mitad el texto `salida` más largo del resultado (arriba o en un paso). False si no queda qué achicar."""
+    candidatos = [valor] + [p for p in valor.get("pasos", []) if isinstance(p, dict)]
+    largo = max(candidatos, key=lambda d: len(d.get("salida", "")) if isinstance(d.get("salida"), str) else -1)
+    salida = largo.get("salida")
+    if not isinstance(salida, str) or len(salida) < 200:
+        return False
+    largo["salida"] = "…" + salida[-(len(salida) // 2):]
+    return True
+
+
+def serializar(valor, techo):
+    """El JSON entero dentro del techo del motor: se recortan las salidas antes de serializar, nunca el JSON ya armado."""
+    texto = json.dumps(valor, ensure_ascii=False)
+    while len(texto) > techo and isinstance(valor, dict) and _recortar(valor):
+        texto = json.dumps(valor, ensure_ascii=False)
+    if len(texto) > techo:
+        texto = json.dumps({"aviso": "El resultado no entra entero; pedí un detalle más acotado.",
+                            "claves": sorted(valor) if isinstance(valor, dict) else []}, ensure_ascii=False)
+    return texto
 
 
 # ------------------------------------------------------------------------------------------------------- lote
@@ -64,6 +93,9 @@ async def lote_a_script(ctx, args):
     repo, script = lote.validar_pedido(args, op)
     _sin_aplicar_en_fijos(op)
     argv = _argv(op, args.get("args"), RESERVADOS_LOTE)
+    raiz = motor.raiz_clon(ctx)
+    contrato.confinar_rutas(catalogo.argv_base(op, argv), raiz / op["repo"] / Path(op["script"]).parent,
+                            [raiz, motor.carpeta_del_turno(ctx)])
     carpeta, filas = await lote.preparar_carpeta(ctx, args["lote_id"])
     rc, salida = await motor.correr_script(ctx, repo, script, catalogo.argv_base(op, argv)
                                            + ["--lote", args["lote_id"], "--carpeta", str(carpeta)], False,
@@ -190,7 +222,7 @@ PASOS_MAX = 5
 CUERPO_MAX = 2400
 
 
-def _paso(ctx, cfg, raiz, paso, n):
+async def _paso(ctx, cfg, raiz, paso, n):
     if not isinstance(paso, dict) or set(paso) - {"operacion", "args"}:
         raise OperacionError(f"Paso {n}: indicá operacion y args (lista).")
     op = _operacion(paso.get("operacion"))
@@ -199,19 +231,23 @@ def _paso(ctx, cfg, raiz, paso, n):
                              "operación de escritura del catálogo.")
     argv = _argv(op, paso.get("args"), [])
     base = catalogo.argv_base(op, argv)
+    # Al día antes de medir: el motor sincroniza antes de correr y la huella tiene que ser la del código que va a correr.
+    for repo in [op["repo"]] + op["dependencias"]:
+        await motor.sincronizar(ctx, repo)
     archivo = raiz / op["repo"] / op["script"]
     if not archivo.is_file() or archivo.is_symlink():
         raise OperacionError(f"Paso {n}: no encuentro el script de «{op['nombre']}» en tu copia de {op['repo']}.")
-    contrato.confinar_rutas(base, archivo.parent, [raiz, motor.carpeta_del_turno(ctx)])
+    raices = [raiz, motor.carpeta_del_turno(ctx)]
+    contrato.confinar_rutas(base, archivo.parent, raices)
     commits = {r: contrato.commit_de(raiz / r) for r in [op["repo"]] + op["dependencias"]}
     declarada = hashlib.sha256(json.dumps(cfg["operaciones"][op["nombre"]], sort_keys=True).encode()).hexdigest()
     huella = contrato.huella(ctx.user.login, op["repo"], op["script"], base + [op["aplicar"]],
                              contrato.sha_archivo(archivo), declarada, commits,
-                             contrato.archivos_de_argv(raiz, op["repo"], argv))
+                             contrato.archivos_de_argv(archivo.parent, base, raices))
     return {"op": op, "base": base, "huella": huella}
 
 
-def preparar_pasos(ctx, args):
+async def preparar_pasos(ctx, args):
     """Los pasos de `script_operacion`, ya validados, y la huella del conjunto. Un pedido con varios actos seguidos va en
     UNA llamada: una tarjeta los muestra todos, cada uno con su huella, y un solo OK los cubre."""
     _habilitada("operacion", "Aplicar operaciones del catálogo con una sola tarjeta")
@@ -223,7 +259,7 @@ def preparar_pasos(ctx, args):
     if not isinstance(pasos, list) or not 1 <= len(pasos) <= PASOS_MAX:
         raise OperacionError(f"Un pedido lleva de 1 a {PASOS_MAX} pasos.")
     cfg, raiz = motor.catalogo(), motor.raiz_clon(ctx)
-    preparados = [_paso(ctx, cfg, raiz, paso, n) for n, paso in enumerate(pasos, 1)]
+    preparados = [await _paso(ctx, cfg, raiz, paso, n) for n, paso in enumerate(pasos, 1)]
     total = hashlib.sha256(json.dumps(["script_operacion/1", [p["huella"] for p in preparados]]).encode()).hexdigest()
     return preparados, total
 
@@ -234,12 +270,12 @@ def _linea_correccion(op):
 
 
 async def huella_operacion(ctx, args):
-    return preparar_pasos(ctx, args)[1]
+    return (await preparar_pasos(ctx, args))[1]
 
 
 async def resumen_operacion(ctx, args, tecnico):
     """La tarjeta: cada paso entero, con su huella corta y cómo se corrige. Si no entra entera, no corre."""
-    pasos, _ = preparar_pasos(ctx, args)
+    pasos, _ = await preparar_pasos(ctx, args)
     filas = []
     for n, p in enumerate(pasos, 1):
         op = p["op"]
@@ -272,10 +308,35 @@ def _correccion_args(salida):
     return []
 
 
+PUBLICO_MAX = 1400          # el motor muestra el texto público solo si entra en 1500 (broker.texto_publico)
+
+
+def _publico(lineas):
+    """Las líneas de «listo», una por paso, recortando primero lo que dijo cada script para que entre entera la parte de
+    cómo se corrige. Nunca pasa de PUBLICO_MAX."""
+    for tope in (200, 80, 0):
+        texto = "\n".join(cabeza + (f": {dicho[:tope].rstrip('.')}" if dicho and tope else "") + ". " + cola
+                          for cabeza, dicho, cola in lineas)
+        if len(texto) <= PUBLICO_MAX:
+            return texto
+    return texto[:PUBLICO_MAX]
+
+
+def _falla(n, op, hechos, motivo, incierto):
+    hecho = ", ".join(f"«{h['operacion']}»" for h in hechos) or "ninguno"
+    estado = ("no sé si llegó a escribir" if incierto else "no terminó bien")
+    error = OperacionError(f"El paso {n} («{op['nombre']}») {estado}; quedaron hechos: {hecho}. {motivo}"[:1400])
+    error.publico = (f"El paso {n} («{op['nombre']}») {estado}. Quedaron hechos: {hecho}. Revisalo antes de pedirlo de "
+                     "nuevo: repetirlo entero puede duplicar lo que ya quedó hecho.")[:PUBLICO_MAX]
+    error.hechos = hechos
+    return error
+
+
 async def aplicar_operacion(ctx, args):
     """Corre los pasos en orden, cada uno con su flag de aplicar, solo con el OK de la tarjeta a esta huella. Para en el
-    primero que falla y dice cuáles quedaron hechos. El aviso de «listo» dice en una línea cómo se corrige cada uno."""
-    pasos, total = preparar_pasos(ctx, args)
+    primero que falla (también si no llega a correr) y dice cuáles quedaron hechos. El aviso de «listo» dice en una línea
+    cómo se corrige cada uno."""
+    pasos, total = await preparar_pasos(ctx, args)
     aprobado = motor.consumir_aprobacion(ctx, "script_operacion", args)
     if not aprobado or aprobado != total:
         raise OperacionError("Falta tu OK a estos pasos exactos, o algo cambió desde la tarjeta (un script, la operación "
@@ -283,24 +344,32 @@ async def aplicar_operacion(ctx, args):
     hechos, lineas = [], []
     for n, p in enumerate(pasos, 1):
         op = p["op"]
-        if op["aplicar"] == "--apply":
-            rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"], True, op["dependencias"])
-        else:
-            rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"] + [op["aplicar"]], False,
-                                                   op["dependencias"])
+        try:
+            if op["aplicar"] == "--apply":
+                rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"], True, op["dependencias"])
+            else:
+                rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"] + [op["aplicar"]], False,
+                                                       op["dependencias"])
+        except motor.NoDisponible as exc:          # no llegó a correr: el motor dice por qué
+            motor.auditar("script_operacion", ctx, operacion=op["nombre"], paso=n, de=len(pasos), rc=None,
+                          huella=p["huella"][:16])
+            raise _falla(n, op, hechos, str(exc), incierto=False) from None
+        except Exception as exc:                   # noqa: BLE001 - un corte a mitad: puede haber escrito
+            motor.auditar("script_operacion", ctx, operacion=op["nombre"], paso=n, de=len(pasos), rc=None,
+                          huella=p["huella"][:16])
+            raise _falla(n, op, hechos, type(exc).__name__, incierto=True) from None
         motor.auditar("script_operacion", ctx, operacion=op["nombre"], paso=n, de=len(pasos), rc=rc,
                       huella=p["huella"][:16])
         if rc != 0:
-            hecho = ", ".join(f"«{h['operacion']}»" for h in hechos) or "ninguno"
-            raise OperacionError(f"El paso {n} («{op['nombre']}») no terminó bien (código {rc}); quedaron hechos: "
-                                 f"{hecho}. Salida: {salida[-800:]}")
+            raise _falla(n, op, hechos, f"Código {rc}. Salida: {salida[-600:]}", incierto=rc == 1 and "NO sé" in salida)
         ultima = next((l.strip() for l in reversed(salida.splitlines()) if l.strip() and not l.strip().startswith("{")), "")
         correccion = ({"operacion": op["corrige"]["deshacer"], "args": _correccion_args(salida),
                        "ventana_min": op["corrige"]["ventana_min"]} if op["corrige"] else None)
-        hechos.append({"operacion": op["nombre"], "rc": rc, "salida": salida[-4000:], "correccion": correccion})
-        lineas.append(f"Listo «{op['nombre']}»" + (f": {ultima[:200].rstrip('.')}" if ultima else "") + ". "
-                      + (f"Si hay que corregirlo: «{correccion['operacion']}» dentro de {correccion['ventana_min']} min."
-                         if correccion else "No tiene corrección automática."))
-    return {"pasos": hechos, "aplicado": True, "publico": "\n".join(lineas),
+        hechos.append({"operacion": op["nombre"], "rc": rc, "salida": salida[-(SALIDA_MAX // len(pasos)):],
+                       "correccion": correccion})
+        lineas.append((f"Listo «{op['nombre']}»", ultima,
+                       f"Si hay que corregirlo: «{correccion['operacion']}» dentro de {correccion['ventana_min']} min."
+                       if correccion else "No tiene corrección automática."))
+    return {"pasos": hechos, "aplicado": True, "publico": _publico(lineas),
             "nota": "La persona ya vio la tarjeta y dio su OK: no le pidas otro. Si pide corregir, llamá script_operacion "
                     "con la corrección indicada (lleva su propia tarjeta)."}
