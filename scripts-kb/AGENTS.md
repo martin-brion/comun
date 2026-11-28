@@ -12,7 +12,8 @@ Invariantes que no se aflojan sin el OK del dueño escrito en el pedido:
 - El ejecutor por contrato (`script_ensayar`, `script_aplicar`) nace apagado y no se prende en producción sin el
   aislamiento de procesos de los scripts en el motor o un OK expreso de quien opera el bot.
 - Ninguna escritura va sin tarjeta, y la tarjeta es el único OK del flujo: muestra entero lo que se va a hacer y la
-  herramienta no supone un «dale» previo en el chat. Lo que sale de la casa no declara corrección.
+  herramienta no supone un «ok» previo en el chat. Una corrección se muestra de nuevo y lleva su
+  propio OK. Lo que sale de la casa no declara corrección.
 - Un mail sale solo por el circuito de mail del motor, con el texto completo y el OK de la persona a esa versión.
 
 Todo en verde antes de entregar (`scripts/test.sh`). Esta carpeta vive en el repo común: cada cambio sigue
