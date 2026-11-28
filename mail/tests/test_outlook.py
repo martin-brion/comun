@@ -227,6 +227,19 @@ class Capacidades(ConOutlook, unittest.TestCase):
         self.assertEqual(cod, 3)
         self.assertIn("listar no está disponible", err)
 
+    def test_cliente_cerrado_sale_con_4(self):
+        from unittest import mock
+        import mail
+        from mail.adaptador import Adaptador, ClienteAusente
+
+        class Cerrado(Adaptador):
+            def listar(self, *a, **k):
+                raise ClienteAusente("el cliente no está abierto")
+        with mock.patch.object(mail, "abrir", lambda cliente=None: Cerrado()):
+            out, err, cod = correr(["listar"])
+        self.assertEqual(cod, 4)
+        self.assertIn("mail: el cliente no está abierto", err)
+
     def test_capacidades(self):
         out, _, _ = correr(["capacidades"])
         self.assertIn("cliente: outlook", out)

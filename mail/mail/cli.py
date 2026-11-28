@@ -11,7 +11,7 @@ import json
 import sys
 
 from . import politicas
-from .adaptador import NoSoportado
+from .adaptador import ClienteAusente, NoSoportado
 
 
 # ------------------------------------------------------------------------------------------------- impresión
@@ -635,6 +635,9 @@ def main(argv=None, cliente=None, programa="mail"):
     except NoSoportado as e:
         print(f"mail: {e}", file=sys.stderr)
         sys.exit(3)
+    except ClienteAusente as e:
+        print(f"mail: {e}", file=sys.stderr)
+        sys.exit(4)
 
 
 def main_nuevo(argv=None, programa="outlook_mail", cliente="outlook"):

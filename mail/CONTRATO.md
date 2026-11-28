@@ -85,16 +85,18 @@ adaptador: `prueba` es el único que envía sin guarda, porque va a la casilla p
 ### 2.5 Capacidades
 
 `python -m mail capacidades` lista las del adaptador activo. Lo que un cliente no puede hacer sale con código 3 y un
-mensaje que dice qué falta.
+mensaje que dice qué falta. Si el cliente no está abierto o no se lo alcanza (Thunderbird cerrado, el puente sin
+instalar), sale con código 4.
 
 | Capacidad | outlook | thunderbird | doble |
 |---|---|---|---|
 | lectura, cambios y borradores | sí | sí | sí |
-| `actualizar` | sí | sí (baja las casillas) | sí |
-| `gal` | libreta global y contactos | libretas de Thunderbird | sí |
+| `actualizar` (y `--actualizar` de `listar` y `buscar`) | sí | no: la API de complementos no tiene cómo pedir que baje el correo; Thunderbird lo baja solo | sí |
+| `gal` | libreta global y contactos | libretas de Thunderbird (las locales y las remotas que tenga) | sí |
 | cambios a un borrador | en el lugar | guarda uno nuevo y manda el viejo a la Papelera | en el lugar |
-| `guardar-mail` | `.msg` | `.eml` | `.eml` |
+| `guardar-mail` | `.msg` | `.eml` (el mail tal cual lo guarda Thunderbird) | `.eml` |
 | envío | sí, con la guarda | no: el complemento no tiene ese permiso | sí |
+| entrega diferida (`--diferir`) | sí | no: Thunderbird no la tiene | sí |
 | `tablas` | sí | sí | sí |
 | extras propios | `arbol`, `marcas`, `huellas`, `favorito` (censo de archivos de datos) y las verificaciones del logo de la firma | — | — |
 
@@ -104,7 +106,7 @@ Lo que devuelven `listar` y `buscar` con `--json`:
 
 ```json
 {
-  "id": "…",
+  "entry_id": "…",
   "fecha": "2026-11-28 10:15",
   "no_leido": true,
   "flagueado": false,
@@ -116,10 +118,11 @@ Lo que devuelven `listar` y `buscar` con `--json`:
 }
 ```
 
-- `id` es opaco y propio del adaptador. En Outlook es el `EntryID`; la librería de Outlook lo sigue llamando `entry_id`.
+- `entry_id` es el id: opaco y propio del adaptador (el nombre es el de la herramienta de Outlook en uso). En Outlook es
+  el `EntryID`; en Thunderbird, `<número>.<huella>` (§7.2).
 - `fecha` es la hora local del cliente. `casilla` aparece con `--todas`; `carpeta`, con `--recursivo`.
-- `leer` suma `para`, `cc`, `remitente_email`, `para_emails`, `cc_emails`, `adjuntos_nombres`, `cuerpo` y `truncado`; con
-  `--json`, también `message_id`, `en_respuesta_a` y `referencias` ★ cuando el cliente los da.
+- `leer` suma `para`, `cc`, `remitente_email`, `para_emails`, `cc_emails`, `adjuntos_nombres`, `cuerpo` y `truncado`. En
+  Thunderbird, también `message_id`, `en_respuesta_a` y `referencias` ★.
 
 **El id no se guarda para otro día.** En Thunderbird no sobrevive a un reinicio; en Outlook cambia al pasar a otro
 archivo de datos. `mover` dice el id nuevo. Para encontrar un mail más tarde, `buscar`.
@@ -204,16 +207,55 @@ entre refrescos; la entrega diferida va como fecha OLE en hora local.
 
 ### 7.2 Thunderbird (153 o más nuevo)
 
-- **Complemento** (JavaScript: es lo único que Thunderbird ejecuta). Recibe una orden y llama a la API de extensiones.
-  Permisos: `accountsRead`, `accountsFolders`, `messagesRead`, `messagesMove`, `messagesUpdate`, `messagesImport`,
-  `compose`, `compose.save`, `addressBooks` y `nativeMessaging`. **No pide** `messagesDelete` (borrado definitivo) ni
-  `compose.send`.
-- **Puente** (Python). Thunderbird lo arranca por *native messaging* al cargar el complemento: lee
-  `HKCU\Software\Mozilla\NativeMessagingHosts\<nombre>`. El puente abre una tubería de Windows (*named pipe*) que solo
-  el usuario de la sesión puede abrir, y por ahí le habla el núcleo. Con Thunderbird cerrado no hay puente: el núcleo lo
-  dice y no lo abre solo.
-- **Instalación:** `python -m mail.thunderbird instalar` arma el `.xpi` y registra el puente. La persona instala el `.xpi`
-  y acepta los permisos.
+La API se comprobó contra los esquemas de Thunderbird 161 (los `.json` de su `omni.ja`), la versión instalada al
+programarlo; `tests/test_thunderbird_esquemas.py` repite la comprobación contra el Thunderbird que haya. Entre 153 y 160
+no se comprobó.
+
+- **Complemento** (`mail/thunderbird/complemento/`, manifest v3; JavaScript: es lo único que Thunderbird ejecuta).
+  Recibe una orden y llama a la API de extensiones; la lógica del correo queda en Python. Permisos: `accountsRead`,
+  `accountsFolders`, `messagesRead`, `messagesMove`, `messagesUpdate`, `messagesImport`, `compose`, `compose.save`,
+  `addressBooks`, `nativeMessaging` y `alarms`. `alarms` despierta al fondo del complemento una vez por minuto para
+  volver a conectar el puente si se cayó (por ejemplo, si se registró después de instalar el complemento); no pide
+  aprobación. **No pide** `messagesDelete` (borrado definitivo), `compose.send` ni `messages.send` (Thunderbird solo
+  deja pedir este último como opcional).
+- **Puente** (`mail/thunderbird/puente.py`, solo biblioteca estándar). Thunderbird lo arranca por *native messaging*
+  al cargar el complemento: lee `HKCU\Software\Mozilla\NativeMessagingHosts\mail.thunderbird.puente`. El manifiesto
+  apunta a un lanzador `.bat` (`python -I -B puente.py`) y solo deja arrancarlo al complemento de mail. Hacia el
+  complemento, un mensaje no pasa de 1 MB: un pedido más grande viaja en trozos. El puente abre una tubería de Windows
+  (*named pipe*) con nombre al azar, un descriptor de seguridad que solo deja entrar a la cuenta de la sesión
+  (`D:P(A;;GA;;;<SID>)`), sin clientes remotos y como primera instancia de ese nombre. Deja el nombre y una clave nueva
+  en `sesion.json`, al lado suyo; las dos puntas se prueban la clave con un desafío HMAC-SHA256 en los dos sentidos.
+  Se eligió así, y no la autenticación de `multiprocessing.connection`, porque esa cambió de algoritmo entre versiones
+  de Python y el puente y el núcleo pueden correr con Pythons distintos. Con Thunderbird cerrado no hay puente: el
+  núcleo lo dice (`PuenteAusente`) y no lo abre solo.
+- **El id** es `<número>.<huella>`: el número es el de la API, que no sobrevive a un reinicio ni a un cambio de carpeta,
+  y la huella son 8 hexadecimales del SHA-1 del `Message-ID`. Si después de un reinicio el número es de otro mail, la
+  huella no coincide y el comando se niega, en vez de mover o borrar el mail equivocado.
+- **Carpetas.** Los mismos alias que Outlook (`inbox`, `enviados`, `borradores`, `papelera`, `salida`, `spam`, y además
+  `plantillas` y `archivo`), si la casilla tiene esa carpeta. Una ruta suelta se busca debajo de la bandeja de entrada
+  (como en Outlook) y en la raíz de la casilla, donde Thunderbird suele tener las carpetas propias; si está en las dos,
+  se pide la ruta entera. `raiz` (o `/`) es la raíz: `carpetas --carpeta raiz` muestra todo y `crear-carpeta
+  raiz/Nueva` crea una carpeta en la raíz. `mover` sin `--cuenta` queda en la casilla del mail.
+- **El asunto.** Thunderbird guarda el de una respuesta sin el «Re: »: el adaptador lee el asunto entero de las
+  cabeceras para `listar`, `buscar` y `leer`, y `buscar --asunto "Re: X"` busca «X».
+- **Borradores.** `nuevo`, `responder` y `reenviar` abren la ventana de redacción de Thunderbird, que pone la firma de
+  la identidad y, en una respuesta o un reenvío, la cita y las cabeceras del hilo (`In-Reply-To`, `References`). El
+  texto propio va arriba de todo y el borrador se guarda en Borradores (`compose.saveMessage`); con `--draft` la
+  ventana se cierra al guardar (se ve un instante). Se probó también armar la respuesta como `.eml` en Python e
+  importarla a Borradores: deja el hilo igual de bien, pero sin la cita ni la firma de Thunderbird, así que queda la
+  ventana. `--desde-casilla` y `--cuenta` eligen la identidad.
+- **Cambios a un borrador** (`editar-borrador`, `destinatarios-borrador`, `*-adjunto`): la API no edita un borrador en el
+  lugar. Se reescribe su `.eml` (cuerpo, Para y CC, asunto o adjuntos), se importa a la misma carpeta con un
+  `Message-ID` nuevo, se relee y recién entonces el viejo va a la Papelera; si lo releído no coincide, el nuevo va a la
+  Papelera y el viejo queda. Conserva las cabeceras del hilo y las de Thunderbird. El id que devuelve es el nuevo.
+- **Políticas.** Corren los mismos puntos que en Outlook y en el mismo orden (`enviar` y `crear` en un mail nuevo;
+  `responder`; `reenviar`). El `borrador` que reciben es un `mail.thunderbird.borrador.Borrador`: `para`, `cc`, `cco`,
+  `asunto`, `html` y también `To`, `CC`, `BCC`, `Subject` y `HTMLBody`, para que una política escrita para Outlook ande
+  igual. `antes_de_despachar` no corre: Thunderbird no envía.
+- **`abrir`** muestra el mail en una ventana de Thunderbird; un borrador se edita desde ahí con «Editar».
+- **Instalación:** `python -m mail.thunderbird instalar [--carpeta D]` deja el host, el lanzador, el manifiesto y el
+  `.xpi` en `%LOCALAPPDATA%\mail-thunderbird` y registra el host; `desinstalar` lo revierte y `estado` dice si contesta.
+  La persona instala el `.xpi` y acepta los permisos (README, «Instalar el puente de Thunderbird»).
 
 ## 8. Compatibilidad con la herramienta de Outlook en uso
 

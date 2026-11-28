@@ -14,6 +14,10 @@ class NoSoportado(Exception):
     """El cliente no puede hacer esto. El mensaje dice qué falta y por qué."""
 
 
+class ClienteAusente(RuntimeError):
+    """El cliente de correo no está abierto o no se lo alcanza. La línea de comandos sale con código 4."""
+
+
 CAPACIDADES = ("lectura", "cambios", "borradores", "actualizar", "gal", "editar_en_el_lugar", "envio", "tablas",
                "guardar_mail")
 

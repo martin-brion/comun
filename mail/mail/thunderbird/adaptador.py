@@ -1,0 +1,904 @@
+"""Adaptador de Thunderbird (CONTRATO §7.2): la interfaz común sobre el puente y el complemento.
+
+Devuelve los mismos diccionarios que el de Outlook (§3), así la línea de comandos imprime igual para los dos. Lo que
+Thunderbird no puede hacer sale con `NoSoportado` (código 3): enviar, `actualizar` y la entrega diferida.
+
+Decisiones propias de este cliente, cada una con su porqué en el comentario que la resuelve:
+
+- **El id** es `<número>.<huella>`: el número es el id de la API (vale mientras Thunderbird no se reinicie) y la
+  huella son 8 hex del SHA-1 del `Message-ID`. Después de un reinicio el número puede apuntar a otro mail: la huella
+  lo detecta y el comando se niega, en vez de mover o borrar el mail equivocado.
+- **Las carpetas** se nombran como en Outlook (alias o ruta con `/`). Una ruta suelta se busca debajo de la bandeja de
+  entrada (como en Outlook) y en la raíz de la casilla (donde Thunderbird suele tener las carpetas propias); si
+  aparece en las dos, se pide la ruta completa. `raiz` (o `/`) es la raíz de la casilla.
+- **`mover` sin `--cuenta`** queda en la casilla del mail (Outlook usa la casilla principal): un mail de otra cuenta
+  no cruza de cuenta sin pedirlo.
+- **Los borradores** los arma Thunderbird en su ventana de redacción (firma, cita y cabeceras del hilo); el texto
+  propio va arriba y se guarda con `compose.saveMessage`. Con `--draft` la ventana se cierra al guardar.
+- **Cambiar un borrador** es reescribir su `.eml`, importarlo a Borradores y mandar el viejo a la Papelera
+  (`borrador.py`): la API no edita un borrador en el lugar.
+"""
+import base64
+import hashlib
+import os
+import re
+from datetime import date, datetime, time as dtime
+from email.utils import parseaddr
+
+from .. import politicas
+from ..adaptador import Adaptador as _Base
+from ..texto import _direcciones, _lista, texto_a_html
+from . import borrador as B
+from . import puente
+
+SIN_ENVIO = "el complemento no tiene permiso para enviar: la persona manda el borrador desde Thunderbird"
+SIN_ACTUALIZAR = ("la API de complementos de Thunderbird no tiene cómo pedirle que baje el correo: lo baja "
+                  "Thunderbird solo, según la configuración de cada cuenta")
+SIN_DIFERIR = "Thunderbird no tiene entrega diferida"
+TOPE_BUSQUEDA = 10000
+
+_ALIAS = {
+    "inbox": "inbox", "bandeja": "inbox", "entrada": "inbox", "bandeja de entrada": "inbox",
+    "enviados": "sent", "sent": "sent",
+    "borradores": "drafts", "drafts": "drafts",
+    "eliminados": "trash", "papelera": "trash", "deleted": "trash", "trash": "trash",
+    "salida": "outbox", "outbox": "outbox", "bandeja de salida": "outbox",
+    "junk": "junk", "spam": "junk", "no deseado": "junk", "correo electrónico no deseado": "junk",
+    "plantillas": "templates", "templates": "templates",
+    "archivo": "archives", "archivos": "archives", "archives": "archives",
+}
+_RAIZ = {"raiz", "raíz", "/"}
+
+
+class CarpetaInexistente(LookupError):
+    """La carpeta pedida no está en esa casilla."""
+
+
+def _huella(message_id):
+    return hashlib.sha1((message_id or "").encode("utf-8")).hexdigest()[:8]
+
+
+def id_de(cab):
+    """El id que imprime la CLI: `<id de la API>.<huella del Message-ID>`."""
+    return f"{cab['id']}.{_huella(cab.get('message_id'))}"
+
+
+def _fecha_local(iso):
+    if not iso:
+        return "?"
+    try:
+        d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return "?"
+    if d.tzinfo is not None:
+        d = d.astimezone()
+    return d.strftime("%Y-%m-%d %H:%M")
+
+
+def _ms(dia, fin=False):
+    """`AAAA-MM-DD` en hora local → milisegundos desde 1970, con un margen de 1 ms hacia afuera (la API dice
+    «después de» y «antes de»; el filtro exacto se repite sobre la fecha local)."""
+    d = date.fromisoformat(str(dia)[:10])
+    t = datetime.combine(d, dtime(23, 59, 59, 999000) if fin else dtime.min)
+    return int(t.timestamp() * 1000) + (1 if fin else -1)
+
+
+def _nombre(mailbox):
+    nombre, direccion = parseaddr(mailbox or "")
+    return nombre or direccion or (mailbox or "")
+
+
+def _nombre_archivo(nombre):
+    limpio = re.sub(r'[\\/:*?"<>|\r\n]+', "_", os.path.basename(nombre or "") or "adjunto").strip(". ")
+    return limpio or "adjunto"
+
+
+def _vcard(texto):
+    """(nombre, [emails]) de una vCard: FN (o N) y los EMAIL, el preferido primero."""
+    lineas = []
+    for linea in (texto or "").replace("\r\n", "\n").split("\n"):
+        if linea[:1] in (" ", "\t") and lineas:
+            lineas[-1] += linea[1:]
+        else:
+            lineas.append(linea)
+    fn, n, preferidos, otros = "", "", [], []
+    for linea in lineas:
+        if ":" not in linea:
+            continue
+        clave, valor = linea.split(":", 1)
+        propiedad = clave.split(";")[0].split(".")[-1].upper()
+        valor = valor.replace("\\,", ",").replace("\\;", ";").replace("\\n", " ").replace("\\\\", "\\").strip()
+        if propiedad == "FN":
+            fn = valor
+        elif propiedad == "N":
+            partes = linea.split(":", 1)[1].split(";")
+            n = " ".join(p.strip() for p in (partes[1:2] + partes[:1]) if p.strip())
+        elif propiedad == "EMAIL" and valor:
+            (preferidos if "PREF=1" in clave.upper() else otros).append(valor)
+    return fn or n, preferidos + otros
+
+
+def _hijos(arbol, padre_id):
+    return [c for c in arbol if c.get("padre") == padre_id]
+
+
+def _especial(arbol, uso):
+    candidatas = [c for c in arbol if uso in (c.get("especial") or [])]
+    return min(candidatas, key=lambda c: c.get("nivel", 0)) if candidatas else None
+
+
+def _bajar(arbol, base, tramos):
+    """Desciende por nombre, sin mayúsculas. Greedy como en Outlook: una carpeta puede llevar '/' en el nombre."""
+    actual, i = base, 0
+    while i < len(tramos):
+        for j in range(len(tramos), i, -1):
+            buscado = "/".join(tramos[i:j]).strip().lower()
+            hijo = next((h for h in _hijos(arbol, actual["id"]) if (h["nombre"] or "").strip().lower() == buscado),
+                        None)
+            if hijo is not None:
+                actual, i = hijo, j
+                break
+        else:
+            return None
+    return actual
+
+
+def _etiqueta(nodo):
+    """El nombre con que se muestra una carpeta en una ruta: la raíz de la casilla es `raiz` (la API la llama
+    «Root»), que es también como se la pide."""
+    return "raiz" if nodo.get("nivel") == 0 else nodo["nombre"]
+
+
+def _ruta_desde(arbol, nodo, base):
+    """Los nombres de `base` (excluida) a `nodo`, con '/'. None si `nodo` no cuelga de `base`."""
+    por_id = {c["id"]: c for c in arbol}
+    tramos, actual = [], nodo
+    while actual is not None and actual["id"] != base["id"]:
+        tramos.append(actual["nombre"])
+        actual = por_id.get(actual.get("padre"))
+    if actual is None:
+        return None
+    return "/".join(reversed(tramos))
+
+
+def _ruta_larga(ruta):
+    ruta = os.path.abspath(ruta)
+    if os.name == "nt" and len(ruta) >= 260 and not ruta.startswith("\\\\?\\"):
+        return "\\\\?\\" + ruta
+    return ruta
+
+
+class Adaptador(_Base):
+    nombre = "thunderbird"
+    formato_mail = "eml"
+    capacidades = {
+        "lectura": True, "cambios": True, "borradores": True,
+        "actualizar": "no: " + SIN_ACTUALIZAR,
+        "gal": "libretas de Thunderbird",
+        "editar_en_el_lugar": "no: guarda un borrador nuevo y manda el viejo a la Papelera",
+        "envio": "no: el complemento no tiene ese permiso",
+        "tablas": True,
+        "guardar_mail": ".eml",
+    }
+
+    def __init__(self, carpeta=None, transporte=None, espera=None):
+        """`carpeta`: la de la instalación del puente (default `MAIL_THUNDERBIRD_DIR` o `%LOCALAPPDATA%`).
+        `transporte`: cualquier objeto con `llamar(orden, args, espera=None)` (las pruebas pasan un complemento
+        simulado)."""
+        self._t = transporte if transporte is not None else puente.Cliente(carpeta, espera=espera or puente.ESPERA)
+        self._datos_cuentas = None
+        self._arboles = {}
+
+    def _llamar(self, orden, espera=None, **args):
+        return self._t.llamar(orden, args, espera=espera)
+
+    # --- casillas y carpetas ---------------------------------------------------------------------------------
+    def _todas(self):
+        if self._datos_cuentas is None:
+            self._datos_cuentas = self._llamar("cuentas")
+        return self._datos_cuentas
+
+    @staticmethod
+    def _smtp(cuenta):
+        return cuenta["identidades"][0]["email"] if cuenta.get("identidades") else ""
+
+    def _cuenta(self, cuenta=None):
+        """La cuenta de Thunderbird por dirección de alguna de sus identidades o por nombre; sin `cuenta`, la
+        predeterminada. Acepta también el diccionario de la cuenta (lo usa `--todas`)."""
+        if isinstance(cuenta, dict):
+            return cuenta
+        datos = self._todas()
+        if not cuenta:
+            for a in datos["cuentas"]:
+                if a["id"] == datos.get("predeterminada"):
+                    return a
+            con_identidad = [a for a in datos["cuentas"] if a.get("identidades")]
+            if not (con_identidad or datos["cuentas"]):
+                raise RuntimeError("este Thunderbird no tiene ninguna cuenta")
+            return (con_identidad or datos["cuentas"])[0]
+        c = cuenta.strip().lower()
+        for a in datos["cuentas"]:
+            if (a["nombre"] or "").lower() == c or any((i["email"] or "").lower() == c for i in a["identidades"]):
+                return a
+        raise ValueError(f"no hay una casilla {cuenta!r} en este Thunderbird (ver 'cuentas')")
+
+    def _identidad(self, smtp):
+        c = (smtp or "").strip().lower()
+        for a in self._todas()["cuentas"]:
+            for i in a["identidades"]:
+                if (i["email"] or "").lower() == c:
+                    return i
+        return None
+
+    def _arbol(self, cuenta_id, conteo=False):
+        clave = (cuenta_id, bool(conteo))
+        if clave not in self._arboles:
+            self._arboles[clave] = self._llamar("carpetas", cuenta=cuenta_id, conteo=bool(conteo))
+        return self._arboles[clave]
+
+    def _carpeta(self, nombre, cuenta=None, conteo=False):
+        """La carpeta por alias o por ruta (ver el docstring del módulo). Devuelve el nodo del árbol.
+
+        El árbol se guarda por instancia; si la carpeta no aparece, se vuelve a pedir una vez (Thunderbird crea
+        Borradores al guardar el primero, y otra herramienta pudo crear carpetas)."""
+        a = self._cuenta(cuenta)
+        try:
+            return self._buscar_carpeta(nombre, a, conteo)
+        except CarpetaInexistente:
+            self._arboles.pop((a["id"], bool(conteo)), None)
+            return self._buscar_carpeta(nombre, a, conteo)
+
+    def _buscar_carpeta(self, nombre, a, conteo):
+        arbol = self._arbol(a["id"], conteo)
+        raiz = next(c for c in arbol if c.get("nivel") == 0)
+        donde = f"en la casilla {self._smtp(a) or a['nombre']}"
+
+        def especial(uso):
+            f = _especial(arbol, uso)
+            if f is None:
+                raise CarpetaInexistente(f"no hay carpeta «{uso}» {donde}")
+            return f
+
+        if not nombre:
+            return especial("inbox")
+        clave = nombre.strip().lower()
+        if clave in _RAIZ:
+            return raiz
+        # Un alias es la carpeta especial si la casilla la tiene; si no, el nombre se busca como ruta (una carpeta
+        # propia puede llamarse «Archivo»).
+        if clave in _ALIAS and _especial(arbol, _ALIAS[clave]) is not None:
+            return especial(_ALIAS[clave])
+        absoluta = nombre.strip().startswith("/")
+        tramos = [t for t in nombre.replace("\\", "/").split("/") if t.strip()]
+        primero = tramos[0].strip().lower()
+        if absoluta or primero in _RAIZ:
+            bases = [raiz]
+            tramos = tramos if absoluta else tramos[1:]
+        elif primero in _ALIAS and _especial(arbol, _ALIAS[primero]) is not None:
+            bases, tramos = [especial(_ALIAS[primero])], tramos[1:]
+        else:
+            entrada = _especial(arbol, "inbox")
+            if entrada is not None and primero == (entrada["nombre"] or "").strip().lower():
+                bases, tramos = [entrada], tramos[1:]
+            else:
+                bases = [b for b in (entrada, raiz) if b is not None]
+        hallados = {}
+        for b in bases:
+            f = _bajar(arbol, b, tramos)
+            if f is not None:
+                hallados[f["id"]] = f
+        if len(hallados) == 1:
+            return next(iter(hallados.values()))
+        if len(hallados) > 1:
+            raise CarpetaInexistente(f"«{nombre}» es ambigua {donde}: está debajo de la bandeja de entrada y en la "
+                                     f"raíz. Pasá la ruta completa («Bandeja de entrada/…» o «raiz/…»)")
+        raise CarpetaInexistente(f"no existe la carpeta «{nombre}» {donde} (ver 'carpetas --carpeta raiz')")
+
+    @staticmethod
+    def _no_salida(f):
+        if "outbox" in (f.get("especial") or []):
+            raise ValueError("la Bandeja de salida no se lee (CONTRATO §4.7)")
+
+    def cuentas(self):
+        datos = self._todas()
+        out = []
+        for a in datos["cuentas"]:
+            smtp = self._smtp(a)
+            tipo, pais = politicas.casilla(smtp)
+            out.append({"smtp": smtp, "store": a["nombre"], "tipo": tipo, "pais": pais,
+                        "_def": a["id"] == datos.get("predeterminada")})
+        out.sort(key=lambda f: (politicas.prioridad(f["tipo"], f["pais"]), 0 if f["_def"] else 1, f["smtp"]))
+        for f in out:
+            f.pop("_def", None)
+        return out
+
+    def carpetas(self, raiz="inbox", cuenta=None, profundidad=3):
+        base = self._carpeta(raiz, cuenta, conteo=True)
+        arbol = self._arbol(self._cuenta(cuenta)["id"], True)
+        out = []
+
+        def bajar(f, prefijo, nivel):
+            for sub in _hijos(arbol, f["id"]):
+                ruta = f"{prefijo}/{sub['nombre']}" if prefijo else sub["nombre"]
+                out.append({"ruta": ruta, "n": sub.get("total") or 0})
+                if nivel < profundidad:
+                    bajar(sub, ruta, nivel + 1)
+
+        bajar(base, "", 1)
+        return out
+
+    # --- ids y filas ---------------------------------------------------------------------------------------
+    def _cab(self, entry_id):
+        """La cabecera del mail de un id de la CLI, comprobando que sigue siendo el mismo mail."""
+        texto = str(entry_id or "").strip()
+        m = re.fullmatch(r"(\d+)\.([0-9a-f]{8})", texto)
+        if not m:
+            raise ValueError(f"id de Thunderbird inválido: {entry_id!r} (es el que imprimen listar y buscar: "
+                             f"número.huella)")
+        falta = (f"el id {texto} ya no es de un mail de esta sesión de Thunderbird (se reinició, o el mail se "
+                 f"movió): buscalo de nuevo con 'buscar'")
+        try:
+            cab = self._llamar("mensaje", id=int(m.group(1)), entero=True)
+        except puente.ErrorComplemento as e:
+            raise LookupError(f"{falta} [{e}]") from None
+        if not cab or _huella(cab.get("message_id")) != m.group(2):
+            raise LookupError(falta)
+        return cab
+
+    def _meta(self, cab, adjuntos=0):
+        return {
+            "fecha": _fecha_local(cab.get("fecha")),
+            "no_leido": not cab.get("leido"),
+            "flagueado": bool(cab.get("bandera")),
+            "de": _nombre(cab.get("autor")),
+            "asunto": cab.get("asunto") or "",
+            "adjuntos": int(adjuntos or 0),
+            "entry_id": id_de(cab),
+        }
+
+    def _filas(self, cabs):
+        """Las filas de §3. La cabecera de la API no trae la cantidad de adjuntos y guarda las respuestas sin el
+        «Re: » (así las tiene la base de Thunderbird): los dos datos se piden aparte, solo para las filas que
+        quedan."""
+        extra = self._llamar("detalles_lista", ids=[c["id"] for c in cabs]) if cabs else {}
+        filas = []
+        for c in cabs:
+            d = extra.get(str(c["id"])) or {}
+            fila = self._meta(c, d.get("adjuntos"))
+            fila["asunto"] = d.get("asunto") or fila["asunto"]
+            filas.append(fila)
+        return filas
+
+    def _en_todas(self, fn, n=50, **kw):
+        """Como `en_todas` de Outlook: la misma consulta en cada casilla, más nuevos primero, con el origen en
+        `casilla`. Una casilla sin la carpeta pedida se saltea y queda dicho en `_avisos`."""
+        out, avisos = [], []
+        for a in self._todas()["cuentas"]:
+            origen = self._smtp(a) or a["nombre"]
+            try:
+                for m in fn(n=n, cuenta=a, **kw):
+                    m["casilla"] = origen
+                    out.append(m)
+            except CarpetaInexistente:
+                avisos.append(f"{origen} (no tiene la carpeta pedida)")
+            except Exception as e:
+                avisos.append(f"{origen} ({e.__class__.__name__}: {str(e)[:60]})")
+        out.sort(key=lambda m: m.get("fecha", ""), reverse=True)
+        out = out[:n]
+        if avisos:
+            if not out:
+                out = [{"_avisos": avisos}]
+            else:
+                out[0]["_avisos"] = avisos
+        return out
+
+    # --- lectura -------------------------------------------------------------------------------------------
+    def listar(self, carpeta="inbox", n=20, no_leidos=False, cuenta=None, todas=False, actualizar=False):
+        if actualizar:
+            self._no("listar --actualizar", SIN_ACTUALIZAR)
+        if todas:
+            return self._en_todas(self._listar, carpeta=carpeta, n=n, no_leidos=no_leidos)
+        return self._listar(carpeta=carpeta, n=n, no_leidos=no_leidos, cuenta=cuenta)
+
+    def _listar(self, carpeta="inbox", n=20, no_leidos=False, cuenta=None):
+        f = self._carpeta(carpeta, cuenta)
+        self._no_salida(f)
+        return self._filas(self._llamar("listar", carpeta=f["id"], n=n, noLeidos=bool(no_leidos)))
+
+    def buscar(self, de=None, asunto=None, desde=None, hasta=None, no_leidos=None, con_adjuntos=None,
+               flagueados=None, carpeta="inbox", n=50, cuenta=None, todas=False, recursivo=False, actualizar=None):
+        # `actualizar=None` (el automático de Outlook) acá no puede refrescar: se busca sin refrescar.
+        if actualizar:
+            self._no("buscar --actualizar", SIN_ACTUALIZAR)
+        kw = dict(de=de, asunto=asunto, desde=desde, hasta=hasta, no_leidos=no_leidos, con_adjuntos=con_adjuntos,
+                  flagueados=flagueados, carpeta=carpeta, recursivo=recursivo)
+        if todas:
+            return self._en_todas(self._buscar, n=n, **kw)
+        return self._buscar(n=n, cuenta=cuenta, **kw)
+
+    def _buscar(self, de=None, asunto=None, desde=None, hasta=None, no_leidos=None, con_adjuntos=None,
+                flagueados=None, carpeta="inbox", n=50, cuenta=None, recursivo=False):
+        a = self._cuenta(cuenta)
+        base = self._carpeta(carpeta, a)
+        self._no_salida(base)
+        consulta = {"folderId": base["id"]}
+        if recursivo:
+            consulta["includeSubFolders"] = True
+        # La base de Thunderbird guarda el asunto de una respuesta sin el «Re: » (y la consulta compara contra
+        # ese): un «Re: X» se busca como «X».
+        asunto = re.sub(r"^\s*re\s*:\s*", "", asunto, flags=re.I) if asunto else asunto
+        if asunto:
+            consulta["subject"] = asunto
+        if desde:
+            consulta["fromDate"] = _ms(desde)
+        if hasta:
+            consulta["toDate"] = _ms(hasta, fin=True)
+        if no_leidos:
+            consulta["read"] = False
+        if con_adjuntos:
+            consulta["attachment"] = True
+        if flagueados:
+            consulta["flagged"] = True
+        r = self._llamar("consultar", consulta=consulta, tope=TOPE_BUSQUEDA, autorContiene=de or None)
+
+        def coincide(c):     # lo mismo que `_coincide_busqueda` de Outlook, sobre la fecha local
+            if de and de.casefold() not in (c.get("autor") or "").casefold():
+                return False
+            if asunto and asunto.casefold() not in (c.get("asunto") or "").casefold():
+                return False
+            fecha = _fecha_local(c.get("fecha"))[:10]
+            if desde and fecha < str(desde)[:10]:
+                return False
+            if hasta and fecha > str(hasta)[:10]:
+                return False
+            return True
+
+        cabs = sorted((c for c in r["mensajes"] if coincide(c)), key=lambda c: _fecha_local(c.get("fecha")),
+                      reverse=True)[:n]
+        filas = self._filas(cabs)
+        if recursivo:
+            arbol = self._arbol(a["id"])
+            por_id = {c["id"]: c for c in arbol}
+            for fila, c in zip(filas, cabs):
+                nodo = por_id.get((c.get("carpeta") or {}).get("id"))
+                sub = _ruta_desde(arbol, nodo, base) if nodo else None
+                fila["carpeta"] = "/".join(x for x in (_etiqueta(base), sub) if x)
+        if r.get("truncado"):
+            aviso = f"la búsqueda trajo más de {TOPE_BUSQUEDA} mails: acotala (fechas, remitente, carpeta)"
+            if filas:
+                filas[0].setdefault("_avisos", []).append(aviso)
+            else:
+                filas = [{"_avisos": [aviso]}]
+        return filas
+
+    def leer(self, entry_id, cuerpo=True, limite=None):
+        cab = self._cab(entry_id)
+        r = self._llamar("leer", id=cab["id"])
+        c = r.get("cabecera") or cab
+        d = self._meta(c, len(r.get("adjuntos") or []))
+        d["para"] = "; ".join(_nombre(x) for x in c.get("para") or [])
+        d["cc"] = "; ".join(_nombre(x) for x in c.get("cc") or [])
+        d["remitente_email"] = parseaddr(c.get("autor") or "")[1]
+        d["para_emails"] = [B.direccion(x) for x in c.get("para") or []]
+        d["cc_emails"] = [B.direccion(x) for x in c.get("cc") or []]
+        d["adjuntos_nombres"] = [a["nombre"] for a in r.get("adjuntos") or []]
+        d["message_id"] = r.get("message_id") or (f"<{c.get('message_id')}>" if c.get("message_id") else "")
+        d["en_respuesta_a"] = r.get("en_respuesta_a") or ""
+        d["referencias"] = r.get("referencias") or ""
+        if cuerpo:
+            texto = r.get("texto") or ""
+            d["cuerpo"] = texto[:limite] if limite else texto
+            d["truncado"] = bool(limite and len(texto) > limite)
+        return d
+
+    def tablas(self, entry_id, min_filas=2):
+        cab = self._cab(entry_id)
+        return B.tablas_html(self._llamar("leer", id=cab["id"]).get("html") or "", min_filas)
+
+    def guardar_adjuntos(self, entry_id, dest, solo=None):
+        cab = self._cab(entry_id)
+        r = self._llamar("leer", id=cab["id"])
+        os.makedirs(dest, exist_ok=True)
+        rutas = []
+        for a in r.get("adjuntos") or []:
+            if solo and a["nombre"] not in solo:
+                continue
+            datos = base64.b64decode(self._llamar("adjunto", id=cab["id"], parte=a["parte"])["b64"])
+            base, ext = os.path.splitext(_nombre_archivo(a["nombre"]))
+            ruta, n = os.path.join(dest, base + ext), 1
+            while os.path.exists(ruta):          # nombres repetidos (capturas `image.png`): sufijo, nunca se pisan
+                n += 1
+                ruta = os.path.join(dest, f"{base}_{n}{ext}")
+            with open(_ruta_larga(ruta), "wb") as fh:
+                fh.write(datos)
+            rutas.append(ruta)
+        return rutas
+
+    def guardar_mail(self, entry_id, dest, nombre=None):
+        cab = self._cab(entry_id)
+        datos = base64.b64decode(self._llamar("crudo", id=cab["id"])["b64"])
+        os.makedirs(dest, exist_ok=True)
+        if not nombre:
+            m = self._meta(cab)
+            fecha = re.sub(r"[^0-9]", "", m["fecha"][:10]) + "_" + re.sub(r"[^0-9]", "", m["fecha"][11:16])
+            asunto = re.sub(r'[\\/:*?"<>|\r\n]+', " ", m["asunto"] or "mail").strip()
+            nombre = f"{fecha} {asunto}".strip("_ ")
+        if nombre.lower().endswith(".eml"):
+            nombre = nombre[:-4]
+        tope = max(20, 250 - len(os.path.abspath(dest)) - 5)
+        ruta = os.path.join(dest, nombre[:min(120, tope)].rstrip(". ") + ".eml")
+        with open(ruta, "wb") as fh:
+            fh.write(datos)
+        return ruta
+
+    def gal(self, nombre, n=10):
+        terminos = [t.lower() for t in (nombre or "").split() if t]
+        if not terminos:
+            raise ValueError("gal(): pasá al menos un término de búsqueda (nombre o apellido).")
+        out = []
+        for c in self._llamar("libretas", buscar=max(terminos, key=len)):
+            nm, mails = _vcard(c.get("vcard"))
+            if mails and all(t in nm.lower() for t in terminos):
+                out.append({"nombre": nm, "email": mails[0], "libreta": c.get("libreta") or ""})
+                if len(out) >= n:
+                    break
+        return out
+
+    # --- cambios -------------------------------------------------------------------------------------------
+    def _mover_cab(self, cab, destino):
+        if (cab.get("carpeta") or {}).get("id") == destino["id"]:
+            return id_de(cab)
+        r = self._llamar("mover", ids=[cab["id"]], carpeta=destino["id"])
+        nuevo = r[0].get("nuevo") if r else None
+        return f"{nuevo}.{_huella(cab.get('message_id'))}" if nuevo else None
+
+    def mover(self, entry_id, carpeta, cuenta=None):
+        cab = self._cab(entry_id)
+        donde = cuenta or self._cuenta_de(cab)
+        destino = self._carpeta(carpeta, donde)
+        return {"asunto": cab.get("asunto") or "", "carpeta": destino["nombre"],
+                "entry_id": self._mover_cab(cab, destino)}
+
+    def _cuenta_de(self, cab):
+        cuenta_id = (cab.get("carpeta") or {}).get("cuenta")
+        for a in self._todas()["cuentas"]:
+            if a["id"] == cuenta_id:
+                return a
+        return None
+
+    def crear_carpeta(self, ruta, cuenta=None):
+        absoluta = (ruta or "").strip().startswith("/")
+        tramos = [t.strip() for t in (ruta or "").replace("\\", "/").split("/") if t.strip()]
+        if len(tramos) < (1 if absoluta else 2):
+            raise ValueError("Pasa la ruta completa del destino, con el padre: 'raiz/Proveedores' o "
+                             "'Proveedores/Empresa'")
+        nombre = tramos[-1]
+        padre = self._carpeta(("/" if absoluta else "") + "/".join(tramos[:-1]) or "/", cuenta)
+        a = self._cuenta(cuenta)
+        existente = next((h for h in _hijos(self._arbol(a["id"]), padre["id"])
+                          if (h["nombre"] or "").lower() == nombre.lower()), None)
+        if existente is not None:
+            return {"carpeta": existente["nombre"], "ruta": f"{_etiqueta(padre)}/{existente['nombre']}",
+                    "creada": False}
+        f = self._llamar("crear_carpeta", padre=padre["id"], nombre=nombre)
+        self._arboles.clear()
+        return {"carpeta": f["nombre"], "ruta": f"{_etiqueta(padre)}/{f['nombre']}", "creada": True}
+
+    def _papelera(self, cab):
+        a = self._cuenta_de(cab)
+        papelera = _especial(self._arbol(a["id"]), "trash") if a else None
+        if papelera is None:
+            raise RuntimeError("la casilla del mail no tiene Papelera: no se borra (el conector nunca borra para "
+                               "siempre)")
+        return papelera
+
+    def borrar(self, entry_id):
+        cab = self._cab(entry_id)
+        papelera = self._papelera(cab)
+        carpeta = cab.get("carpeta") or {}
+        if carpeta.get("id") == papelera["id"] or "trash" in (carpeta.get("especial") or []):
+            raise RuntimeError("el mail ya está en la Papelera: vaciarla queda en manos de la persona")
+        return {"asunto": cab.get("asunto") or "", "carpeta": papelera["nombre"],
+                "entry_id": self._mover_cab(cab, papelera)}
+
+    def _cambiar(self, entry_id, cambios):
+        cab = self._cab(entry_id)
+        return cab, self._llamar("actualizar_mensaje", id=cab["id"], cambios=cambios)
+
+    def marcar_leido(self, entry_id, leido=True):
+        cab, r = self._cambiar(entry_id, {"read": bool(leido)})
+        return {"asunto": cab.get("asunto") or "", "no_leido": not r.get("leido")}
+
+    def marcar(self, entry_id):
+        cab, r = self._cambiar(entry_id, {"flagged": True})
+        return {"asunto": cab.get("asunto") or "", "flagueado": bool(r.get("bandera"))}
+
+    def desmarcar(self, entry_id):
+        cab, r = self._cambiar(entry_id, {"flagged": False})
+        return {"asunto": cab.get("asunto") or "", "flagueado": bool(r.get("bandera"))}
+
+    def actualizar(self):
+        self._no("actualizar", SIN_ACTUALIZAR)
+
+    # --- borradores ----------------------------------------------------------------------------------------
+    @staticmethod
+    def _cuerpo_html(cuerpo):
+        """El mismo criterio que `_cuerpo_html` de Outlook: texto plano se convierte; HTML pasa tal cual."""
+        if not cuerpo:
+            return ""
+        if B.es_html(cuerpo):
+            return cuerpo
+        return politicas.cuerpo_html(cuerpo, {})
+
+    @staticmethod
+    def _leer_adjuntos(attachments):
+        out = []
+        for a in _lista(attachments):
+            ruta = os.path.abspath(a)
+            if not os.path.isfile(_ruta_larga(ruta)):
+                raise FileNotFoundError(f"adjunto no encontrado: {ruta}")
+            with open(_ruta_larga(ruta), "rb") as fh:
+                out.append({"nombre": os.path.basename(ruta), "b64": base64.b64encode(fh.read()).decode("ascii")})
+        return out
+
+    def _redactar(self, operacion, tipo, id_=None, detalles=None, cuerpo_html="", quitar=None, cc_extra=None,
+                  attachments=None, draft=False, opciones=None, politicas_de=()):
+        """Abre la redacción en Thunderbird, pone el texto propio arriba, aplica las políticas y la guarda en
+        Borradores. Si algo falla con la ventana abierta, la cierra sin guardar.
+
+        `politicas_de` dice qué puntos de §5 corren y en qué orden, el mismo de Outlook en cada operación:
+        `responder` corre `con_cuerpo`, saca a los de `--quitar`, suma las copias y corre `despues_de_armar`;
+        `reenviar` saca a los de `--quitar` antes de `con_cuerpo`; un mail nuevo (`crear`) solo corre `con_cuerpo`.
+        `antes_de_despachar` no corre nunca: es el punto de la guarda de envío y Thunderbird no envía."""
+        adjuntos = self._leer_adjuntos(attachments)          # antes de abrir la ventana: falla sin dejar nada
+        r = self._llamar("redactar", tipo=tipo, id=id_, detalles=detalles or {})
+        pestana = r["pestana"]
+        try:
+            b = B.Borrador(r["detalles"], operacion)
+            b.poner_cuerpo(cuerpo_html)
+            quitados, notas = [], []
+            for punto in politicas_de or ("quitar",):
+                if punto == "con_cuerpo":
+                    politicas.con_cuerpo(operacion, b, opciones)
+                elif punto == "quitar":
+                    quitados = B.quitar_destinatarios(b, quitar)
+                    for d in _direcciones(cc_extra):   # copias que el hilo no traía, sin pisar las heredadas
+                        if d.lower() not in "; ".join(b.cc).lower():
+                            b.cc.append(d)
+                elif punto == "despues_de_armar":
+                    notas = politicas.despues_de_armar(operacion, b, opciones)
+            g = self._llamar("guardar_redaccion", pestana=pestana, detalles=b.cambios(), adjuntos=adjuntos,
+                             cerrar=bool(draft))
+        except BaseException:
+            try:
+                self._llamar("descartar_redaccion", pestana=pestana)
+            except Exception:
+                pass
+            raise
+        return b, g.get("borrador"), quitados, notas
+
+    def nuevo(self, to, subject, cuerpo, cc=None, bcc=None, attachments=None, cuenta=None, send=False, draft=False,
+              diferir=None, **opciones):
+        if send:
+            self._no("enviar (--send)", SIN_ENVIO)
+        if diferir:
+            self._no("--diferir", SIN_DIFERIR)
+        # Los dos llamados de Outlook (`redaccion.enviar` y `redaccion.crear`), con sus datos, en el mismo orden.
+        politicas.antes_de_armar("enviar", dict(cuerpo=cuerpo, attachments=attachments, to=to, cc=cc, bcc=bcc),
+                                 opciones)
+        politicas.antes_de_armar("crear", dict(to=to, cc=cc, bcc=bcc, cuerpo=cuerpo, attachments=attachments),
+                                 opciones)
+        if cuenta is None:
+            cuenta = politicas.cuenta_por_defecto(opciones)
+        detalles = {"to": _direcciones(to), "cc": _direcciones(cc), "bcc": _direcciones(bcc), "subject": subject}
+        if cuenta:
+            i = self._identidad(cuenta)
+            if i is None:
+                raise ValueError(f"no hay una identidad {cuenta!r} en este Thunderbird (ver 'cuentas')")
+            detalles["identityId"] = i["id"]
+        html = cuerpo if (not cuerpo or B.es_html(cuerpo)) else texto_a_html(cuerpo)
+        b, _, _, notas = self._redactar("crear", "nuevo", detalles=detalles, cuerpo_html=html or "",
+                                        attachments=attachments, draft=draft, opciones=opciones,
+                                        politicas_de=("con_cuerpo",))
+        cola = "".join("  " + n for n in notas)
+        if draft:
+            return f">> guardado en BORRADORES (revisalo en Thunderbird): {subject}{cola}"
+        return f">> BORRADOR en carpeta Borradores y ABIERTO en ventana (revisa y dale Enviar): {subject}{cola}"
+
+    def _salida(self, desde_casilla, detalles):
+        """La identidad de salida pedida; si no es de este Thunderbird, sale la del original y se dice."""
+        if not desde_casilla:
+            return ""
+        i = self._identidad(desde_casilla)
+        if i is None:
+            return f"  [{desde_casilla} no es una identidad de este Thunderbird: sale por la del original]"
+        detalles["identityId"] = i["id"]
+        return ""
+
+    def responder(self, entry_id, cuerpo, responder_a_todos=False, attachments=None, send=False, draft=False,
+                  cc=None, desde_casilla=None, diferir=None, quitar=None, **opciones):
+        politicas.antes_de_armar("responder", dict(cuerpo=cuerpo, attachments=attachments, cc=cc), opciones)
+        if send:
+            self._no("enviar (--send)", SIN_ENVIO)
+        if diferir:
+            self._no("--diferir", SIN_DIFERIR)
+        cab = self._cab(entry_id)
+        detalles = {}
+        aviso = self._salida(desde_casilla, detalles)
+        b, _, quitados, notas = self._redactar(
+            "responder", "responder_todos" if responder_a_todos else "responder", id_=cab["id"], detalles=detalles,
+            cuerpo_html=self._cuerpo_html(cuerpo), quitar=quitar, cc_extra=cc, attachments=attachments, draft=draft,
+            opciones=opciones, politicas_de=("con_cuerpo", "quitar", "despues_de_armar"))
+        fuera = f"  [fuera del hilo: {', '.join(quitados)}]" if quitados else ""
+        fuera += aviso + "".join("  " + n for n in notas)
+        if draft:
+            return f">> respuesta en BORRADORES (revisala en Thunderbird): {b.asunto}{fuera}"
+        return f">> respuesta en BORRADORES y ABIERTA en ventana (revisa y dale Enviar): {b.asunto}{fuera}"
+
+    def reenviar(self, entry_id, to, cuerpo="", attachments=None, send=False, draft=False, desde_casilla=None,
+                 quitar=None, cc=None, **opciones):
+        politicas.antes_de_armar("reenviar", dict(cuerpo=cuerpo, attachments=attachments, to=to, cc=cc), opciones)
+        if send:
+            self._no("enviar (--send)", SIN_ENVIO)
+        cab = self._cab(entry_id)
+        detalles = {"to": _direcciones(to)}
+        if cc:
+            detalles["cc"] = _direcciones(cc)
+        aviso = self._salida(desde_casilla, detalles)
+        b, _, quitados, notas = self._redactar(
+            "reenviar", "reenviar", id_=cab["id"], detalles=detalles, cuerpo_html=self._cuerpo_html(cuerpo),
+            quitar=quitar, attachments=attachments, draft=draft, opciones=opciones,
+            politicas_de=("quitar", "con_cuerpo", "despues_de_armar"))
+        fuera = f"  [fuera: {', '.join(quitados)}]" if quitados else ""
+        fuera += aviso + "".join("  " + n for n in notas)
+        if draft:
+            return f">> reenvio en BORRADORES: {b.asunto}{fuera}"
+        return f">> reenvio en BORRADORES y ABIERTO en ventana (revisa y dale Enviar): {b.asunto}{fuera}"
+
+    # --- cambios a un borrador guardado: uno nuevo y el viejo a la Papelera ----------------------------------
+    def _no_abierto(self, cab):
+        for r in self._llamar("redacciones"):
+            if r.get("relacionado") == cab["id"] or (r.get("asunto") or "") == (cab.get("asunto") or ""):
+                raise RuntimeError("el borrador esta abierto en una ventana: cerrala GUARDANDO y repeti "
+                                   "(si no, al guardar o enviar desde ahi pisa el cambio)")
+
+    def _reescribir(self, entry_id, cambiar, invariantes):
+        """Reescribe el `.eml` del borrador con `cambiar(msg)`, lo importa a su carpeta, lo verifica con
+        `invariantes(antes, despues)` y recién entonces manda el viejo a la Papelera. Si la verificación falla, el
+        nuevo va a la Papelera y el viejo queda."""
+        cab = self._cab(entry_id)
+        carpeta = cab.get("carpeta") or {}
+        if "drafts" not in (carpeta.get("especial") or []):
+            raise RuntimeError("el mail no es un borrador (no está en Borradores): no se modifica")
+        self._no_abierto(cab)
+        msg = B.leer_eml(base64.b64decode(self._llamar("crudo", id=cab["id"])["b64"]))
+        antes = B.resumen(msg)
+        cambiar(msg)
+        B.renovar(msg)
+        nueva = self._llamar("importar", carpeta=carpeta["id"], propiedades={"read": True},
+                             b64=base64.b64encode(B.a_bytes(msg)).decode("ascii"))
+        despues = B.resumen(B.leer_eml(base64.b64decode(self._llamar("crudo", id=nueva["id"])["b64"])))
+        ok = invariantes(antes, despues)
+        papelera = self._papelera(cab)
+        if not all(ok.values()):
+            self._llamar("mover", ids=[nueva["id"]], carpeta=papelera["id"])
+            raise RuntimeError(f"el borrador nuevo no quedó como se esperaba ({ok}): fue a la Papelera y el "
+                               f"original sigue en Borradores")
+        self._llamar("mover", ids=[cab["id"]], carpeta=papelera["id"])
+        return nueva, antes, despues
+
+    def editar_borrador(self, entry_id, cuerpo=None, cuenta=None, nuevo_asunto=None, reemplazar=None, por=None):
+        if reemplazar is not None and cuerpo:
+            raise ValueError("elegi cuerpo completo o reemplazo literal")
+        if reemplazar is None and not (cuerpo or "").strip():
+            raise ValueError("el cuerpo nuevo esta vacio")
+        if reemplazar is None and por is not None:
+            raise ValueError("--por requiere --reemplazar")
+        if nuevo_asunto is not None and (not nuevo_asunto.strip() or "\n" in nuevo_asunto or "\r" in nuevo_asunto):
+            raise ValueError("el asunto nuevo debe ser una línea no vacía")
+
+        def cambiar(msg):
+            if reemplazar is not None:
+                B.reemplazar_literal(msg, reemplazar, por)
+            else:
+                B.cambiar_cuerpo(msg, self._cuerpo_html(cuerpo))
+            if nuevo_asunto is not None:
+                B.cambiar_asunto(msg, nuevo_asunto.strip())
+
+        def invariantes(a, d):
+            return {"asunto": d["asunto"] == (nuevo_asunto.strip() if nuevo_asunto is not None else a["asunto"]),
+                    "para": d["para"] == a["para"], "cc": d["cc"] == a["cc"], "cco": d["cco"] == a["cco"],
+                    "adjuntos": d["adjuntos"] == a["adjuntos"], "hilo": d["hilo"] == a["hilo"]}
+
+        nueva, _, d = self._reescribir(entry_id, cambiar, invariantes)
+        return {"asunto": d["asunto"], "para": "; ".join(d["para"]), "cc": "; ".join(d["cc"]),
+                "cco": "; ".join(d["cco"]), "adjuntos": d["adjuntos"], "entry_id": id_de(nueva)}
+
+    def cambiar_destinatarios(self, entry_id, to=None, cc=None, cuenta=None):
+        if to is None and cc is None:
+            raise ValueError("nada que cambiar: pasar to y/o cc")
+        para_nuevo = _direcciones(to) if to is not None else None
+        cc_nuevo = _direcciones(cc) if cc is not None else None
+        if para_nuevo is not None and not para_nuevo:
+            raise ValueError("el Para no puede quedar vacio")
+
+        def invariantes(a, d):
+            ok = {k: d[k] == a[k] for k in ("asunto", "cco", "adjuntos", "hilo", "cuerpo")}
+            if para_nuevo is not None:
+                ok["para"] = sorted(d["para"]) == sorted(B.direccion(x) for x in para_nuevo)
+            if cc_nuevo is not None:
+                ok["cc"] = sorted(d["cc"]) == sorted(B.direccion(x) for x in cc_nuevo)
+            return ok
+
+        nueva, _, d = self._reescribir(entry_id, lambda m: B.cambiar_destinatarios(m, para_nuevo, cc_nuevo),
+                                       invariantes)
+        return {"asunto": d["asunto"], "para": d["para"], "cc": d["cc"], "adjuntos": d["adjuntos"],
+                "entry_id": id_de(nueva)}
+
+    def _adjuntos_igual(self, esperado):
+        def invariantes(a, d):
+            ok = {k: d[k] == a[k] for k in ("asunto", "para", "cc", "cco", "hilo", "cuerpo")}
+            ok["adjuntos"] = sorted(n.casefold() for n in d["adjuntos"]) == sorted(esperado(a["adjuntos"]))
+            return ok
+        return invariantes
+
+    def agregar_adjunto(self, entry_id, archivo):
+        ruta = os.path.abspath(archivo)
+        if not os.path.isfile(_ruta_larga(ruta)):
+            raise FileNotFoundError(f"adjunto no encontrado: {ruta}")
+        nuevo = os.path.basename(ruta)
+
+        def cambiar(msg):
+            if any(n.casefold() == nuevo.casefold() for n in B.nombres_adjuntos(msg)):
+                raise RuntimeError(f"el borrador ya tiene un adjunto llamado {nuevo!r}: {B.nombres_adjuntos(msg)}")
+            B.agregar_adjunto(msg, _ruta_larga(ruta), nuevo)
+
+        _, _, d = self._reescribir(entry_id, cambiar,
+                                   self._adjuntos_igual(lambda a: [n.casefold() for n in a] + [nuevo.casefold()]))
+        return {"asunto": d["asunto"], "nuevo": nuevo, "adjuntos": d["adjuntos"]}
+
+    def quitar_adjunto(self, entry_id, nombre):
+        def esperado(a):
+            out = [n.casefold() for n in a]
+            out.remove(nombre.casefold())
+            return out
+
+        _, _, d = self._reescribir(entry_id, lambda m: B.quitar_adjunto(m, nombre), self._adjuntos_igual(esperado))
+        return {"asunto": d["asunto"], "quitado": nombre, "adjuntos": d["adjuntos"]}
+
+    def reemplazar_adjunto(self, entry_id, archivo, nombre=None):
+        ruta = os.path.abspath(archivo)
+        if not os.path.isfile(_ruta_larga(ruta)):
+            raise FileNotFoundError(f"adjunto nuevo no encontrado: {ruta}")
+        objetivo = nombre or os.path.basename(ruta)
+        nuevo = os.path.basename(ruta)
+
+        def cambiar(msg):
+            B.quitar_adjunto(msg, objetivo)
+            B.agregar_adjunto(msg, _ruta_larga(ruta), nuevo)
+
+        def esperado(a):
+            out = [n.casefold() for n in a]
+            out.remove(objetivo.casefold())
+            return out + [nuevo.casefold()]
+
+        _, _, d = self._reescribir(entry_id, cambiar, self._adjuntos_igual(esperado))
+        return {"asunto": d["asunto"], "reemplazado": objetivo, "nuevo": nuevo, "adjuntos": d["adjuntos"]}
+
+    def abrir(self, entry_id):
+        cab = self._cab(entry_id)
+        self._llamar("abrir", id=cab["id"])
+        return f">> abierto en ventana: {cab.get('asunto') or ''}"
+
+    def prueba(self, send=True, draft=False):
+        if send:
+            self._no("prueba con envío", SIN_ENVIO + "; usá --draft o --display")
+        asunto, cuerpo, nota = politicas.prueba()
+        destino = self._smtp(self._cuenta(None))
+        if not destino:
+            raise RuntimeError("la cuenta predeterminada de Thunderbird no tiene dirección propia")
+        self._redactar("prueba", "nuevo", detalles={"to": [destino], "subject": asunto}, cuerpo_html=cuerpo,
+                       draft=draft, opciones={})          # como `prueba_acceso` de Outlook: sin puntos de armado
+        if draft:
+            return f">> prueba en BORRADORES para {destino}.{nota}"
+        return f">> prueba abierta para revision ({destino}).{nota}"
