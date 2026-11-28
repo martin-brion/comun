@@ -133,7 +133,8 @@ PLUGINS = (
         plugins.Tool('script_operacion', 'Aplicar una o varias operaciones del catálogo que declaran con qué flag se '
                      'aplican. pasos = lista de {operacion, args}: si el pedido lleva varios actos seguidos, van todos '
                      'en UNA llamada y una sola tarjeta los muestra, cada uno con su huella.' + UNICO_OK + ' El resultado '
-                     'dice cómo se corrige cada paso; una corrección es otra llamada, con su tarjeta.',
+                     'dice cómo se corrige cada paso. Una corrección es otra llamada: se muestra de nuevo en su '
+                     'tarjeta y lleva su propio OK; un «ok» escrito en el pedido de corrección no la aprueba.',
                      {'pasos': list}, _resultado(operaciones.aplicar_operacion), escribe=True, con_huella=True,
                      lee_privado=True, huella=operaciones.huella_operacion, resumen=operaciones.resumen_operacion),
     )),

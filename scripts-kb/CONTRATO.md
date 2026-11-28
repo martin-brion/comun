@@ -128,7 +128,8 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 `directo.json`.
 
 - **La tarjeta es el único OK.** Muestra entero lo que se va a hacer. La descripción de cada tool le dice al agente que
-  no pida confirmación en prosa antes de llamarla; un ensayo no pide OK.
+  no pida confirmación en prosa antes de llamarla; un ensayo no pide OK. La palabra que se le pide a la persona la pone
+  el motor («ok»; «sí», «dale» y 👍 valen donde ya valían): las herramientas no la nombran ni dependen de ella.
 - **Un flujo, una tarjeta.** `script_operacion` recibe `pasos`: de 1 a 5 `{operacion, args}` del catálogo. Una sola
   tarjeta los muestra todos, cada uno con su corrida entera y su huella corta, y un solo OK los cubre (la huella del
   conjunto ata la de cada paso). Cada paso se mide sobre su repo ya sincronizado. Corren en orden; si uno falla, no
@@ -143,8 +144,9 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
   aviso de «listo» (el texto público del resultado, «✅ Aplicado. …») lo dice en una línea: «Listo «cargar»: <última línea
   del script>. Si hay que corregirlo: «anular» dentro de 30 min.». El aviso entra entero en el tope del motor (1500):
   se recorta primero lo que dijo cada script, nunca la línea de corrección. Los argumentos de la corrección los imprime el script
-  como última línea JSON `{"corregir": [...]}` (sin flags reservados; si no imprime, ninguno). **La corrección pasa por
-  el mismo OK único:** es otra llamada a `script_operacion`, con su tarjeta.
+  como última línea JSON `{"corregir": [...]}` (sin flags reservados; si no imprime, ninguno). **La corrección se
+  muestra de nuevo y lleva su propio OK:** es otra llamada a `script_operacion`, con su tarjeta. Un «ok» escrito dentro
+  del pedido de corrección no la aprueba: el OK es el que la persona da después de ver la tarjeta de la corrección.
 - Mal declarada (`corrige` sin sus dos claves, ventana fuera de 1..1440, una operación de corrección que no existe, que es
   ella misma, que no vale entera como operación del catálogo, que no declara su flag o que se corrige a su vez), la
   operación entera no corre por estas herramientas.

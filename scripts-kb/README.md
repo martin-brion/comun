@@ -25,10 +25,11 @@ el fileserver, el archivo de correo, los generadores, el mail libre y guardar en
 
 Probado con el motor `v0.6.33`.
 
-**Un solo OK por flujo.** La tarjeta de cada escritura es el único OK: el agente no pide un «dale» en el chat antes
+**Un solo OK por flujo.** La tarjeta de cada escritura es el único OK: el agente no pide un «ok» en el chat antes
 de llamar la herramienta (lo dicen sus descripciones). Varios actos de un pedido van en una sola llamada a
 `script_operacion`. El mail tiene su OK en el texto completo; el lote y el ensayo no piden OK. Ninguna escritura va
-sin tarjeta. Lo que se puede corregir lo declara el catálogo y el aviso de «listo» lo dice (CONTRATO.md §7).
+sin tarjeta. Lo que se puede corregir lo declara el catálogo y el aviso de «listo» lo dice; una corrección se
+muestra de nuevo en su tarjeta y lleva su propio OK (CONTRATO.md §7).
 
 ## Dónde está cada cosa
 

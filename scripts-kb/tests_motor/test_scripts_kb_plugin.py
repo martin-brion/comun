@@ -156,6 +156,8 @@ class CargaTest(unittest.TestCase):
             self.assertIsNotNone(plugins.TOOLS[tool].huella)
             self.assertIsNotNone(plugins.TOOLS[tool].resumen)
             self.assertIn("La tarjeta es el único OK", plugins.TOOLS[tool].desc)
+            self.assertNotIn("dale", plugins.TOOLS[tool].desc.lower())
+        self.assertIn("lleva su propio OK", plugins.TOOLS["script_operacion"].desc)   # una corrección no se preaprueba
 
     def test_las_descripciones_entran_enteras(self):
         for tool in TOOLS:
@@ -339,7 +341,7 @@ class OperacionesRealTest(_Banco):
 
 class OperacionRealTest(_Banco):
     """Un pedido con varios actos: una tarjeta, un OK; el aviso de «listo» dice cómo se corrige. Por la cola de pendientes del
-    motor (core.aplicar_pendiente), que es el camino de un «dale» escrito: aprueba con la huella y aplica una vez."""
+    motor (core.aplicar_pendiente), que es el camino de un «ok» escrito: aprueba con la huella y aplica una vez."""
     PASOS = {"pasos": [{"operacion": "cargar", "args": ["--monto", "50"]}, {"operacion": "anotar", "args": []}]}
 
     async def test_una_tarjeta_un_ok_y_la_correccion_en_una_linea(self):

@@ -372,4 +372,5 @@ async def aplicar_operacion(ctx, args):
                        if correccion else "No tiene corrección automática."))
     return {"pasos": hechos, "aplicado": True, "publico": _publico(lineas),
             "nota": "La persona ya vio la tarjeta y dio su OK: no le pidas otro. Si pide corregir, llamá script_operacion "
-                    "con la corrección indicada (lleva su propia tarjeta)."}
+                    "con la corrección indicada: se le muestra de nuevo en su tarjeta y lleva su propio OK (un «ok» "
+                    "escrito en el pedido de corrección no la aprueba)."}
