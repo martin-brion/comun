@@ -1,8 +1,10 @@
-"""Lote de archivos del chat → un script del KB. Genérico: no sabe qué son las fotos ni qué hace el script.
+"""Archivos del chat → el script de lotes que declare el catálogo. Sin lógica de lote propia y agnóstico del contenido.
 
-Una persona manda fotos o PDF al chat; el bot las custodia como un lote (bot.lotes). Esta herramienta deja ese lote en
-la carpeta de trabajo del turno, con un índice, y corre en ensayo una operación del catálogo que declare
-`recibe_lote: true`, con `--carpeta <ruta>`. Lo particular de cada circuito está en su script y en su workflow.
+Una carga masiva de fotos o documentos la maneja un solo script de lotes del KB, el mismo en la terminal y en el bot:
+él arma, agrega, quita y cierra. Esta herramienta solo le pasa lo que llegó al chat: copia tal cual los archivos del
+lote del bot a una carpeta de trabajo del turno, con un índice de datos (número, nombre en la carpeta, tipo, SHA-256), y
+corre la operación del catálogo que declare `recibe_lote: true` con `--lote <id del bot> --carpeta <ruta>`. Qué
+workflow consume ese material (facturas, productos, cualquier documento) lo decide el agente.
 """
 import hashlib
 import json
@@ -12,10 +14,9 @@ import re
 from . import motor
 
 LOTE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
-NOMBRE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,119}")
-TIPOS_IMAGEN = ("image/jpeg", "image/png", "image/webp", "image/heic")
-TIPOS = TIPOS_IMAGEN + ("application/pdf",)
 ARCHIVOS_MAX = 60
+EXTENSION = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic",
+             "application/pdf": "pdf", "audio/ogg": "ogg"}
 
 
 class LoteError(ValueError):
@@ -23,63 +24,50 @@ class LoteError(ValueError):
 
 
 def validar_pedido(args, operacion):
-    """Forma del pedido y que la operación admita un lote. Puro. `operacion` es la de catalogo.operacion."""
+    """Forma del pedido y que la operación reciba lotes. Puro. `operacion` es la de catalogo.operacion."""
     if not isinstance(args, dict) or set(args) - {"lote_id", "operacion", "args"}:
         raise LoteError("Indicá lote_id, operacion y args (lista).")
     if not isinstance(args.get("lote_id"), str) or not LOTE_ID.fullmatch(args["lote_id"]):
-        raise LoteError("lote_id inválido.")
+        raise LoteError("lote_id inválido: es la identidad del lote del bot (L000000).")
     if not isinstance(operacion, dict) or operacion.get("recibe_lote") is not True:
         raise LoteError("Esa operación no está en el catálogo o no recibe un lote de archivos.")
     return operacion["repo"], operacion["script"]
 
 
-def extension(tipo):
-    """En la carpeta, una foto va normalizada (JPEG) y un PDF tal cual."""
-    return "pdf" if tipo == "application/pdf" else "jpg"
-
-
 def indice(archivos):
-    """[{n, archivo, nombre, tipo, sha256}] de los archivos del lote, en orden. Puro salvo leer los bytes para la huella.
+    """[{n, archivo, tipo, sha256, item}] de los archivos, en orden. Lee los bytes solo para la huella.
 
-    El SHA-256 es el del original que mandó la persona: es lo que el script usa para atar cada lectura a su archivo
-    y para no cargar dos veces lo mismo. `tipo` es el del original; `archivo`, el nombre en la carpeta (una foto queda
-    como JPEG normalizado). Rehúsa lo que no es foto ni PDF, nombres raros y lotes desmedidos.
-    """
+    `archivo` es el nombre en la carpeta: lo fija la herramienta (número y extensión por tipo), nunca quien mandó el
+    archivo. `tipo` sale de la firma del archivo; `item`, del lote del bot (foto, audio). No filtra por contenido."""
     if not archivos or len(archivos) > ARCHIVOS_MAX:
         raise LoteError(f"Un lote lleva de 1 a {ARCHIVOS_MAX} archivos.")
-    filas, vistos = [], set()
-    for n, (nombre, tipo, ruta) in enumerate(archivos, 1):
-        if not isinstance(nombre, str) or not NOMBRE.fullmatch(nombre) or nombre.lower() in vistos:
-            raise LoteError("El lote trae un nombre de archivo inválido o repetido.")
-        if tipo not in TIPOS:
-            raise LoteError(f"El lote trae un archivo que no es foto ni PDF ({tipo}).")
+    filas = []
+    for n, (item, tipo, ruta) in enumerate(archivos, 1):
         ruta = Path(ruta)
         if ruta.is_symlink() or not ruta.is_file():
             raise LoteError("El lote trae un archivo que no se puede leer.")
-        vistos.add(nombre.lower())
-        # `archivo` es el nombre en la carpeta de trabajo: lo fija la herramienta, no quien mandó la foto.
-        filas.append({"n": n, "archivo": f"{n:02d}.{extension(tipo)}", "nombre": nombre, "tipo": tipo,
-                      "sha256": hashlib.sha256(ruta.read_bytes()).hexdigest()})
+        filas.append({"n": n, "archivo": f"{n:02d}.{EXTENSION.get(tipo, 'bin')}", "tipo": tipo,
+                      "sha256": hashlib.sha256(ruta.read_bytes()).hexdigest(), "item": item})
     return filas
 
 
-def escribir_indice(carpeta, filas):
+def escribir_indice(carpeta, lote_id, estado, filas):
     destino = Path(carpeta) / "indice.json"
-    destino.write_text(json.dumps({"archivos": filas}, ensure_ascii=False, indent=1), encoding="utf-8")
+    destino.write_text(json.dumps({"lote": lote_id, "estado": estado, "archivos": filas}, ensure_ascii=False, indent=1),
+                       encoding="utf-8")
     return destino
 
 
-async def preparar_carpeta(ctx, lote_id, consumidores):
-    """Deja el lote en la carpeta del turno, con las fotos normalizadas y el índice. Devuelve (carpeta, filas)."""
-    archivos = await motor.lote_de(ctx, lote_id, consumidores)
+async def preparar_carpeta(ctx, lote_id):
+    """Copia tal cual los archivos del lote a la carpeta del turno, con el índice. Devuelve (carpeta, filas)."""
+    estado, archivos = await motor.lote_de(ctx, lote_id)
     filas = indice(archivos)
     carpeta = Path(motor.carpeta_del_turno(ctx)) / f"lote-{lote_id}"
     carpeta.mkdir(parents=True, exist_ok=True)
-    for viejo in carpeta.iterdir():          # la carpeta es de este lote: nada de una corrida anterior queda adentro
+    for viejo in carpeta.iterdir():          # la carpeta es de este pedido: nada de una corrida anterior queda adentro
         if viejo.is_file() or viejo.is_symlink():
             viejo.unlink()
-    for fila, (nombre, tipo, ruta) in zip(filas, archivos):
-        datos = await motor.normalizar_imagen(ctx, ruta) if tipo in TIPOS_IMAGEN else Path(ruta).read_bytes()
-        (carpeta / fila["archivo"]).write_bytes(datos)
-    escribir_indice(carpeta, filas)
+    for fila, (_, _, ruta) in zip(filas, archivos):
+        (carpeta / fila["archivo"]).write_bytes(Path(ruta).read_bytes())
+    escribir_indice(carpeta, lote_id, estado, filas)
     return carpeta, filas

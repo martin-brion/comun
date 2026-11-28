@@ -7,7 +7,7 @@ componente las trae, como un plugin de instancia del motor. Mecanismo, sin negoc
 | Herramienta | Qué hace | Interruptor | Estado |
 |---|---|---|---|
 | `script_ensayar` · `script_aplicar` | Corre un script del KB declarado en su `bot.json`, con la identidad de la persona; el efecto, tras la tarjeta | `ejecutor` | Probada contra el motor. **No se prende en producción** sin aislamiento de procesos en el motor o un OK expreso |
-| `script_lote` | Lleva un lote cerrado del chat (fotos normalizadas, PDF) a una operación del catálogo con `recibe_lote` | `lote` + `consumidores` | Probada contra el motor |
+| `script_lote` | Pasa tal cual los archivos del lote del bot (y su identidad `L000000`) al script de lotes del KB que declare el catálogo; el script arma, agrega, quita y cierra | `lote` | Probada contra el motor |
 | `script_pdf` | Adjunta en el chat privado el PDF que arma una operación con `entrega: "pdf"` | `pdf` | Probada contra el motor |
 | `script_mail` | El mail que arma una operación con `entrega: "mail"`: texto completo, OK a esa versión, despacho del mismo `.eml` | `mail` | Probada contra el motor |
 | `script_operacion` | Aplica uno o varios pasos del catálogo con UNA tarjeta y un solo OK; el aviso de «listo» dice cómo se corrige cada uno | `operacion` | Probada contra el motor |
@@ -49,5 +49,5 @@ Primero `tests/` (política, herramientas y catálogo, sin motor, en cualquier s
 `python -m unittest discover -s tests -p "test_*.py"`). Después arma una copia del motor con `git archive` de esa ref,
 revisa el árbol con su compuerta de identificadores y corre `tests_motor/` adentro: el paquete por el cargador real sin
 `plugins.FALLOS`, sus tools y marcas, la tarjeta y la huella que consume, el ejecutor con `--aplicar` y `--apply`, el
-lote desde la base real de lotes, el PDF entregado, el mail despachado con el OK, y varios pasos con una tarjeta y su
+lote desde la base real de lotes (sin normalizar), el PDF entregado, el mail despachado con el OK, y varios pasos con una tarjeta y su
 corrección, también por la cola de pendientes del motor. Esa parte corre en Linux, con las dependencias del motor.

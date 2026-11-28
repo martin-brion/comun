@@ -16,7 +16,7 @@ MAIL = re.compile(r"[^@\s,;<>\"']{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-
 DESTINATARIOS_MAX, ASUNTO_MAX, CUERPO_MAIL_MAX = 20, 300, 20000
 PAIS = re.compile(r"[A-Z]{2,8}")
 # Flags que pone cada herramienta: el pedido no los escribe.
-RESERVADOS_LOTE = ("--carpeta",)
+RESERVADOS_LOTE = ("--carpeta", "--lote")
 RESERVADOS_PDF = ("--out",)
 RESERVADOS_MAIL = ("--json", "--cuenta", "--to", "--cc", "--bcc", "--subject", "--body-file", "--aprobado", "--transporte")
 
@@ -54,7 +54,9 @@ def _argv(op, args, propios):
 
 # ------------------------------------------------------------------------------------------------------- lote
 async def lote_a_script(ctx, args):
-    cfg = _habilitada("lote", "Llevar un lote de archivos a un script")
+    """Pasa los archivos del lote del bot al script de lotes de la operación, en ensayo: `--lote <id> --carpeta <ruta>`.
+    El script arma, agrega, quita y cierra; el efecto lo aplica después la operación de escritura, con su tarjeta."""
+    _habilitada("lote", "Llevar un lote de archivos a un script")
     if not motor.sesion_nominal(ctx):
         raise OperacionError("Esto se pide en tu chat privado, con la sesión abierta.")
     nombre = args.get("operacion") if isinstance(args, dict) else None
@@ -62,13 +64,14 @@ async def lote_a_script(ctx, args):
     repo, script = lote.validar_pedido(args, op)
     _sin_aplicar_en_fijos(op)
     argv = _argv(op, args.get("args"), RESERVADOS_LOTE)
-    carpeta, filas = await lote.preparar_carpeta(ctx, args["lote_id"], cfg.get("consumidores") or [])
-    rc, salida = await motor.correr_script(ctx, repo, script, catalogo.argv_base(op, argv) + ["--carpeta", str(carpeta)],
-                                           False, op["dependencias"])
+    carpeta, filas = await lote.preparar_carpeta(ctx, args["lote_id"])
+    rc, salida = await motor.correr_script(ctx, repo, script, catalogo.argv_base(op, argv)
+                                           + ["--lote", args["lote_id"], "--carpeta", str(carpeta)], False,
+                                           op["dependencias"])
     motor.auditar("script_lote", ctx, operacion=op["nombre"], lote=args["lote_id"], archivos=len(filas), rc=rc)
     return {"rc": rc, "salida": salida[-SALIDA_MAX:], "archivos": filas, "carpeta": str(carpeta),
-            "nota": "Fue un ensayo. El efecto se aplica con la operación de escritura del catálogo y tu OK, en este "
-                    "mismo turno (la carpeta es la de trabajo del turno)."}
+            "nota": "Fue un ensayo del script de lotes. El efecto se aplica con la operación de escritura del catálogo y "
+                    "su única tarjeta, en este mismo turno (la carpeta es la de trabajo del turno)."}
 
 
 # ------------------------------------------------------------------------------------------------------- PDF

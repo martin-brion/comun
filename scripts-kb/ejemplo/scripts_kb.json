@@ -7,8 +7,7 @@
     "dependencias": []
   },
   "lote": {
-    "habilitado": false,
-    "consumidores": []
+    "habilitado": false
   },
   "pdf": {
     "habilitado": false

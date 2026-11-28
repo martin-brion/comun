@@ -149,16 +149,19 @@ def _tipo_por_firma(ruta):
         return "image/webp"
     if cabeza[4:8] == b"ftyp" and cabeza[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim", b"heis"):
         return "image/heic"
+    if cabeza.startswith(b"OggS"):
+        return "audio/ogg"
     return mimetypes.guess_type(str(ruta))[0] or "application/octet-stream"
 
 
-async def lote_de(ctx, lote_id, consumidores):
-    """Los archivos de un lote propio, cerrado y de un consumidor aprobado: [(nombre, tipo, ruta_local)].
+async def lote_de(ctx, lote_id):
+    """El estado del lote del bot y sus archivos, tal cual: (estado, [(item, tipo, ruta_local)]). Sin lógica de lote:
+    qué se arma, se agrega, se quita o se cierra lo decide el script de lotes del KB.
 
     PÚBLICA: `bot.lotes.lote_ver(lote_id)` (API_PLUGINS.md, «Material y conversación»). Devuelve el dict del lote:
-    `login`, `estado`, `consumidor`, `extra` e `items` (`{"tipo": "foto" | "audio" | "texto", "ruta", "sha256", ...}`).
-    Un PDF que entra por la terminal llega como ítem «foto»: el tipo real se lee de la firma del archivo. El nombre es
-    el de la copia del lote (el bot no conserva el original); la terminal sí lo conserva en `nombre`."""
+    `login`, `estado`, `extra` e `items` (`{"tipo": "foto" | "audio" | "texto", "ruta", "sha256", ...}`). Pasan los ítems
+    con archivo (foto, que incluye un PDF que entra por la terminal, y audio), en su orden; el tipo real se lee de la
+    firma. Solo dos guardas, las del motor: el lote es de quien lo pide, y uno descartado no se retoma."""
     from bot import lotes
     try:
         lote = lotes.lote_ver(lote_id)
@@ -166,30 +169,15 @@ async def lote_de(ctx, lote_id, consumidores):
         raise NoDisponible(str(exc)) from None
     if lote.get("login") != ctx.user.login:
         raise NoDisponible("Ese lote no es tuyo.")
-    if lote.get("estado") != "cerrado":
-        raise NoDisponible("El lote todavía no está cerrado: esperá a que termine de juntar el material.")
     if (lote.get("extra") or {}).get("descartado"):
         raise NoDisponible("Ese lote se descartó: mandá de nuevo el material.")
-    if lote.get("consumidor") not in set(consumidores or ()):
-        raise NoDisponible("Ese lote es de un circuito que no está aprobado para llevarse a un script.")
     archivos = []
     for item in lote.get("items") or []:
-        if item.get("tipo") != "foto" or not item.get("ruta"):
+        if item.get("tipo") not in ("foto", "audio") or not item.get("ruta"):
             continue
         ruta = Path(item["ruta"])
-        archivos.append((str(item.get("nombre") or ruta.name), _tipo_por_firma(ruta), ruta))
-    return archivos
-
-
-async def normalizar_imagen(ctx, ruta):
-    """La foto decodificada por el servicio de imágenes aislado, como JPEG. Devuelve los bytes.
-    PÚBLICA: `bot.imagen.normalizar(datos) -> Normalizada(datos, mime, ...)` (API_PLUGINS.md); el bot nunca decodifica
-    una imagen de afuera en su propio proceso."""
-    from bot import imagen
-    try:
-        return (await imagen.normalizar(Path(ruta).read_bytes())).datos
-    except imagen.ImagenError as exc:
-        raise NoDisponible(str(exc)) from None
+        archivos.append((item["tipo"], _tipo_por_firma(ruta), ruta))
+    return lote.get("estado", ""), archivos
 
 
 async def correr_como_servicio(tarea, archivo_resultado):

@@ -51,7 +51,7 @@ class OperacionesTest(unittest.TestCase):
         self.fotos.mkdir()
         (self.fotos / "001_foto.jpg").write_bytes(b"\xff\xd8\xff foto")
         (self.fotos / "002_foto.pdf").write_bytes(b"%PDF-1.7 doc")
-        self.cfg = {"lote": {"habilitado": True, "consumidores": ["material"]}, "pdf": {"habilitado": True},
+        self.cfg = {"lote": {"habilitado": True}, "pdf": {"habilitado": True},
                     "mail": {"habilitado": True}, "operacion": {"habilitado": True}}
         self.catalogo = {"reservados": {"--target": True}, "operaciones": {
             "procesar": {"script": SCRIPT_OP, "recibe_lote": True},
@@ -70,14 +70,11 @@ class OperacionesTest(unittest.TestCase):
             self.corridas.append((repo, script, list(argv), aplicar))
             return 0, self.salida
 
-        async def lote_de(ctx, lote_id, consumidores):
-            if "material" not in consumidores:
-                raise motor.NoDisponible("consumidor no aprobado")
-            return [("001_foto.jpg", "image/jpeg", self.fotos / "001_foto.jpg"),
-                    ("002_foto.pdf", "application/pdf", self.fotos / "002_foto.pdf")]
-
-        async def normalizar(ctx, ruta):
-            return b"JPEG normalizada"
+        async def lote_de(ctx, lote_id):
+            if lote_id == "AJENO":
+                raise motor.NoDisponible("Ese lote no es tuyo.")
+            return "juntando", [("foto", "image/jpeg", self.fotos / "001_foto.jpg"),
+                                ("foto", "application/pdf", self.fotos / "002_foto.pdf")]
 
         async def entregar_pdf(ctx, repo, script, argv_de, env, que):
             self.pdfs.append((repo, script, argv_de(Path("/salida")), env))
@@ -87,7 +84,7 @@ class OperacionesTest(unittest.TestCase):
             "config_funcion": lambda n: self.cfg, "catalogo": lambda: self.catalogo,
             "sesion_nominal": lambda ctx: True, "raiz_clon": lambda ctx: self.raiz,
             "carpeta_del_turno": lambda ctx: self.turno, "correr_script": correr_script, "lote_de": lote_de,
-            "normalizar_imagen": normalizar, "entregar_pdf": entregar_pdf, "auditar": lambda *a, **k: None,
+            "entregar_pdf": entregar_pdf, "auditar": lambda *a, **k: None,
             "credencial_odoo": lambda ctx: {"ODOO_LOGIN": "ana", "ODOO_API_KEY": "k"},
             "consumir_aprobacion": lambda ctx, tool, args: self.aprobado,
         }.items():
@@ -96,33 +93,34 @@ class OperacionesTest(unittest.TestCase):
             self.addCleanup(p.stop)
 
     # ------------------------------------------------------------------------------------------------ lote
-    def test_lote_a_la_carpeta_del_turno_con_indice(self):
+    def test_lote_pasa_los_archivos_tal_cual_y_la_identidad_del_lote(self):
         r = correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": ["--x", "1"]}))
         carpeta = self.turno / "lote-L7"
         self.assertEqual(sorted(p.name for p in carpeta.iterdir()), ["01.jpg", "02.pdf", "indice.json"])
-        self.assertEqual((carpeta / "01.jpg").read_bytes(), b"JPEG normalizada")      # la foto, normalizada
-        self.assertEqual((carpeta / "02.pdf").read_bytes(), b"%PDF-1.7 doc")          # el PDF, tal cual
-        self.assertEqual(self.corridas, [("repo-a", SCRIPT_OP[1], ["--x", "1", "--carpeta", str(carpeta)], False)])
+        self.assertEqual((carpeta / "01.jpg").read_bytes(), b"\xff\xd8\xff foto")    # tal cual: sin normalizar
+        self.assertEqual((carpeta / "02.pdf").read_bytes(), b"%PDF-1.7 doc")
+        self.assertEqual(self.corridas, [("repo-a", SCRIPT_OP[1], ["--x", "1", "--lote", "L7", "--carpeta", str(carpeta)],
+                                          False)])
+        indice = json.loads((carpeta / "indice.json").read_text(encoding="utf-8"))
+        self.assertEqual((indice["lote"], indice["estado"]), ("L7", "juntando"))    # el script decide qué hace con eso
         self.assertEqual([f["tipo"] for f in r["archivos"]], ["image/jpeg", "application/pdf"])
 
-    def test_lote_apagado_de_otra_operacion_o_de_otro_circuito_no_corre(self):
+    def test_lote_apagado_de_otra_operacion_o_ajeno_no_corre(self):
         pedido = {"lote_id": "L7", "operacion": "procesar", "args": []}
         self.cfg = {"lote": {}}
         with self.assertRaises(operaciones.OperacionError):
             correr(operaciones.lote_a_script(self.ctx, pedido))
-        self.cfg = {"lote": {"habilitado": True, "consumidores": ["material"]}}
+        self.cfg = {"lote": {"habilitado": True}}
         for op in ("imprimir", "no_existe"):
             with self.assertRaises((operaciones.OperacionError, lote.LoteError), msg=op):
                 correr(operaciones.lote_a_script(self.ctx, {**pedido, "operacion": op}))
-        self.cfg = {"lote": {"habilitado": True, "consumidores": ["otro"]}}
         with self.assertRaises(motor.NoDisponible):
-            correr(operaciones.lote_a_script(self.ctx, pedido))
-        self.cfg = {"lote": {"habilitado": True, "consumidores": ["material"]}}
+            correr(operaciones.lote_a_script(self.ctx, {**pedido, "lote_id": "AJENO"}))
         self.catalogo["operaciones"]["procesar"]["fijos"] = ["--aplicar"]       # un lote corre en ensayo, siempre
         with self.assertRaises(operaciones.OperacionError):
             correr(operaciones.lote_a_script(self.ctx, pedido))
         self.catalogo["operaciones"]["procesar"]["fijos"] = []
-        for args in (["--carpeta", "/otra"], ["--aplicar"], ["--target", "x"]):
+        for args in (["--carpeta", "/otra"], ["--lote", "L8"], ["--aplicar"], ["--target", "x"]):
             with self.assertRaises(contrato.ContratoError, msg=args):
                 correr(operaciones.lote_a_script(self.ctx, {**pedido, "args": args}))
         self.assertEqual(self.corridas, [])

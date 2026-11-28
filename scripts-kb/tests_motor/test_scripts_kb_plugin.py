@@ -69,6 +69,7 @@ elif args and args[0] == "avisar":
                       "asunto": valor("--subject"), "texto": cuerpo, "adjuntos": [], "headers_ok": True,
                       "huella": hashlib.sha256(open(eml, "rb").read()).hexdigest()}))
 elif "--carpeta" in args:
+    print("lote=" + valor("--lote"))
     print("indice=" + open(os.path.join(valor("--carpeta"), "indice.json"), encoding="utf-8").read().replace("\n", ""))
 else:
     print("Registro 7 listo.")
@@ -87,7 +88,7 @@ OPERACIONES = {
     "anotar": {"script": ["repo-a", RUTA], "verbo": True, "escribe": True, "aplicar": "--apply"},
     "anular": {"script": ["repo-a", RUTA], "verbo": True, "escribe": True, "aplicar": "--aplicar"},
 }
-CONFIG = {"schema": 1, "ejecutor": {"habilitado": True}, "lote": {"habilitado": True, "consumidores": ["material"]},
+CONFIG = {"schema": 1, "ejecutor": {"habilitado": True}, "lote": {"habilitado": True},
           "pdf": {"habilitado": True}, "mail": {"habilitado": True}, "operacion": {"habilitado": True},
           "tareas": {"habilitado": False}}
 
@@ -273,28 +274,30 @@ class OperacionesRealTest(_Banco):
         fuera = _Ctx(User.load(LOGIN), privado=False)
         self.assertTrue((await self.tool("script_pdf", {"operacion": "imprimir", "args": []}, fuera)).get("is_error"))
 
-    async def test_lote_cerrado_a_la_carpeta_del_turno(self):
+    async def test_lote_del_bot_al_script_de_lotes_tal_cual(self):
         material = Path(self.tmp.name) / "material"
         material.mkdir()
         (material / "a.jpg").write_bytes(b"\xff\xd8\xff original")
         (material / "b.pdf").write_bytes(b"%PDF-1.7 respaldo")
         pk, lote_id = lotes.store().abrir(chat_id="!sala", persona_uid="@tester:ejemplo.test", login=LOGIN,
-                                          consumidor="material")
+                                          consumidor="cualquiera")
         for i, nombre in enumerate(("a.jpg", "b.pdf"), 1):
             lotes.store().agregar_item(pk, {"tipo": "foto", "ruta": str(material / nombre), "event_id": f"$e{i}",
                                             "ts": "x", "sha256": "0" * 64})
-        lotes.store().marcar_cerrado(pk)
-        normal = imagen.Normalizada(datos=b"JPEG normalizada", mime="image/jpeg", ancho=1, alto=1,
-                                    formato_original="jpeg", sha1="")
-        with patch.object(imagen, "normalizar", AsyncMock(return_value=normal)):
+        lotes.store().agregar_item(pk, {"tipo": "texto", "texto": "nota", "event_id": "$e3", "ts": "x"})
+        with patch.object(imagen, "normalizar", AsyncMock(side_effect=AssertionError("no se normaliza"))):
             r = await self.tool("script_lote", {"lote_id": lote_id, "operacion": "procesar", "args": []})
         self.assertFalse(r.get("is_error"), self.texto(r))
         datos = json.loads(self.texto(r))
         self.assertEqual([f["archivo"] for f in datos["archivos"]], ["01.jpg", "02.pdf"])
         self.assertTrue(datos["carpeta"].startswith(self.ctx.trabajo_tmp))   # la carpeta del turno del motor
-        self.assertIn('"tipo": "application/pdf"', datos["salida"])
-        ajeno = lotes.store().abrir(chat_id="!sala", persona_uid="@otra:x", login="otra", consumidor="material")[1]
+        self.assertIn("lote=" + lote_id, datos["salida"])
+        self.assertIn('"estado": "juntando"', datos["salida"])               # abierto o cerrado: lo decide el script
+        self.assertEqual((Path(datos["carpeta"]) / "01.jpg").read_bytes(), b"\xff\xd8\xff original")
+        ajeno = lotes.store().abrir(chat_id="!sala", persona_uid="@otra:x", login="otra", consumidor="cualquiera")[1]
         self.assertTrue((await self.tool("script_lote", {"lote_id": ajeno, "operacion": "procesar"})).get("is_error"))
+        lotes.store().set_extra(pk, {"descartado": True})
+        self.assertTrue((await self.tool("script_lote", {"lote_id": lote_id, "operacion": "procesar"})).get("is_error"))
 
     async def test_mail_el_script_arma_y_el_motor_despacha_ese_eml_con_el_ok(self):
         for nombre, archivos in (("kb", {"apps/correo/enviar.py": SMTP_FALSO}), ("firmas", {"kb/.gitkeep": ""})):

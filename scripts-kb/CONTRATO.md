@@ -49,7 +49,7 @@ Leída en cada uso. Todo apagado en `ejemplo/scripts_kb.json`.
 | Sección | Claves | Efecto |
 |---|---|---|
 | `ejecutor` | `habilitado`, `repos` (vacío = todos los clones conocidos), `reservados`, `dependencias` | §2 |
-| `lote` | `habilitado`, `consumidores` (de qué circuitos de lotes del motor se aceptan lotes; vacío = ninguno) | §4 |
+| `lote` | `habilitado` | §4 |
 | `pdf` · `mail` · `operacion` | `habilitado` | §5 · §6 · §7 |
 | `tareas` | `habilitado`, `intervalo_s` (60; mínimo 30), `aprobadas` | §10 |
 
@@ -61,7 +61,7 @@ motor ignora. Ejemplo: `ejemplo/toolbelt.json`.
 
 | Clave | Qué declara |
 |---|---|
-| `recibe_lote: true` | `script_lote` le lleva un lote, con `--carpeta <ruta>` (en ensayo, siempre) |
+| `recibe_lote: true` | es el script de lotes: `script_lote` le pasa `--lote <id> --carpeta <ruta>` (en ensayo, siempre) |
 | `entrega: "pdf"` | `script_pdf` adjunta el PDF que deja en `--out <carpeta>` |
 | `entrega: "mail"` | `script_mail` arma el mail (§6) |
 | `fijos: [...]` | argumentos aprobados que van siempre, después de los del pedido (un flag de aplicar, solo en un mail) |
@@ -72,10 +72,16 @@ motor ignora. Ejemplo: `ejemplo/toolbelt.json`.
 Una operación con una de estas claves mal escrita no corre por ninguna de estas herramientas; al cargar, el plugin deja
 en el log cuáles son.
 
-`script_lote`: el lote tiene que ser de la persona, estar cerrado, no estar descartado y venir de un consumidor de
-`lote.consumidores`. En la carpeta del turno queda `lote-<id>/` con `NN.jpg` (foto normalizada por el servicio de
-imágenes del motor) o `NN.pdf`, y `indice.json` con `{"archivos": [{n, archivo, nombre, tipo, sha256}]}` (`sha256` y
-`tipo` son del original). El efecto lo aplica la operación de escritura del catálogo, con su tarjeta, en el mismo turno.
+`script_lote` **no tiene lógica de lote propia** y es agnóstico del contenido. Toda carga masiva de fotos o documentos
+la maneja un solo script de lotes del KB, el mismo en la terminal y en el bot: él arma, agrega, quita y cierra, y el agente
+decide qué workflow consume el material. La herramienta solo copia tal cual los archivos del lote del bot (los ítems
+con archivo, en su orden) a `lote-<id>/` en la carpeta del turno, con nombres fijos `NN.<ext>` (la extensión sale de la
+firma del archivo), y escribe `indice.json` con `{"lote", "estado", "archivos": [{n, archivo, tipo, sha256, item}]}`:
+datos, no reglas. Después corre la operación con `--lote <id> --carpeta <ruta>`. Las dos únicas guardas son las del motor:
+el lote es de quien lo pide y uno descartado no se retoma. Las fotos no se normalizan: el script las recibe como en la
+terminal y las decodifica en su propio proceso, no en el del bot. El efecto lo aplica la operación de escritura del
+catálogo, con su única tarjeta, en el mismo turno. Archivos del chat que no entraron a un lote del bot no llegan: el
+motor no tiene una API pública para leerlos (pedido en §8).
 
 ## 5. PDF al chat privado (`script_pdf`)
 
@@ -144,7 +150,6 @@ Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por ll
 |---|---|---|
 | `correr_script` | `broker.ejecutar_toolbelt(..., deps=, al_correr=)` | PÚBLICA |
 | `lote_de` | `lotes.lote_ver` | PÚBLICA |
-| `normalizar_imagen` | `imagen.normalizar` | PÚBLICA |
 | `entregar_pdf` | `documentos.entregar_pdf` | PÚBLICA |
 | mail | `correo_motor.documento` (`Adaptador`, `registrar`, `preparar`) | PÚBLICA |
 | aviso de «listo» | el texto público del resultado (`broker._ok(..., publico=)`, `broker.texto_publico`) | PÚBLICA |
@@ -165,7 +170,7 @@ script no use Odoo; confina las rutas de los argumentos al workspace o a la carp
 
 Pedidos al motor (borradores en el informe de la cosecha): identidad de servicio para las tareas; aviso fijo al chat
 privado de una persona; aislamiento de procesos de los scripts; que el runner devuelva o fije el commit que corrió;
-credenciales por operación; declarar públicas las funciones VISTA; si alguna vez reserva `--aplicar`, que lo agregue
+leer los adjuntos del chat privado que no entraron a un lote; credenciales por operación; declarar públicas las funciones VISTA; si alguna vez reserva `--aplicar`, que lo agregue
 con `aplicar=True` y rechace (no descarte en silencio) el que llegue en argv; y que su prompt y `toolbelt_write`
 sigan la regla de un solo OK por flujo (hoy el prompt pide mostrar el ensayo antes y «una sola acción por
 confirmación»).

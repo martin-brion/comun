@@ -481,7 +481,7 @@ class EjemplosTest(unittest.TestCase):
         cfg = json.loads((BASE / "ejemplo" / "scripts_kb.json").read_text(encoding="utf-8"))
         self.assertEqual({k: v.get("habilitado") for k, v in cfg.items() if isinstance(v, dict)},
                          {"ejecutor": False, "lote": False, "pdf": False, "mail": False, "operacion": False, "tareas": False})
-        self.assertEqual((cfg["lote"]["consumidores"], cfg["tareas"]["aprobadas"]), ([], {}))
+        self.assertEqual(cfg["tareas"]["aprobadas"], {})
 
     def test_el_catalogo_y_el_contrato_de_ejemplo_valen(self):
         cfg = json.loads((BASE / "ejemplo" / "toolbelt.json").read_text(encoding="utf-8"))

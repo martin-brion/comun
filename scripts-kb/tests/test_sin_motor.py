@@ -225,22 +225,22 @@ class LoteTest(unittest.TestCase):
         (self.dir / "a.jpg").write_bytes(b"foto-a")
         (self.dir / "b.pdf").write_bytes(b"%PDF-b")
 
-    def test_indice_con_huella_del_original_y_nombre_propio(self):
-        filas = lote.indice([("indice.json", "image/jpeg", self.dir / "a.jpg"),
-                             ("sitecustomize.py", "application/pdf", self.dir / "b.pdf")])
-        # El nombre que mandó la persona queda como dato; en la carpeta el archivo se llama por número y tipo.
-        self.assertEqual([(f["n"], f["archivo"], f["nombre"], f["tipo"]) for f in filas],
-                         [(1, "01.jpg", "indice.json", "image/jpeg"), (2, "02.pdf", "sitecustomize.py", "application/pdf")])
+    def test_indice_de_datos_con_nombre_propio_y_sin_filtrar_contenido(self):
+        (self.dir / "c.bin").write_bytes(b"cualquier documento")
+        filas = lote.indice([("foto", "image/jpeg", self.dir / "a.jpg"), ("foto", "application/pdf", self.dir / "b.pdf"),
+                             ("audio", "application/octet-stream", self.dir / "c.bin")])
+        # En la carpeta el archivo se llama por número y tipo; el tipo y el ítem son datos, no filtros.
+        self.assertEqual([(f["n"], f["archivo"], f["tipo"], f["item"]) for f in filas],
+                         [(1, "01.jpg", "image/jpeg", "foto"), (2, "02.pdf", "application/pdf", "foto"),
+                          (3, "03.bin", "application/octet-stream", "audio")])
         self.assertRegex(filas[0]["sha256"], "^[0-9a-f]{64}$")
-        destino = lote.escribir_indice(self.dir, filas)
-        self.assertEqual(json.loads(destino.read_text(encoding="utf-8"))["archivos"], filas)
+        destino = lote.escribir_indice(self.dir, "L000007", "cerrado", filas)
+        self.assertEqual(json.loads(destino.read_text(encoding="utf-8")),
+                         {"lote": "L000007", "estado": "cerrado", "archivos": filas})
 
-    def test_rechaza_lo_que_no_es_un_lote_sano(self):
-        a = ("a.jpg", "image/jpeg", self.dir / "a.jpg")
-        for archivos in ([], [a] * 2, [a, ("A.JPG", "image/jpeg", self.dir / "a.jpg")],
-                         [("../a.jpg", "image/jpeg", self.dir / "a.jpg")],
-                         [("a.exe", "application/x-msdownload", self.dir / "a.jpg")],
-                         [("no.jpg", "image/jpeg", self.dir / "no.jpg")], [a] * (lote.ARCHIVOS_MAX + 1)):
+    def test_rechaza_lo_que_no_se_puede_leer_o_desmedido(self):
+        a = ("foto", "image/jpeg", self.dir / "a.jpg")
+        for archivos in ([], [("foto", "image/jpeg", self.dir / "no.jpg")], [a] * (lote.ARCHIVOS_MAX + 1)):
             with self.assertRaises(lote.LoteError):
                 lote.indice(archivos)
 
