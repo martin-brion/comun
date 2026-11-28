@@ -1916,6 +1916,7 @@ def reenviar(entry_id, to, cuerpo="", attachments=None, send=False, draft=False,
     de salida, igual que en responder(). `quitar=[...]` saca destinatarios ya puestos (mismo criterio
     que responder(): ver quitar_destinatarios). `cc` = copias (el Forward no hereda ninguna). Caso
     tipico: el acuse de una orden de compra que el cliente pide "reenviando su correo" a su area de compras."""
+    politicas.antes_de_armar("reenviar", dict(cuerpo=cuerpo, attachments=attachments, to=to, cc=cc), opciones)
     it = _por_id(entry_id)
     f = it.Forward()
     if desde_casilla:
