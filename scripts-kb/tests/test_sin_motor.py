@@ -244,7 +244,9 @@ class EjecutorTest(unittest.TestCase):
             os.symlink(self.raiz / "secreto.txt", self.toolbelt / "secreto.json")
         except (OSError, NotImplementedError):
             self.skipTest("este sistema no deja crear enlaces simbólicos")
-        (self.raiz / "secreto.txt").rename(self.raiz.parent / f"{self.raiz.name}-secreto.txt")
+        afuera = self.raiz.parent / f"{self.raiz.name}-secreto.txt"
+        self.addCleanup(lambda: afuera.unlink(missing_ok=True))
+        (self.raiz / "secreto.txt").rename(afuera)
         os.unlink(self.toolbelt / "secreto.json")
         os.symlink(self.raiz.parent / f"{self.raiz.name}-secreto.txt", self.toolbelt / "secreto.json")
         with self.assertRaises(contrato.ContratoError):
