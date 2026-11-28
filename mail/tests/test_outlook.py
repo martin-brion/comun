@@ -101,7 +101,7 @@ class Cambios(ConOutlook, unittest.TestCase):
     def test_mover_ensayo_no_toca(self):
         i = id_de(self.app, "Boletín semanal")
         out, _, _ = correr(["mover", i, "--carpeta", "eliminados", "--ensayo"])
-        self.assertIn("(ensayo) movería a «eliminados»", out)
+        self.assertIn("(ensayo) movería a «Elementos eliminados»", out)
         self.assertEqual(item(self.app, "Boletín semanal").Parent.Name, "Bandeja de entrada")
 
     def test_borrar_va_a_la_papelera_de_su_casilla(self):
@@ -215,6 +215,107 @@ class Envio(ConOutlook, unittest.TestCase):
     def test_prueba_va_a_la_casilla_propia(self):
         out, _, _ = correr(["prueba"])
         self.assertIn(">> PRUEBA ENVIADA a ana@ejemplo.test", out)
+
+
+class LoQueEncontroLaRevision(ConOutlook, unittest.TestCase):
+    """Casos de la revisión independiente: cada uno reproduce el problema que tenía."""
+
+    def test_la_guarda_mira_los_destinatarios_finales(self):
+        import types
+        from mail import politicas
+        casa = types.ModuleType("casa")
+        casa.antes_de_armar = lambda op, datos, opciones: None
+
+        def con_cuerpo(op, borrador, opciones):
+            if op == "crear":
+                borrador.To = "externa@otro.test"
+        casa.con_cuerpo = con_cuerpo
+        politicas.registrar(casa)
+        with self.assertRaisesRegex(RuntimeError, "DESPACHO BLOQUEADO.*externa@otro.test"):
+            correr(["nuevo", "--to", "beto@ejemplo.test", "--subject", "x", "--body", "y", "--send"])
+        self.assertEqual(self.app.enviados, [])
+
+    def test_el_veto_de_la_casa_corre_en_nuevo_send(self):
+        import types
+        from mail import politicas
+        casa = types.ModuleType("casa")
+
+        def veto(borrador):
+            raise ValueError("la casa no deja")
+        casa.antes_de_despachar = veto
+        politicas.registrar(casa)
+        with self.assertRaisesRegex(ValueError, "la casa no deja"):
+            correr(["nuevo", "--to", "beto@ejemplo.test", "--subject", "x", "--body", "y", "--send"])
+        self.assertEqual(self.app.enviados, [])
+
+    def test_interno_con_nombre_y_mayusculas(self):
+        from mail.outlook import redaccion
+        out = io.StringIO()
+        import contextlib
+        with contextlib.redirect_stdout(out):
+            redaccion._confirmar_despacho(['"Pérez, Ana" <ana@EJEMPLO.TEST>'], "Ana")
+        self.assertIn("Despacho INTERNO", out.getvalue())
+
+    def test_un_nombre_igual_a_un_dominio_propio_es_externo(self):
+        from mail.outlook import redaccion
+        with self.assertRaisesRegex(RuntimeError, "DESPACHO BLOQUEADO"):
+            redaccion._confirmar_despacho(["ejemplo.test"], "ejemplo.test")
+
+    def test_prueba_a_otra_casilla_pasa_por_la_guarda(self):
+        from mail.outlook import redaccion
+        with self.assertRaisesRegex(RuntimeError, "DESPACHO BLOQUEADO"):
+            redaccion.prueba_acceso(to="prueba@otro.test")
+        self.assertEqual(self.app.enviados, [])
+
+    def test_mover_a_la_papelera_no_borra_para_siempre(self):
+        r = item(self.app, COT).Reply()
+        r.Save()
+        papelera = self.app.ns.Stores._e[0].GetDefaultFolder(3)
+        r.Parent._salir(r)
+        papelera._entrar(r)                        # una respuesta en línea que ya está en la Papelera
+        with self.assertRaises(Exception):
+            lectura.mover(r.EntryID, "eliminados")
+        self.assertNotIn("Borrado definitivo", [x[0] for x in self.app.registro])
+
+    def test_un_file_de_la_cita_no_se_adjunta(self):
+        with tempfile.TemporaryDirectory() as d:
+            secreto = os.path.join(d, "secreto.txt")
+            with open(secreto, "w") as fh:
+                fh.write("dato local")
+            it = item(self.app, COT)
+            it.HTMLBody = it.HTMLBody.replace("<p>Saludos.</p>",
+                                              f'<p>Saludos.</p><img src="file:///{secreto.replace(os.sep, "/")}">')
+            correr(["responder", id_de(self.app, COT), "--body", "Va.", "--draft"])
+        r = item(self.app, "RE: " + COT)
+        self.assertNotIn("secreto.txt", [a.FileName for a in r.Attachments])
+        self.assertIn("logo.png", [a.FileName for a in r.Attachments])
+
+    def test_ensayo_comprueba_el_destino_y_la_papelera(self):
+        i = id_de(self.app, "Boletín semanal")
+        with self.assertRaises(Exception):
+            correr(["mover", i, "--carpeta", "No existe", "--ensayo"])
+        correr(["borrar", i])
+        out, _, _ = correr(["borrar", id_de(self.app, "Boletín semanal"), "--ensayo"])
+        self.assertIn("ya está en la Papelera: no se tocaría", out)
+
+    def test_json_deja_la_salida_limpia(self):
+        out, err, _ = correr(["--json", "nuevo", "--to", "beto@ejemplo.test", "--subject", "x", "--body", "y", "--send"])
+        self.assertIn("ENVIADO", json.loads(out)["estado"])
+        self.assertIn("Despacho INTERNO", err)
+        out, _, _ = correr(["--json", "mover", id_de(self.app, COT), "--carpeta", "Soporte / IT", "--ensayo"])
+        self.assertEqual(json.loads(out)[0]["accion"], "movería a «Soporte / IT»")
+
+    def test_un_lote_que_falla_dice_lo_aplicado(self):
+        a = id_de(self.app, "Boletín semanal")
+        with self.assertRaises(Exception):
+            correr(["marcar", a, "M999999" + "0" * 40])
+        _, err, _ = (None, None, None)
+        self.assertEqual(item(self.app, "Boletín semanal").FlagStatus, 2)
+        out, err, cod = correr(["--json", "marcar", a, "M999999" + "0" * 40])
+        filas = json.loads(out)
+        self.assertEqual(cod, 1)
+        self.assertTrue(filas[0]["flagueado"])
+        self.assertIn("error", filas[1])
 
 
 class Capacidades(ConOutlook, unittest.TestCase):

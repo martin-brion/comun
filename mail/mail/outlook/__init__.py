@@ -21,6 +21,19 @@ class Adaptador(_Base):
     def propio(self, que):
         return redaccion if "firma" in que else lectura
 
+    def resolver_carpeta(self, carpeta, cuenta=None):
+        return lectura._carpeta(lectura._ns(), carpeta, cuenta).Name
+
+    def en_papelera(self, entry_id):
+        ns = lectura._ns()
+        it = lectura._por_id(entry_id)
+        papeleras = {lectura._papelera_de(it, ns).EntryID}
+        try:
+            papeleras.add(ns.GetDefaultFolder(3).EntryID)
+            return it.Parent.EntryID in papeleras
+        except Exception:
+            return None
+
     # lectura
     def cuentas(self):
         return lectura.cuentas()

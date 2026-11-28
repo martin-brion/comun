@@ -181,6 +181,10 @@ def _incrustar_imagenes_locales(mail):
         ruta = re.sub(r"^file:/{2,3}", "", ruta).replace("/", "\\")
         if not os.path.isfile(ruta):
             continue
+        if not _en_carpeta_de_firmas(ruta):
+            # Solo se incrusta la firma de la casilla. Un `file:` que llega en el HTML de un mail citado (o pegado en
+            # un cuerpo) no se lee del disco: adjuntarlo mandaría al destinatario un archivo de esta PC.
+            continue
         n = len(incrustadas)
         base = os.path.basename(ruta).replace(" ", "_")
         cid = f"sig{n}_{base}"
@@ -337,6 +341,34 @@ def _dominios_de_la_casa():
         return set()
 
 
+def _es_interno(destinatario, dominios):
+    """True solo si `destinatario` es una dirección SMTP con '@' cuyo dominio es de la casa. Acepta la forma
+    '"Pérez, Ana" <ana@dominio>' y mayúsculas. Un nombre pelado, un DN X.500 o algo sin '@' es externo: falla hacia el
+    lado seguro (un nombre visible igual a un dominio propio no lo vuelve interno)."""
+    from email.utils import parseaddr
+    direccion = parseaddr(str(destinatario or ""))[1].strip()
+    if "@" not in direccion:
+        return False
+    return direccion.rsplit("@", 1)[1].strip().lower() in dominios
+
+
+def _direcciones_de_item(item):
+    """Las direcciones reales de los Recipients de un item ya armado: `Address` si es SMTP; si no (Exchange),
+    PR_SMTP_ADDRESS; si tampoco, el nombre visible, que la guarda trata como externo."""
+    out = []
+    for i in range(1, int(item.Recipients.Count) + 1):
+        r = item.Recipients.Item(i)
+        direccion = getattr(r, "Address", "") or ""
+        if "@" not in direccion:
+            try:
+                direccion = r.PropertyAccessor.GetProperty(
+                    "http://schemas.microsoft.com/mapi/proptag/0x39FE001F") or direccion
+            except Exception:
+                pass
+        out.append(direccion or getattr(r, "Name", "") or "?")
+    return out
+
+
 def _confirmar_despacho(destinatarios, dest_legible):
     """Guarda human-in-the-loop POR CODIGO, mismo alcance
     que la regla de uso: mail INTERNO (todos los destinatarios de un dominio de la casa) pasa
@@ -346,7 +378,7 @@ def _confirmar_despacho(destinatarios, dest_legible):
     camino default (borrador + ventana). No es flag ni env var A PROPOSITO. (prueba_acceso NO pasa por aca: self-test a la propia
     casilla.)"""
     dominios = _dominios_de_la_casa()
-    externos = [d for d in destinatarios if d.split("@")[-1].lower() not in dominios]
+    externos = [d for d in destinatarios if not _es_interno(d, dominios)]
     if not externos:
         print("Despacho INTERNO (todos los destinatarios son de la casa): " + dest_legible)
         return
@@ -378,10 +410,7 @@ def confirmar_despacho_item(item):
     esta misma guarda). Un Recipient sin direccion resoluble (nombre pelado, DN X.500) cuenta como
     EXTERNO: falla hacia el lado seguro, igual que _dominios_de_la_casa."""
     politicas.antes_de_despachar(item)
-    dests = []
-    for i in range(1, int(item.Recipients.Count) + 1):
-        r = item.Recipients.Item(i)
-        dests.append(getattr(r, "Address", "") or getattr(r, "Name", "") or "?")
+    dests = _direcciones_de_item(item)
     _confirmar_despacho(dests, ", ".join(dests) if dests else "(sin destinatarios)")
 
 
@@ -408,7 +437,9 @@ def enviar(to, subject, cuerpo, cc=None, bcc=None, attachments=None,
     dest = mail.To + ((" | cc " + mail.CC) if cc else "")
     cola = f" [diferido a {diferir}]" if diferir is not None else ""
     if send:
-        _confirmar_despacho(_direcciones(to) + _direcciones(cc) + _direcciones(bcc), dest)
+        # La guarda mira el item ya armado, no lo que se pidió: una política pudo cambiar los destinatarios.
+        politicas.antes_de_despachar(mail)
+        _confirmar_despacho(_direcciones_de_item(mail), dest)
         mail.Send()
         sede = "al OUTBOX (sale a la hora diferida)" if diferir is not None else "ENVIADO"
         return f">> {sede} a {dest} - asunto: {subject}{cola}"
@@ -666,6 +697,10 @@ def prueba_acceso(to=None, send=True, draft=False, joke=None, con_firma=True):
     if firma:
         _incrustar_imagenes_locales(mail)   # logo inline (cid) oculto: unica via
     if send:
+        propia = (_smtp_propia(app) or "").strip().lower()
+        if (destino or "").strip().lower() != propia:
+            # la excepción a la guarda es solo la casilla propia: otro `to` pasa por la guarda como cualquier envío
+            _confirmar_despacho(_direcciones_de_item(mail), destino)
         mail.Send()
         return f">> PRUEBA ENVIADA a {destino} (revisa tu inbox).{nota}"
     if draft:
@@ -1153,6 +1188,17 @@ def _sig_dir():
     if os.path.isabs(nombre):
         return nombre
     return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", nombre)
+
+
+def _en_carpeta_de_firmas(ruta):
+    """True si `ruta` está dentro de la carpeta de firmas de Outlook (lo único que `_incrustar_imagenes_locales` lee
+    del disco). Si no se puede saber cuál es la carpeta, False."""
+    try:
+        base = os.path.normcase(os.path.abspath(_sig_dir()))
+    except Exception:
+        return False
+    r = os.path.normcase(os.path.abspath(ruta))
+    return r.startswith(base + os.sep)
 
 
 def _main(argv=None):

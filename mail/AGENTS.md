@@ -1,7 +1,7 @@
 # Reglas del componente mail
 
 Código genérico, sin datos ni nombres de instalaciones, empresas o personas reales. Ejemplos y pruebas inventados
-(`@ejemplo.test`). Solo biblioteca estándar de Python 3.9 o más nuevo; en Windows, `pywin32` para Outlook. Nada de lo
+(`@ejemplo.test` para la casa y otros dominios `.test`, reservados, para terceros). Solo biblioteca estándar de Python 3.9 o más nuevo; en Windows, `pywin32` para Outlook. Nada de lo
 de un cliente se importa al cargar el paquete: `win32com`, `pythoncom` y `winreg` se importan dentro de cada función,
 porque hay instalaciones que importan estos módulos en Linux, sin Outlook.
 

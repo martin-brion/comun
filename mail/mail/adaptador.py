@@ -32,6 +32,15 @@ class Adaptador:
     def _no(self, que, por=""):
         raise NoSoportado(f"{self.nombre}: {que} no está disponible" + (f" ({por})" if por else ""))
 
+    def resolver_carpeta(self, carpeta, cuenta=None):
+        """El nombre de la carpeta `carpeta` si existe (para `--ensayo`), sin tocar nada. Levanta si no existe. None =
+        este cliente no lo puede comprobar sin mover."""
+        return None
+
+    def en_papelera(self, entry_id):
+        """True si el mail ya está en la Papelera de su casilla; None si no se puede saber sin tocarlo."""
+        return None
+
     def propio(self, que):
         """El módulo con lo propio de este cliente (en Outlook: censo, huellas, favoritos, verificación del logo)."""
         self._no(que, "es propio de Outlook")

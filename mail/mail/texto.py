@@ -131,7 +131,7 @@ def _direcciones(x):
     """Normaliza DESTINATARIOS a lista (casa unica; usala en vez de _lista para to/cc/bcc).
 
     Acepta lista, o un string con varias direcciones separadas por ';' O ','. Respeta la coma
-    que va DENTRO de un display name entrecomillado ('"Perez, Ana" <a@x.com>' es UNA sola).
+    que va DENTRO de un display name entrecomillado ('"Perez, Ana" <ana@ejemplo.test>' es UNA sola).
     OJO -el porque de todo esto-: Outlook COM separa por PUNTO Y COMA. Un `mail.To` con comas
     puede quedar como UNA direccion sola (segun la opcion "permitir coma como separador", que
     por defecto viene APAGADA) y el mail se va a un destinatario inexistente o no sale. Por eso

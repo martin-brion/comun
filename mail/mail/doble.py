@@ -9,16 +9,24 @@ salidas, sin ningún cliente instalado. El simulado queda instalado mientras viv
 from .outlook import Adaptador as _Outlook
 
 
+_ABIERTO = []      # el simulado reemplaza módulos de todo el proceso: hay uno solo a la vez
+
+
 class Adaptador(_Outlook):
     nombre = "doble"
 
     def __init__(self, buzon=None):
         from .outlook import doble
+        if _ABIERTO:
+            raise RuntimeError("ya hay un buzón doble abierto en este proceso: cerralo antes (cerrar())")
         self._ctx = doble.instalar(buzon or doble.BUZON_EJEMPLO)
         self.app = self._ctx.__enter__()
+        _ABIERTO.append(self)
 
     def cerrar(self):
         """Saca el Outlook simulado y deja `win32com`, `pythoncom` y `winreg` como estaban."""
         if self._ctx is not None:
             self._ctx.__exit__(None, None, None)
             self._ctx = None
+            if self in _ABIERTO:
+                _ABIERTO.remove(self)

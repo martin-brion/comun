@@ -1,5 +1,6 @@
 {
  "outlook_mail.py": {
+  "<imports y sentencias sueltas>": "f7be1c2184ee7151cb4758f138d0ec016ee8c1b143c4bef55b8436c2896f8ae6",
   "CHISTES": "6672ba0535c6bf8d6ddaccd0ce13e23c582f682def9c4a36915601f8b350da24",
   "CUENTA_DEFAULT": "9c75bc7783586953f261f28c17166c72b8d6efa17423572e2f0fb1b722777750",
   "NOTA_IA": "9ae14dcd516d4cf6e80cf8fe8ffc706e779552257ba616e8e3816160d6d7b4ac",
@@ -62,6 +63,7 @@
   "verificar_logo_recibido": "805c62b22b4fe0b7057ab4cdf474d343e19d7fcca3cb2e01fe7f369138de9555"
  },
  "outlook_read.py": {
+  "<imports y sentencias sueltas>": "b41597953658d95e6514558259d05430d114b55734054a1cb8f53bb8a4430f76",
   "FLAG_MARCADO": "7988c904fad6c34859584f3904f4bfa5ead7f517254dc29e9e7adaa15af58bcc",
   "_ALIAS_GENERALES": "374b40c21c8d87fc3cdccfc70bb42afcdb431eb5cd26c40ea6cca0d89007d6a8",
   "_CARPETAS_POR_DEFECTO": "f29a60bf5a0a0b667d12c0318357d9bd6c2bbe02c21cbc1be0a5507ba38dd9ac",
@@ -175,6 +177,7 @@
   "tablas": "68e45550c0c6b802f0e891c70175434e2bedb8588d7f222fda2c71649b6a0034"
  },
  "outlook_ui.py": {
+  "<imports y sentencias sueltas>": "ebe2f58fb25ababc2667ff0dc7d46cc1491c993d5513954d3f6ade7b7266aa25",
   "TIMEOUT_DEFAULT": "fa91f067ba6aa3dc3ecb528c021aa3c189e3a5c6d3fc13af1544482465d2099b",
   "mostrar": "5101e979b8e97b79362f4846502a94f28e67ef03a90a149afe83bdc2d2696788"
  }

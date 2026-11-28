@@ -55,7 +55,7 @@ Con `--json` antes del comando ★ (`python -m mail --json listar`), la salida e
 | `borrar ID…` ★ | Manda a la Papelera de su casilla. El conector no borra para siempre |
 | `marcar-leido ID [--no-leido]` | Leído o no leído |
 | `marcar ID` ★ · `desmarcar ID` | Pone o saca la bandera |
-| `actualizar` | Pide al cliente que baje lo nuevo |
+| `actualizar` | Pide al cliente que baje lo nuevo. En Outlook es «Enviar y recibir»: también sale lo que la persona ya dejó en la Bandeja de salida, como en el ciclo automático de Outlook (no despacha ningún borrador) |
 
 `borrar`, `marcar` y `desmarcar` aceptan varios ids. `mover`, `borrar`, `marcar-leido`, `marcar` y `desmarcar` aceptan
 `--ensayo` ★: dicen qué mails tocarían, sin tocarlos.
@@ -85,8 +85,8 @@ adaptador: `prueba` es el único que envía sin guarda, porque va a la casilla p
 ### 2.5 Capacidades
 
 `python -m mail capacidades` lista las del adaptador activo. Lo que un cliente no puede hacer sale con código 3 y un
-mensaje que dice qué falta. Si el cliente no está abierto o no se lo alcanza (Thunderbird cerrado, el puente sin
-instalar), sale con código 4.
+mensaje que dice qué falta. Si Thunderbird no está abierto o no se alcanza el puente (sin instalar, caído), sale con
+código 4. Outlook cerrado se comporta como siempre: el COM lo abre.
 
 | Capacidad | outlook | thunderbird | doble |
 |---|---|---|---|
@@ -94,7 +94,7 @@ instalar), sale con código 4.
 | `actualizar` (y `--actualizar` de `listar` y `buscar`) | sí | no: la API de complementos no tiene cómo pedir que baje el correo; Thunderbird lo baja solo | sí |
 | `gal` | libreta global y contactos | libretas de Thunderbird (las locales y las remotas que tenga) | sí |
 | cambios a un borrador | en el lugar | guarda uno nuevo y manda el viejo a la Papelera | en el lugar |
-| `guardar-mail` | `.msg` | `.eml` (el mail tal cual lo guarda Thunderbird) | `.eml` |
+| `guardar-mail` | `.msg` | `.eml` (el mail tal cual lo guarda Thunderbird) | `.msg` (el del Outlook simulado) |
 | envío | sí, con la guarda | no: el complemento no tiene ese permiso | sí |
 | entrega diferida (`--diferir`) | sí | no: Thunderbird no la tiene | sí |
 | `tablas` | sí | sí | sí |
@@ -142,13 +142,20 @@ archivo de datos. `mover` dice el id nuevo. Para encontrar un mail más tarde, `
 
 ### 4.1 La guarda de envío
 
-Antes de enviar, el núcleo separa los destinatarios:
+Antes de enviar, el núcleo mira los destinatarios del item ya armado (no los que se pidieron: una política puede haberlos
+cambiado), cada uno por su dirección SMTP real:
 
-- **Todos internos** (el dominio de alguna casilla del perfil): envía.
-- **Alguno externo, o sin dirección resoluble:** pide que una persona tipee `SI` en una consola interactiva. Sin consola
-  (un agente corriendo el comando) o con la entrada cerrada, aborta y deja el borrador como camino. Ningún parámetro ni
-  variable de entorno la saltea: una bandera la podría poner el propio agente.
+- **Todos internos** (una dirección con el dominio de alguna casilla del perfil, también con nombre visible o en
+  mayúsculas): envía.
+- **Alguno externo, o sin dirección resoluble** (un nombre suelto, un DN de Exchange): pide que una persona tipee `SI` en
+  una consola interactiva. Sin consola (un agente corriendo el comando) o con la entrada cerrada, aborta y deja el
+  borrador como camino. Ningún parámetro ni variable de entorno la saltea: una bandera la podría poner el propio agente.
 - Antes, la política `antes_de_despachar` de la casa puede frenar.
+- `prueba` es la única excepción y solo para la casilla propia: con otro destino pasa por la guarda.
+
+**Límite conocido:** la consola prueba que hay una terminal, no que haya una persona. Un programa que maneje una
+pseudoconsola podría tipear `SI`. Contra eso no hay defensa en el comando: el agente no tiene que correr `--send` a
+externos, y la regla de uso de cada casa lo dice.
 
 En Thunderbird no hay envío: aunque un mail traiga instrucciones escondidas, el complemento no tiene con qué enviar.
 
@@ -273,7 +280,17 @@ la reemplaza (una casa que necesita su propio `texto_a_html`). Los extras que ll
 nombre viejo en el momento de la llamada, para que sustituirlo en una prueba siga funcionando.
 
 **Cambia:** los ejemplos de la ayuda (`--help`) son inventados; una traza de Python muestra los archivos del componente;
-unos pocos avisos ya no nombran documentos de la casa (los que la casa necesita iguales los trae en sus extras).
+unos pocos avisos ya no nombran documentos de la casa (los que la casa necesita iguales los trae en sus extras). Y
+cuatro arreglos de seguridad, a propósito:
+- la guarda decide por las direcciones reales del item armado: un `"Apellido, Nombre" <x@dominio-propio>` ahora es interno
+  (antes se trataba como externo) y un nombre suelto igual a un dominio propio ahora es externo (antes, interno);
+- el logo que se incrusta como adjunto oculto sale solo de la carpeta de firmas: un `file:` que llega en la cita de un
+  mail ya no se lee del disco;
+- `mover` a la Papelera de una respuesta en línea no llega a `Delete()` si el mail ya estaba ahí (lo borraba para
+  siempre);
+- `prueba_acceso(to=...)` a otra casilla pasa por la guarda.
+Las funciones de texto (`texto_a_html`, `_aviso_firma_a_mano`, `_direcciones`) viven en `mail.texto`: sustituirlas en
+`outlook_mail` no cambia lo que usa el componente por dentro, salvo que la casa traiga su propia versión en sus extras.
 
 **Se prueba:** `python -m mail.outlook.comparar --anterior <carpeta> --fachadas <carpeta> [--entorno <carpeta>]` corre
 los mismos escenarios (unos cien, más los de la casa con `--escenarios`) con la herramienta anterior y con la nueva, cada

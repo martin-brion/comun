@@ -45,6 +45,8 @@ class ConOutlook:
     buzon = None
 
     def setUp(self):
+        self._stdin = sys.stdin
+        sys.stdin = io.StringIO("")          # sin consola: lo mismo que ve un agente
         self._ctx = doble.instalar(self.buzon or doble.BUZON_EJEMPLO)
         self.app = self._ctx.__enter__()
         self._politica_previa = politicas.registrar(None)
@@ -54,3 +56,4 @@ class ConOutlook:
     def tearDown(self):
         politicas.registrar(self._politica_previa)
         self._ctx.__exit__(None, None, None)
+        sys.stdin = self._stdin

@@ -1230,7 +1230,8 @@ def mover(entry_id, carpeta, cuenta=None):
             papeleras.add(it.Parent.Store.GetDefaultFolder(3).EntryID)
         except Exception:
             pass
-        if destino.EntryID in papeleras and "en l" in str(e):
+        # Delete() sobre algo que YA está en Elementos eliminados lo borra para siempre: solo si se sabe que no está.
+        if destino.EntryID in papeleras and _es_respuesta_en_linea(e) and _fuera_de_las_papeleras(it, papeleras):
             it.Delete()
             return {"asunto": asunto, "carpeta": destino.Name, "entry_id": None}
         raise
@@ -1799,17 +1800,17 @@ def quitar_destinatarios(item, patrones):
     return [n for _, n in sacar]
 
 
-def _cuerpo_html(cuerpo):
+def _cuerpo_html(cuerpo, opciones=None):
     """Mismo contrato de formato que redaccion.crear: si `cuerpo` es prosa en TEXTO PLANO
     (sin tags), lo convierte con texto_a_html -parrafos por linea en blanco-. Sin esto los \\n\\n
     se meten crudos en el HTMLBody, HTML los colapsa y la respuesta sale en UN SOLO PARRAFO
     (paso 2 veces en mails reales). responder/reenviar comparten este cuello de botella, asi que
-    la robustez de formato vale para los tres."""
+    la robustez de formato vale para los tres. `opciones` son las de la casa de esa operación."""
     if not cuerpo:
         return ""
     if re.search(r"</?(div|p|br|ul|ol|li|table|tr|td|h[1-6]|b|strong|i|em|span|a)\b", cuerpo, re.I):
         return cuerpo
-    return politicas.cuerpo_html(cuerpo, {})
+    return politicas.cuerpo_html(cuerpo, opciones or {})
 
 
 def _logo_inline(item):
@@ -1872,7 +1873,7 @@ def responder(entry_id, cuerpo, responder_a_todos=False, attachments=None,
         usar_cuenta(r, desde_casilla)
     # tu texto + firma de respuesta + cita. La firma se inserta SOLO si Outlook no la puso ya
     # en el Reply() (depende de la config del registro) -- ver _firma_respuesta.
-    r.HTMLBody = _cuerpo_html(cuerpo) + _firma_respuesta(r) + (r.HTMLBody or "")
+    r.HTMLBody = _cuerpo_html(cuerpo, opciones) + _firma_respuesta(r) + (r.HTMLBody or "")
     politicas.con_cuerpo("responder", r, opciones)
     quitados = quitar_destinatarios(r, quitar)         # los del hilo que NO van (confidencialidad / mail propio)
     for d in _direcciones(cc):                         # copias extra (las del hilo ya vienen del Reply/ReplyAll)
@@ -1927,7 +1928,7 @@ def reenviar(entry_id, to, cuerpo="", attachments=None, send=False, draft=False,
         f.CC = "; ".join(_direcciones(cc))
     # FUERA de un `if cuerpo`: la firma va SIEMPRE (un reenvio "seco" a mano tambien la lleva),
     # pero solo se inserta si Outlook no la puso ya en el Forward() -- ver _firma_respuesta.
-    f.HTMLBody = _cuerpo_html(cuerpo) + _firma_respuesta(f) + (f.HTMLBody or "")
+    f.HTMLBody = _cuerpo_html(cuerpo, opciones) + _firma_respuesta(f) + (f.HTMLBody or "")
     quitados = quitar_destinatarios(f, quitar)
     fuera = f"  [fuera: {', '.join(quitados)}]" if quitados else ""
     politicas.con_cuerpo("reenviar", f, opciones)
@@ -1979,6 +1980,21 @@ def _papelera_de(it, ns):
         return ns.GetDefaultFolder(3)
 
 
+def _es_respuesta_en_linea(error):
+    """El error con que Outlook rehúsa `Move()` sobre un borrador de respuesta en línea (y no otro cualquiera)."""
+    s = str(error).lower()
+    return "respuesta en l" in s or "inline response" in s
+
+
+def _fuera_de_las_papeleras(it, papeleras):
+    """True solo si se puede leer la carpeta del item y no es una Papelera: `Delete()` sobre algo que ya está en
+    Elementos eliminados lo borra para siempre. Ante la duda, False."""
+    try:
+        return it.Parent.EntryID not in papeleras
+    except Exception:
+        return False
+
+
 def borrar(entry_id):
     """Manda un mail a la Papelera de su casilla. Nunca borra para siempre: un mail que ya está en la Papelera se
     rehúsa (`Delete()` ahí lo eliminaría sin vuelta). Un borrador de respuesta en línea no acepta `Move()`: ese
@@ -1987,17 +2003,21 @@ def borrar(entry_id):
     it = _por_id(entry_id)
     asunto = it.Subject or ""
     papelera = _papelera_de(it, ns)
+    papeleras = {papelera.EntryID}
     try:
-        if it.Parent.EntryID == papelera.EntryID:
-            raise RuntimeError("el mail ya está en la Papelera: vaciarla queda en manos de la persona")
-    except RuntimeError:
-        raise
+        papeleras.add(ns.GetDefaultFolder(3).EntryID)
     except Exception:
         pass
     try:
+        origen = it.Parent.EntryID
+    except Exception:
+        raise RuntimeError("no se pudo leer la carpeta del mail: no se toca (podría estar ya en la Papelera)")
+    if origen in papeleras:
+        raise RuntimeError("el mail ya está en la Papelera: vaciarla queda en manos de la persona")
+    try:
         movido = it.Move(papelera)
     except Exception as e:
-        if "en l" in str(e):
+        if _es_respuesta_en_linea(e) and _fuera_de_las_papeleras(it, papeleras):
             it.Delete()
             return {"asunto": asunto, "carpeta": papelera.Name, "entry_id": None}
         raise
@@ -2025,8 +2045,11 @@ def abrir(entry_id):
     """Abre un mail o un borrador en su ventana, con la vigilancia de `ventana.mostrar`."""
     it = _por_id(entry_id)
     asunto = it.Subject or ""
-    outlook_ui.mostrar(it, aviso=f">> el mail sigue en Outlook: abrilo desde ahí: {asunto}")
+    outlook_ui.mostrar(it, aviso=f">> Outlook no abrió la ventana; el mail sigue ahí: {asunto}", codigo=1)
     return f">> abierto en ventana: {asunto}"
+
+
+from ..cli import _cuerpo_cli, _print_filas, _validar_copia  # noqa: E402,F401  (los nombres de siempre)
 
 
 def _main(argv=None):

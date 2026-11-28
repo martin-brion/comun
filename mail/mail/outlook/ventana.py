@@ -25,12 +25,13 @@ TIMEOUT_DEFAULT = 25
 
 
 def mostrar(item, aviso="El item ya esta guardado en Outlook: abrilo desde ahi.",
-            timeout=TIMEOUT_DEFAULT):
+            timeout=TIMEOUT_DEFAULT, codigo=0):
     """`item.Display(False)` con watchdog. Devuelve True si la ventana abrio dentro del plazo.
 
-    Si no abre, avisa por stderr y TERMINA EL PROCESO con `os._exit`: no `sys.exit`, porque ese
+    Si no abre, avisa por stderr y TERMINA EL PROCESO con `os._exit(codigo)`: no `sys.exit`, porque ese
     esperaria al hilo COM trabado, que es justo el que no vuelve. Nada se pierde -- lo que importaba
-    ya esta guardado y lo que el caller iba a devolver se reemplaza por `aviso`.
+    ya esta guardado y lo que el caller iba a devolver se reemplaza por `aviso`. `codigo` es 0 para los
+    comandos que ya guardaron (como siempre); `abrir`, que no guarda nada, pide 1: no abrir es su falla.
     """
     listo = threading.Event()
 
@@ -39,7 +40,7 @@ def mostrar(item, aviso="El item ya esta guardado en Outlook: abrilo desde ahi."
             print(f"[handle] Outlook no respondio en {timeout}s (un dialogo modal abierto?). {aviso}",
                   file=sys.stderr)
             sys.stderr.flush()
-            os._exit(0)
+            os._exit(codigo)
 
     threading.Thread(target=_watchdog, daemon=True).start()
     item.Display(False)

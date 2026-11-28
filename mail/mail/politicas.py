@@ -72,7 +72,7 @@ def antes_de_armar(operacion, datos, opciones):
     if f:
         f(operacion, datos, opciones)
         return
-    sobran = sorted(k for k, v in (opciones or {}).items() if v not in (None, False))
+    sobran = sorted(k for k, v in (opciones or {}).items() if v is not None and v is not False)
     if sobran:
         raise TypeError(f"{operacion}: opciones sin una política de la casa que las reciba: {', '.join(sobran)}")
 

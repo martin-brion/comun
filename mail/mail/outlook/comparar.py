@@ -266,7 +266,7 @@ def huellas_de_funciones(ruta):
     import hashlib
     with open(ruta, encoding="utf-8") as fh:
         arbol = ast.parse(fh.read())
-    out = {}
+    out, resto = {}, []
     for nodo in arbol.body:
         nombre = None
         if isinstance(nodo, (ast.FunctionDef, ast.ClassDef)):
@@ -274,6 +274,9 @@ def huellas_de_funciones(ruta):
         elif isinstance(nodo, ast.Assign) and len(nodo.targets) == 1 and isinstance(nodo.targets[0], ast.Name):
             nombre = nodo.targets[0].id
         if nombre is None:
+            # imports y demás sentencias sueltas (sin el docstring del módulo): una sola huella entre todas
+            if not (isinstance(nodo, ast.Expr) and isinstance(getattr(nodo, "value", None), ast.Constant)):
+                resto.append(ast.dump(nodo))
             continue
         for n in ast.walk(nodo):
             cuerpo = getattr(n, "body", None)
@@ -281,6 +284,7 @@ def huellas_de_funciones(ruta):
                     and isinstance(getattr(cuerpo[0], "value", None), ast.Constant) and isinstance(cuerpo[0].value.value, str):
                 n.body = cuerpo[1:] or [ast.Pass()]
         out[nombre] = hashlib.sha256(ast.dump(nodo).encode("utf-8")).hexdigest()
+    out["<imports y sentencias sueltas>"] = hashlib.sha256("\n".join(resto).encode("utf-8")).hexdigest()
     return out
 
 
@@ -363,7 +367,12 @@ def main(argv=None):
         with open(a.escenarios, encoding="utf-8") as fh:
             escenarios += json.load(fh)
     if a.solo:
+        desconocidos = sorted(set(a.solo) - {e["nombre"] for e in escenarios})
+        if desconocidos:
+            ap.error("--solo con escenarios que no existen: " + ", ".join(desconocidos))
         escenarios = [e for e in escenarios if e["nombre"] in a.solo]
+    if not escenarios:
+        ap.error("no hay escenarios para correr")
     buzon = None
     if a.buzon:
         with open(a.buzon, encoding="utf-8") as fh:
@@ -373,9 +382,14 @@ def main(argv=None):
         va = _lado(a.anterior, a.entorno, e, buzon)
         vn = _lado(a.fachadas, a.entorno, e, buzon)
         difs = _diferencias(va, vn)
+        # si el ejecutor falló de cualquiera de los dos lados, no hubo comparación: no cuenta como igual
+        for lado, v in (("anterior", va), ("nueva", vn)):
+            if "fallo_del_hijo" in v and not any(d["campo"] == "fallo_del_hijo" for d in difs):
+                difs.append({"campo": "fallo_del_hijo", "diff": [f"{lado}: " + v["fallo_del_hijo"][-500:]]})
         informe.append({"escenario": e["nombre"], "igual": not difs, "diferencias": difs,
                         "anterior": va, "nueva": vn})
-        marca = "igual   " if not difs else "DISTINTO"
+        marca = "igual   " if not difs else ("FALLÓ   " if any(d["campo"] == "fallo_del_hijo" for d in difs)
+                                             else "DISTINTO")
         print(f"{marca}  {e['nombre']}" + ("" if not difs else "  (" + ", ".join(d["campo"] for d in difs) + ")"))
         distintos += bool(difs)
     print(f"\n{len(escenarios)} escenarios: {len(escenarios) - distintos} iguales, {distintos} distintos")

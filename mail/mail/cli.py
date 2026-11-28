@@ -59,8 +59,11 @@ def _cuerpo_cli(body=None, body_file=None):
     return body or ""
 
 
+_SALIDA = []   # con --json, la salida estándar real: lo demás que se imprime durante el comando va a stderr
+
+
 def _json(datos):
-    print(json.dumps(datos, ensure_ascii=False, indent=1, default=str))
+    print(json.dumps(datos, ensure_ascii=False, indent=1, default=str), file=_SALIDA[-1] if _SALIDA else sys.stdout)
 
 
 # --------------------------------------------------------------------------------------------------- parser
@@ -328,11 +331,42 @@ def _parser(programa):
 
 
 # ---------------------------------------------------------------------------------------------- despacho
-def _ensayo(ad, ids, accion):
+def _ensayo(ad, ids, accion, js=False, papelera=False):
+    """Lo que haría el comando, sin tocar nada. Con `papelera`, avisa los mails que ya están ahí (borrar los rehúsa)."""
+    filas = []
     for i in ids:
         d = ad.leer(i, cuerpo=False)
-        print(f"(ensayo) {accion}: {d['fecha']} | {d['de'][:28]:28} | {d['asunto'][:60]}")
-        print(f"    id: {i}")
+        fila = {"entry_id": i, "fecha": d["fecha"], "de": d["de"], "asunto": d["asunto"], "accion": accion}
+        if papelera and ad.en_papelera(i):
+            fila["accion"] = "ya está en la Papelera: no se tocaría"
+        filas.append(fila)
+    if js:
+        return _json(filas)
+    for f in filas:
+        print(f"(ensayo) {f['accion']}: {f['fecha']} | {f['de'][:28]:28} | {f['asunto'][:60]}")
+        print(f"    id: {f['entry_id']}")
+
+
+def _en_lote(ids, operar, linea, js):
+    """Aplica `operar` a cada id e imprime cada resultado apenas ocurre. Si uno falla, dice cuáles quedaron aplicados
+    y propaga el error (con --json, devuelve lo hecho y el error, y sale con 1)."""
+    hechos = []
+    for i in ids:
+        try:
+            r = operar(i)
+        except Exception as e:
+            if js:
+                _json(hechos + [{"entry_id": i, "error": f"{type(e).__name__}: {e}"}])
+                sys.exit(1)
+            if len(ids) > 1:
+                aplicados = ", ".join(h.get("_id", "") for h in hechos) or "ninguno"
+                print(f"!! falló {i}; ya quedaron aplicados: {aplicados}", file=sys.stderr)
+            raise
+        hechos.append(dict(r, _id=i))
+        if not js:
+            linea(r)
+    if js:
+        _json([{k: v for k, v in h.items() if k != "_id"} | {"entry_id_pedido": h["_id"]} for h in hechos])
 
 
 def _ordenar(filas, orden):
@@ -531,7 +565,9 @@ def _correr(ad, a, casa):
                 print("   " + " | ".join(fila))
     elif a.cmd == "mover":
         if a.ensayo:
-            return _ensayo(ad, [a.entry_id], f"movería a «{a.carpeta}»")
+            destino = ad.resolver_carpeta(a.carpeta, cuenta=a.cuenta)   # levanta si la carpeta no existe
+            texto = f"movería a «{destino}»" if destino else f"movería a «{a.carpeta}» (sin comprobar la carpeta)"
+            return _ensayo(ad, [a.entry_id], texto, js)
         r = ad.mover(a.entry_id, a.carpeta, cuenta=a.cuenta)
         if js:
             return _json(r)
@@ -544,25 +580,18 @@ def _correr(ad, a, casa):
             return _json(r)
         print(f">> {'creada' if r['creada'] else 'ya existía'}: «{r['ruta']}»")
     elif a.cmd == "favorito":
-        print(json.dumps(ad.propio("favorito").favorito(a.carpeta, cuenta=a.cuenta, aplicar=a.aplicar),
-                         ensure_ascii=False))
+        r = ad.propio("favorito").favorito(a.carpeta, cuenta=a.cuenta, aplicar=a.aplicar)
+        return _json(r) if js else print(json.dumps(r, ensure_ascii=False))
     elif a.cmd == "desmarcar":
         if a.ensayo:
-            return _ensayo(ad, a.entry_id, "le sacaría la bandera")
-        res = [ad.desmarcar(i) for i in a.entry_id]
-        if js:
-            return _json(res)
-        for r in res:
-            estado = "SIGUE FLAGUEADO (revisar)" if r["flagueado"] else "sin bandera"
-            print(f">> {estado}: {r['asunto']}")
+            return _ensayo(ad, a.entry_id, "le sacaría la bandera", js)
+        _en_lote(a.entry_id, ad.desmarcar, lambda r: print(
+            f">> {'SIGUE FLAGUEADO (revisar)' if r['flagueado'] else 'sin bandera'}: {r['asunto']}"), js)
     elif a.cmd == "marcar-leido":
         if a.ensayo:
-            return _ensayo(ad, a.entry_id, "lo marcaría como " + ("NO leido" if a.no_leido else "leido"))
-        res = [ad.marcar_leido(i, leido=not a.no_leido) for i in a.entry_id]
-        if js:
-            return _json(res)
-        for r in res:
-            print(f">> {'NO leido' if r['no_leido'] else 'leido'}: {r['asunto']}")
+            return _ensayo(ad, a.entry_id, "lo marcaría como " + ("NO leido" if a.no_leido else "leido"), js)
+        _en_lote(a.entry_id, lambda i: ad.marcar_leido(i, leido=not a.no_leido),
+                 lambda r: print(f">> {'NO leido' if r['no_leido'] else 'leido'}: {r['asunto']}"), js)
     elif a.cmd == "responder":
         cuerpo = _cuerpo_cli(a.body, a.body_file)
         r = ad.responder(a.entry_id, cuerpo, responder_a_todos=a.todos, attachments=a.adjunto, send=a.send,
@@ -579,22 +608,18 @@ def _correr(ad, a, casa):
         return _json({"estado": r}) if js else print(r)
     elif a.cmd == "borrar":
         if a.ensayo:
-            return _ensayo(ad, a.entry_id, "iría a la Papelera")
-        res = [ad.borrar(i) for i in a.entry_id]
-        if js:
-            return _json(res)
-        for r in res:
+            return _ensayo(ad, a.entry_id, "iría a la Papelera", js, papelera=True)
+
+        def linea(r):
             print(f">> a la Papelera («{r['carpeta']}»): {r['asunto']}")
             if r["entry_id"]:
                 print(f"   nuevo id: {r['entry_id']}")
+        _en_lote(a.entry_id, ad.borrar, linea, js)
     elif a.cmd == "marcar":
         if a.ensayo:
-            return _ensayo(ad, a.entry_id, "le pondría la bandera")
-        res = [ad.marcar(i) for i in a.entry_id]
-        if js:
-            return _json(res)
-        for r in res:
-            print(f">> {'con bandera' if r['flagueado'] else 'SIGUE SIN BANDERA (revisar)'}: {r['asunto']}")
+            return _ensayo(ad, a.entry_id, "le pondría la bandera", js)
+        _en_lote(a.entry_id, ad.marcar, lambda r: print(
+            f">> {'con bandera' if r['flagueado'] else 'SIGUE SIN BANDERA (revisar)'}: {r['asunto']}"), js)
     elif a.cmd == "abrir":
         r = ad.abrir(a.entry_id)
         return _json({"estado": r}) if js else print(r)
@@ -631,7 +656,16 @@ def main(argv=None, cliente=None, programa="mail"):
     from . import abrir
     try:
         ad = abrir(cliente)
-        _correr(ad, a, casa)
+        if a.salida_json:              # la salida estándar lleva solo el JSON; los avisos del comando, a stderr
+            import contextlib
+            _SALIDA.append(sys.stdout)
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    _correr(ad, a, casa)
+            finally:
+                _SALIDA.pop()
+        else:
+            _correr(ad, a, casa)
     except NoSoportado as e:
         print(f"mail: {e}", file=sys.stderr)
         sys.exit(3)
