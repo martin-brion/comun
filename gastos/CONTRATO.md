@@ -669,3 +669,9 @@ un dígito mal leído), un importe leído con más dígitos de los que entran al
 que `vision_service` no puede normalizar al adjuntarla deja la carga a medias (se retoma) en vez de un error crudo, y si el
 detalle del mail de presentación no entra aunque todas sus facturas pidan algo, se corta el listado, nunca lo que no entró
 ni los totales.
+
+0.1.0-dev.22. Un OK por acto: la tarjeta de `gasto_cargar` muestra el resumen exacto (comprobantes, desglose fiscal, aviso
+del receptor y fotos excluidas) y es el único OK. La descripción de `gasto_preparar`, la nota del turno del lote y la de la
+sala ya no piden mostrar la propuesta antes de cargar: si `gasto_preparar` no deja faltantes, el agente llama `gasto_cargar`
+directamente. Preguntar lo que falta o es ilegible, y elegir entre candidatas, sigue igual. La prueba usa
+`broker.ok_en_prosa` del motor 0.6.34; con un motor anterior se omite.

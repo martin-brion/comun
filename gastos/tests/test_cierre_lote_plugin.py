@@ -3,6 +3,7 @@
 Pedido de un inquilino (29/10): una persona empieza una rendición y la retoma al otro día; el cierre fijo a los 30 minutos
 cerraba el lote sin un mensaje suyo, y el lote quedaba esperando un evento verificado. Todo es sintético.
 """
+import asyncio
 import tempfile
 import time
 from pathlib import Path
@@ -106,7 +107,10 @@ class ConsumidorTests(unittest.IsolatedAsyncioTestCase):
         with lotes.store().db() as db:
             db.execute("UPDATE lotes SET actualizado=? WHERE id=?", (time.time() - minutos_quieto * 60, pk))
         canal = banco.SimpleNamespace(send_grupo=lambda *a, **k: _nada(), retirar_grupo=lambda *a, **k: _nada())
-        await lotes._tick(canal)
+        # desde el motor 0.6.34 el tick lanza cada cierre en su tarea y no lo espera: devuelve las tareas (antes, None)
+        tareas = await lotes._tick(canal)
+        if tareas:
+            await asyncio.gather(*tareas)
         return lote_id
 
     async def test_sin_cierre_el_tick_no_cierra_nunca(self):

@@ -917,3 +917,38 @@ class ImputadorTests(_BancoOdoo):
         self.assertIn("imputacion=<id>", nota)
         for palabra in ("tarea", "planning"):
             self.assertNotIn(palabra, nota.lower())
+
+    async def test_la_tarjeta_de_la_carga_es_el_unico_ok(self):
+        # motor 0.6.34: ningún texto del plugin le pide al agente mostrar la propuesta o pedir el OK en prosa antes de la tarjeta
+        if not hasattr(broker, "ok_en_prosa"):
+            self.skipTest("el motor no trae broker.ok_en_prosa (anterior a 0.6.34)")
+        from unittest.mock import AsyncMock
+        from contextlib import asynccontextmanager
+        from bot import core, turnos
+        preparar = broker._DESC["gasto_preparar"][0]
+        self.assertIn("llamá gasto_cargar directamente: su tarjeta muestra el resumen exacto y es el único OK", preparar)
+        for nombre, tool in plugins.TOOLS.items():
+            if nombre.startswith("gasto_"):
+                self.assertEqual(broker.ok_en_prosa(tool.desc), [], nombre)
+        self.assertEqual(broker.ok_en_prosa(gastos.NOTA_SALA), [])
+        user = SimpleNamespace(login="ana.gomez", uid_en=lambda _: "matrix:@ana.gomez:ejemplo.test")
+
+        @asynccontextmanager
+        async def turno(_):
+            yield
+        on_text = AsyncMock(return_value=getattr(core, "TURNO_COMPLETO", "ok"))
+        lote = {"id": 1, "lote_id": "L000123", "login": "ana.gomez", "chat_id": "!gastos", "persona_uid": "@ana.gomez:ejemplo.test",
+                "items": [{"tipo": "nota", "texto": "hola"}]}
+        store = SimpleNamespace(por_pk=lambda _: {"extra": {}}, set_extra=lambda *_: None)
+        with (patch.object(lotes, "store", return_value=store), patch("bot.identity.User.load", return_value=user),
+              patch.object(core.sessions, "get", return_value=object()), patch.object(core, "on_text", on_text),
+              patch.object(turnos, "turno", turno)):
+            await gastos._lote_cerrado(SimpleNamespace(name="matrix", send_grupo=AsyncMock()), lote)
+        nota = on_text.await_args.kwargs["nota_sistema"]
+        self.assertEqual(broker.ok_en_prosa(nota), [])
+        self.assertIn("llamá gasto_cargar directamente", nota)
+        # lo que la tarjeta ya muestra no se muestra antes (revisión de la dev.22): ni la imputación resuelta ni las excluidas
+        material = on_text.await_args.args[2]
+        for texto in (nota, material):
+            self.assertNotIn("mostrá lo que devuelva", texto)
+            self.assertNotIn("mostrá cuáles", texto)
