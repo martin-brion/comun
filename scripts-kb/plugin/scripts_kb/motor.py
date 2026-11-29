@@ -188,17 +188,51 @@ async def lote_de(ctx, lote_id):
     return lote.get("estado", ""), archivos
 
 
+def _servicio():
+    """El módulo de la identidad de servicio del motor (`bot.servicio`, desde la 0.6.36), o None con un motor que no lo
+    trae. Un error dentro del módulo no se disfraza de «no está»: se levanta (el reloj lo deja en el log)."""
+    try:
+        from bot import servicio
+    except ModuleNotFoundError as exc:
+        if exc.name in ("bot", "bot.servicio"):
+            return None
+        raise
+    except ImportError as exc:
+        if "servicio" in str(exc):          # `from bot import servicio` sin el submódulo
+            return None
+        raise
+    return servicio
+
+
 async def correr_como_servicio(tarea, archivo_resultado):
-    """Corre una tarea aprobada sin una persona, con una identidad de servicio. Devuelve (rc, salida, cambios).
-    ESPERA AL MOTOR: el motor no corre un script sin la sesión de una persona (identidad de servicio, CONTRATO.md §8).
-    Hasta entonces ninguna tarea corre."""
-    raise NoDisponible("Correr un script sin una persona espera al motor (identidad de servicio).")
+    """Corre una tarea aprobada sin una persona, con la identidad de servicio. Devuelve (rc, salida, cambios).
+
+    PÚBLICA desde la 0.6.36: `await bot.servicio.correr(tarea, archivo_resultado)` (API_PLUGINS.md). Recibe el dict de
+    `tareas.planificar`; el motor agrega `--resultado-bot`, toma de la bóveda de servicios solo las credenciales que nombra
+    `tarea["credenciales"]` y el destino de la instancia, rehúsa los flags reservados, corre en una copia del baseline
+    propia del servicio y no commitea ni sube nada. `cambios`: lo que la corrida dejó modificado en esa copia.
+    Con un motor anterior: NoDisponible, y ninguna tarea corre."""
+    servicio = _servicio()
+    if servicio is None:
+        raise NoDisponible("Correr un script sin una persona espera al motor (identidad de servicio).")
+    try:
+        return await servicio.correr(tarea, archivo_resultado)
+    except servicio.NoDisponible as exc:
+        raise NoDisponible(str(exc)[:600]) from None
 
 
 async def tareas_declaradas(repos):
-    """{repo: {nombre: declaración}} de `apps/bot/tareas.json` de cada repo, leído del clon del servicio.
-    ESPERA AL MOTOR: sin identidad de servicio no hay un clon propio del bot para leerlo (CONTRATO.md §8)."""
-    raise NoDisponible("Leer las tareas declaradas espera al motor (identidad de servicio).")
+    """{repo: {nombre: declaración} | None} de `apps/bot/tareas.json` de cada repo del baseline (la vista del bot).
+
+    PÚBLICA desde la 0.6.36: `await bot.servicio.tareas_declaradas(repos)`: `{}` sin archivo, None si es ilegible, y un
+    repo que no está en el baseline (o no es un repo conocido) no aparece. Con un motor anterior: NoDisponible."""
+    servicio = _servicio()
+    if servicio is None:
+        raise NoDisponible("Leer las tareas declaradas espera al motor (identidad de servicio).")
+    try:
+        return await servicio.tareas_declaradas(list(repos))
+    except servicio.NoDisponible as exc:
+        raise NoDisponible(str(exc)[:600]) from None
 
 
 def salas_de_flujo():
@@ -286,3 +320,70 @@ def perfil_habilita(grupo):
     from bot import perfil
     return perfil.habilita(perfil.actual(), grupo)
 
+
+
+# ------------------------------------------------------------------------------- la sala personal de lotes (sala.py)
+def tramite_ocupado(tramite):
+    """True si otro ya registró ese trámite de sala personal o ese consumidor de lotes (p. ej. un plugin por circuito que
+    sigue instalado): registrarlo encima haría que el cargador rechace el plugin entero.
+    PÚBLICA: `lotes.tiene_consumidor`. VISTA: `salas_personales.TRAMITES` (la lista que lee admin.py)."""
+    from bot import lotes, salas_personales
+    return lotes.tiene_consumidor(tramite) or tramite in salas_personales.TRAMITES
+
+
+def registrar_sala_de_lotes(tramite, *, grupo, nombre_sala, nota, workflow, pregunta, cierre_min, al_cerrar):
+    """Registra el consumidor de lotes y el trámite de sala personal, con el mismo nombre (la sala junta material para
+    ese consumidor). Se llama desde `activar`, dentro del cargador transaccional del motor: si falla, no queda nada.
+    PÚBLICA: `lotes.registrar_consumidor(nombre, ..., al_cerrar=, pregunta=)` y `salas_personales.registrar_tramite(
+    tramite, grupo=, nota=, nombre_sala=, workflow_sin_ruta=)` (API_PLUGINS.md, «Material y conversación»; uso de
+    referencia: revision_documentos.registrar). La nota lleva `{workflow}`: sin `funcion`, el motor pone la ruta dada."""
+    from bot import lotes, salas_personales
+    extra = {"cierre_min": cierre_min} if cierre_min is not None else {}
+    lotes.registrar_consumidor(tramite, al_cerrar=al_cerrar, pregunta=pregunta, **extra)
+    salas_personales.registrar_tramite(tramite, grupo=grupo, nota=nota, nombre_sala=nombre_sala,
+                                       workflow_sin_ruta=workflow)
+
+
+def lote_ver(lote_id):
+    """El dict del lote tal cual lo guarda el motor. PÚBLICA: `lotes.lote_ver`. NoDisponible si no existe."""
+    from bot import lotes
+    try:
+        return lotes.lote_ver(lote_id)
+    except lotes.LoteError as exc:
+        raise NoDisponible(str(exc)) from None
+
+
+def sala_de(login, tramite):
+    """El room_id de la sala personal activa de `login` para `tramite`, o None. PÚBLICA: `salas_personales.de_persona`."""
+    from bot import salas_personales
+    return salas_personales.de_persona(login, tramite)[0]
+
+
+async def entregar_lote_a_turno(lote, texto, nota_sistema, canal):
+    """Arranca el turno del agente en la sala del lote, con `texto` como dato. PÚBLICA:
+    `turno_lote.entregar_lote_a_turno(lote, texto, nota_sistema=, canal=)`: exige que el vínculo Matrix de la persona sea
+    el del lote y su sesión abierta, serializa el turno y deja pasar `EsperaPin` / `TurnoIncompleto` / `TurnoCortado`,
+    con las que el motor retoma o retiene el lote."""
+    from bot import turno_lote
+    return await turno_lote.entregar_lote_a_turno(lote, texto, nota_sistema=nota_sistema, canal=canal)
+
+
+def aviso_grupo_no_habilitado():
+    """VISTA: `perfil.AVISO_GRUPO_NO_HABILITADO` (el texto que usan el motor y los consumidores de lotes)."""
+    from bot import perfil
+    return perfil.AVISO_GRUPO_NO_HABILITADO
+
+
+async def avisar_en_sala(canal, lote, texto):
+    """Un aviso fijo en la sala del lote, también en el registro de la persona. VISTA: `canal.send_grupo` (lo usan los
+    consumidores de lotes del motor). PÚBLICA: `lotes.registrar_privado`. Un fallo del canal no corta el cierre."""
+    from bot import lotes
+    if canal is not None:
+        try:
+            await canal.send_grupo(lote["chat_id"], texto)
+        except Exception:       # noqa: BLE001 - el aviso es cortesía; el lote queda igual
+            pass
+    try:
+        lotes.registrar_privado(lote, texto)
+    except Exception:           # noqa: BLE001
+        pass

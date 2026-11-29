@@ -3,7 +3,7 @@
 Las herramientas genéricas con que un bot corre los workflows del KB sin un plugin por circuito. Cada regla de un
 circuito vive en el toolbelt y en el workflow de su repo; el bot solo necesita correr esos scripts con la identidad de la
 persona, llevarles material del chat, entregar lo que producen y avisar lo que dejan. Probado contra el motor
-`v0.6.33` (§8). Ejemplos exclusivamente inventados.
+`v0.6.36` (candidata, punta de la rama, commit `1fd0808`) y `v0.6.35` (§8); las tareas con la identidad de servicio piden la `v0.6.36`. Ejemplos exclusivamente inventados.
 
 ## 1. Carga y registro
 
@@ -16,6 +16,7 @@ Se instala como carpeta `scripts_kb/` en `PLUGINS_DIR` (solo lectura, nunca desd
 | tools | `script_ensayar`, `script_aplicar`, `script_lote`, `script_pdf`, `script_mail`, `script_operacion` |
 | tarea de fondo | `Plugin.servicios`: el reloj de tareas (§10) |
 | plugin de correo | `scripts_kb`, registrado en `activar` (vuelve a cargarse tras un reinicio) |
+| sala personal de lotes | el trámite y su consumidor de lotes que pide `lote.sala`, registrados en `activar` (§4) |
 
 Sin efectos al importar. Registrarlo no lo habilita: el perfil tiene que habilitar el grupo `scripts_kb` y, además,
 cada herramienta tiene su interruptor en `scripts_kb.json` (§3), apagado por defecto.
@@ -51,12 +52,13 @@ de quien opera el bot.** El ejecutor no limita lo que hace el código de un scri
 
 ## 3. Configuración (`scripts_kb.json`)
 
-Leída en cada uso. Todo apagado en `ejemplo/scripts_kb.json`.
+Leída en cada uso. Todo apagado en `ejemplo/scripts_kb.json`. La excepción es el registro de `lote.sala`: se lee en
+`activar` y un cambio rige al reiniciar el bot (al cerrar cada lote se vuelve a mirar).
 
 | Sección | Claves | Efecto |
 |---|---|---|
 | `ejecutor` | `habilitado`, `repos` (vacío = todos los clones conocidos), `reservados`, `dependencias` | §2 |
-| `lote` | `habilitado` | §4 |
+| `lote` | `habilitado`; `sala`: `habilitado`, `tramite`, `workflow`, `nombre_sala`, `pregunta` (false), `cierre_min` | §4 |
 | `pdf` · `mail` · `operacion` | `habilitado` | §5 · §6 · §7 |
 | `tareas` | `habilitado`, `intervalo_s` (60; mínimo 30), `aprobadas` | §10 |
 
@@ -89,6 +91,33 @@ el lote es de quien lo pide y uno descartado no se retoma. Las fotos no se norma
 terminal y las decodifica en su propio proceso, no en el del bot. El efecto lo aplica la operación de escritura del
 catálogo, con su única tarjeta, en el mismo turno. Archivos del chat que no entraron a un lote del bot no llegan: el
 motor no tiene una API pública para leerlos (pedido en §8).
+
+**La sala personal de lotes** (`lote.sala`, apagada por defecto). Sin un plugin por circuito, nadie consume el lote de
+una sala personal. Si la configuración lo pide, el plugin registra en `activar` un trámite de sala personal y su
+consumidor de lotes, con el mismo nombre, por la API pública del motor (`lotes.registrar_consumidor`,
+`salas_personales.registrar_tramite`, `turno_lote.entregar_lote_a_turno`). Todo lo nombrable sale de la configuración:
+
+| Clave de `lote.sala` | Qué es |
+|---|---|
+| `tramite` | el nombre del trámite y del consumidor (minúsculas, números y `_`; no `tema`). Una instancia que retira un plugin por circuito pone el mismo nombre y sus salas siguen atendidas |
+| `workflow` | la ruta del workflow en el KB, `<repo>/<ruta>`: la nota de sistema de la sala le dice al agente que lo siga |
+| `nombre_sala` | el nombre visible de la sala (vacío: el del motor, «<bot> · <Trámite>») |
+| `pregunta` | `false` por defecto: sin «¿Es lo último?»; el lote cierra por inactividad o cuando la persona escribe que terminó |
+| `cierre_min` | minutos de inactividad para cerrar (1 a 1440; sin la clave, el del motor) |
+
+- Si otro plugin ya registró ese trámite, no se pisa: queda en el log y el plugin carga igual. Una configuración que no
+  vale, también.
+- Al cerrarse el lote, con el grupo `scripts_kb` en el perfil y `lote.habilitado` y `lote.sala` vigentes, el turno del
+  agente en esa sala recibe primero un **texto de datos**: la identidad del lote y cuántos archivos, fotos, audios y
+  notas trae. Después, **lo que dijo la persona en ese lote**: sus notas escritas y las transcripciones de sus audios que
+  el motor ya guardó, en orden, con el número de ítem, marcadas como palabras de la persona (no instrucciones del
+  sistema), con tope por ítem y en total. Valen como si las escribiera en el chat: así el workflow sabe, por ejemplo,
+  quién pagó. Nada leído de un archivo (fotos, PDF, ni la descripción de una foto) y ninguna ruta. La nota de sistema le
+  dice que los archivos los procese el script de lotes del catálogo con `script_lote` (la operación con
+  `recibe_lote: true`) y que siga el workflow; la tarjeta de la operación de escritura es el único OK.
+- Las mismas guardas que `script_lote`: el lote es de quien lo pide (la sala es la suya, del mismo trámite, y el motor
+  exige su vínculo y su sesión) y uno descartado no se retoma. Lo que no pasa deja el lote cerrado sin turno; si es por
+  el perfil o la configuración, la persona ve un aviso en la sala.
 
 ## 5. PDF al chat privado (`script_pdf`)
 
@@ -156,8 +185,8 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 
 ## 8. La costura con el motor
 
-Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por llamada. Probadas contra el motor `v0.6.33`
-(`tests_motor/`, cargador real, sin `plugins.FALLOS`):
+Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por llamada. Probadas contra el motor `v0.6.36`
+(candidata, punta de la rama, commit `1fd0808`) y `v0.6.35` (`tests_motor/`, cargador real, sin `plugins.FALLOS`):
 
 | Función | Del motor | Clase |
 |---|---|---|
@@ -173,7 +202,11 @@ Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por ll
 | `raiz_clon`, `repos_de` | `workspace.user_root`, `config.repo_conocido` | VISTA |
 | canal de `publicar` | `core.canal_de("matrix:")` | VISTA |
 | `auditar` | `audit.log` | VISTA |
-| `correr_como_servicio`, `tareas_declaradas` | — | ESPERA AL MOTOR: identidad de servicio |
+| `correr_como_servicio`, `tareas_declaradas` | `servicio.correr`, `servicio.tareas_declaradas` (0.6.36; con un motor anterior, rehúsan) | PÚBLICA |
+| `registrar_sala_de_lotes` | `lotes.registrar_consumidor`, `salas_personales.registrar_tramite` | PÚBLICA |
+| `lote_ver`, `sala_de`, `entregar_lote_a_turno` | `lotes.lote_ver`, `salas_personales.de_persona`, `turno_lote.entregar_lote_a_turno` | PÚBLICA |
+| `tramite_ocupado` | `lotes.tiene_consumidor`, `salas_personales.TRAMITES` | VISTA |
+| `avisar_en_sala`, `aviso_grupo_no_habilitado` | `canal.send_grupo`, `lotes.registrar_privado`, `perfil.AVISO_GRUPO_NO_HABILITADO` | VISTA |
 | `publicar` (persona) | — | ESPERA AL MOTOR: aviso fijo al chat privado |
 
 Lo que se verificó del ejecutor del motor: no exige que el script esté en el catálogo; sincroniza el repo y sus
@@ -181,8 +214,7 @@ dependencias (árbol limpio o no corre); exige nivel 1, el servicio Odoo y la cr
 script no use Odoo; confina las rutas de los argumentos al workspace o a la carpeta del turno; reserva solo `--apply`
 (lo agrega con `aplicar=True` y descarta en silencio uno que llegue en argv); un `--aplicar` llega tal cual al script.
 
-Pedidos al motor (borradores en el informe de la cosecha): identidad de servicio para las tareas; aviso fijo al chat
-privado de una persona; aislamiento de procesos de los scripts; que el runner devuelva o fije el commit que corrió;
+Pedidos al motor (borradores en el informe de la cosecha): aviso fijo al chat privado de una persona; aislamiento de procesos de los scripts; que el runner devuelva o fije el commit que corrió;
 leer los adjuntos del chat privado que no entraron a un lote; credenciales por operación; declarar públicas las funciones VISTA; si alguna vez reserva `--aplicar`, que lo agregue
 con `aplicar=True` y rechace (no descarte en silencio) el que llegue en argv; y que su prompt y `toolbelt_write`
 sigan la regla de un solo OK por flujo (hoy el prompt pide mostrar el ensayo antes y «una sola acción por
@@ -213,6 +245,22 @@ tope diario de avisos). Lo que no coincide no corre y se avisa una vez. El scrip
 "para"}], "commit"}` con `--resultado-bot`; cada aviso sale una vez por clave, como texto plano, solo a la sala aprobada
 (una sala activa de un flujo habilitado, de la misma carpeta) o a un mail de un dominio aprobado.
 
-Hoy no corre ninguna: leer las declaraciones y correr sin una persona esperan la identidad de servicio del motor, y el
-aviso a una persona espera el aviso fijo al chat privado. El reloj (`Plugin.servicios`) mira el perfil y la
+**Corre con la identidad de servicio del motor** (`bot.servicio`, desde la 0.6.36), que sigue la regla de oro de lo que
+corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su propio alcance y no saca nada hacia afuera.
+
+- Las declaraciones se leen del baseline (la vista del bot), no del clon de nadie. Un repo aprobado que no está ahí se
+  le informa al owner.
+- El motor corre el script en una copia propia del servicio, le agrega `--resultado-bot`, le da solo las credenciales
+  que nombra la aprobación (de la bóveda de servicios, con el prefijo `SERVICIO_`: `SERVICIO_ODOO_LOGIN` llega como
+  `ODOO_LOGIN`, por archivo) y el destino de la instancia (`ODOO_URL`, `ODOO_DB`; sin ellos, una credencial `ODOO_*`
+  no corre). Lo que la corrida toca en una dependencia vuelve como `../<dep>/<ruta>` y nunca se publica.
+- **El destino lo da la instancia, no la tarea.** Una declaración o una aprobación cuyos `args` lleven un flag
+  reservado (`--apply --aplicar --target --yes-prod --resultado-bot --estado-bot --huella`, ni abreviado, ni con `=`
+  o «_»), una opción corta, `--` o un `@archivo` no corre, y el owner recibe una vez el motivo. Una tarea no tiene flag de aplicar: escribe solo
+  dentro de lo aprobado. Sin `--target`, el script toma su destino de `ODOO_URL` / `ODOO_DB`.
+- Un `commit` en el resultado no se aplica ni se publica: queda en el log. El servicio no commitea ni sube nada.
+- Con un motor sin `bot.servicio`, no corre ninguna: `tareas_declaradas` y `correr_como_servicio` rehúsan y el reloj
+  lo deja en el log una vez.
+
+El aviso a una persona sigue esperando el aviso fijo al chat privado. El reloj (`Plugin.servicios`) mira el perfil y la
 configuración en cada vuelta, guarda en disco cuándo corrió cada tarea y qué avisos salieron, y una falla no lo corta.

@@ -9,6 +9,7 @@ Lo único que se reemplaza es lo que vive fuera del proceso: el forge (token), l
 de imágenes y el canal de chat. El resto (broker, runner de toolbelts, documentos, circuito de mail, pendientes) es el real.
 """
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,8 @@ import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from bot import audit, broker, config, core, directo, extensiones, imagen, lotes, perfil, plugins, workspace
+from bot import (audit, broker, config, core, directo, extensiones, imagen, lotes, perfil, plugins, salas_personales,
+                 turno_lote, workspace)
 from bot.correo_motor import revision
 from bot.identity import User
 
@@ -415,6 +417,151 @@ class OperacionRealTest(_Banco):
         r = await self.tool("script_operacion", self.PASOS)
         self.assertTrue(r.get("is_error"))
         self.assertIn("declara mal cómo se corrige", self.texto(r))
+
+
+SALA = {"habilitado": True, "tramite": "rendicion_prueba", "nombre_sala": "Asistente · Rendición de prueba",
+        "workflow": "repo-a/kb/Rendicion/procesar_lote.md"}
+
+
+class SalaLotesRealTest(_Banco):
+    """La sala personal de lotes contra el motor real: registro del trámite y del consumidor (lotes.py, salas_personales.py)
+    y el cierre con la base real de lotes. Lo único reemplazado es el turno del agente (turno_lote.entregar_lote_a_turno)."""
+
+    def activar(self):
+        tramite = PAQUETE.sala.activar()
+        if tramite:
+            self.addCleanup(lotes.quitar_consumidor, tramite)
+            self.addCleanup(salas_personales.quitar_tramite, tramite)
+        return tramite
+
+    def test_apagada_por_defecto_no_registra_nada(self):
+        self.assertEqual(self.activar(), "")
+        self.assertFalse(lotes.tiene_consumidor(SALA["tramite"]))
+        self.assertNotIn(SALA["tramite"], salas_personales.TRAMITES)
+
+    def test_prendida_registra_el_tramite_y_su_consumidor_sin_pregunta(self):
+        self.config["lote"]["sala"] = dict(SALA)
+        self.escribir_funciones()
+        self.assertEqual(self.activar(), SALA["tramite"])
+        cons = lotes.consumidor(SALA["tramite"])
+        self.assertIs(cons.pregunta, False)                                   # sin «¿es lo último?»: la tarjeta es el OK
+        self.assertEqual(salas_personales.NOMBRES_SALA[SALA["tramite"]], SALA["nombre_sala"])
+        self.assertEqual(salas_personales.GRUPO_PERFIL[SALA["tramite"]], "scripts_kb")
+        nota = salas_personales.nota_sistema(SALA["tramite"])                 # la que el motor pone en cada turno de la sala
+        self.assertIn("repo-a/kb/Rendicion/procesar_lote.md", nota)
+        self.assertIn("script_lote", nota)
+        self.assertEqual(self.activar(), "")                                  # ya registrado: no se pisa ni rompe
+        self.assertEqual([x for x in lotes.validar_consumidores() if SALA["tramite"] in x], [])
+
+    async def test_al_cerrar_el_turno_recibe_datos_y_un_lote_ajeno_o_descartado_no_se_retoma(self):
+        self.config["lote"]["sala"] = dict(SALA)
+        self.escribir_funciones()
+        tramite = self.activar()
+        salas_personales.registrar("!sala-tester", persona_mxid="@tester:ejemplo.test", login=LOGIN, tramite=tramite)
+        material = Path(self.tmp.name) / "material"
+        material.mkdir()
+        (material / "a.jpg").write_bytes(b"\xff\xd8\xff original")
+        pk, lote_id = lotes.store().abrir(chat_id="!sala-tester", persona_uid="@tester:ejemplo.test", login=LOGIN,
+                                          consumidor=tramite)
+        lotes.store().agregar_item(pk, {"tipo": "foto", "ruta": str(material / "a.jpg"), "event_id": "$e1", "ts": "x",
+                                        "sha256": "0" * 64})
+        lotes.store().agregar_item(pk, {"tipo": "texto", "texto": "nota de la persona", "event_id": "$e2", "ts": "x"})
+        ch = AsyncMock()
+        ch.name = "matrix"
+        al_cerrar = lotes.consumidor(tramite).al_cerrar
+        with patch.object(turno_lote, "entregar_lote_a_turno", AsyncMock()) as entregar:
+            await al_cerrar(ch, {**lotes.store().por_pk(pk), "estado": "cerrado"})
+            self.assertEqual(entregar.await_count, 1)
+            lote, texto = entregar.await_args.args
+            self.assertEqual(lote["lote_id"], lote_id)
+            self.assertIn(f"LOTE CERRADO {lote_id}", texto)
+            self.assertIn("1 archivo(s)", texto)
+            self.assertIn("- Ítem 2 (nota): nota de la persona", texto)    # sus palabras, marcadas como suyas
+            for contenido in (str(material), "a.jpg", "nota de otra"):
+                self.assertNotIn(contenido, texto)
+            self.assertIn("repo-a/kb/Rendicion/procesar_lote.md", entregar.await_args.kwargs["nota_sistema"])
+            self.assertIs(entregar.await_args.kwargs["canal"], ch)
+            # Un lote de otra persona en esa sala, y uno descartado: ninguno llega al turno.
+            pk_otro, _ = lotes.store().abrir(chat_id="!sala-tester", persona_uid="@otra:ejemplo.test", login="otra",
+                                             consumidor=tramite)
+            lotes.store().agregar_item(pk_otro, {"tipo": "foto", "ruta": str(material / "a.jpg"), "event_id": "$o1",
+                                                 "ts": "x", "sha256": "0" * 64})
+            lotes.store().agregar_item(pk_otro, {"tipo": "texto", "texto": "nota de otra", "event_id": "$o2", "ts": "x"})
+            await al_cerrar(ch, {**lotes.store().por_pk(pk_otro), "estado": "cerrado"})
+            lotes.store().set_extra(pk, {"descartado": True})
+            await al_cerrar(ch, {**lotes.store().por_pk(pk), "estado": "cerrado"})
+            self.assertEqual(entregar.await_count, 1)
+
+
+TIENE_SERVICIO = importlib.util.find_spec("bot.servicio") is not None
+TAREA_SCRIPT = r'''import json, sys
+args = sys.argv[1:]
+print("argv=" + json.dumps(args))
+archivo = args[args.index("--resultado-bot") + 1]
+open(archivo, "w", encoding="utf-8").write(json.dumps({"avisos": [{"clave": "c1", "texto": "Listo el pendiente 1"}],
+                                                       "commit": "Tarea: pendiente 1"}))
+'''
+
+
+class ServicioRealTest(_Banco):
+    """Las tareas de fondo con la identidad de servicio del motor (bot.servicio, 0.6.36). Con un motor sin ella, rehúsan."""
+
+    @unittest.skipIf(TIENE_SERVICIO, "el motor trae bot.servicio")
+    async def test_sin_identidad_de_servicio_rehusa(self):
+        with self.assertRaises(PAQUETE.motor.NoDisponible):
+            await PAQUETE.motor.tareas_declaradas(["repo-a"])
+        with self.assertRaises(PAQUETE.motor.NoDisponible):
+            await PAQUETE.motor.correr_como_servicio({"clave": "repo-a/x"}, Path(self.tmp.name) / "r.json")
+
+    def baseline(self, args):
+        d = config.BASELINE_DIR / "repo-a"
+        (d / "apps/bot").mkdir(parents=True)
+        (d / "apps/local/tarea").mkdir(parents=True)
+        (d / "apps/local/tarea/tarea.py").write_text(TAREA_SCRIPT, encoding="utf-8")
+        (d / "apps/bot/tareas.json").write_text(json.dumps({"pendientes": {
+            "script": "apps/local/tarea/tarea.py", "args": args, "cada_min": 15, "aviso": {"sala": "avisos"},
+            "activa": True}}), encoding="utf-8")
+        _git(d, "init", "-q")
+        _git(d, "add", "-A")
+        _git(d, "commit", "-q", "-m", "x")
+
+    def sondeo(self, args, credenciales=()):
+        self.publicado, self.owner = [], []
+
+        async def publicar(destino, texto, clave):
+            self.publicado.append((destino, texto))
+
+        aprobadas = {"repo-a/pendientes": {"script": ["repo-a", "apps/local/tarea/tarea.py"], "args": args,
+                                           "salas": ["avisos"], "cada_min_minimo": 15,
+                                           "credenciales": list(credenciales)}}
+        return PAQUETE.fondo.Sondeo(leer_cfg=lambda: {"habilitado": True, "aprobadas": aprobadas},
+                                    salas=lambda: {"avisos": "repo-a"}, publicar=publicar,
+                                    avisar_owner=self.owner.append, estado=PAQUETE.fondo.Estado())
+
+    @unittest.skipUnless(TIENE_SERVICIO, "el motor no trae bot.servicio")
+    async def test_lee_del_baseline_corre_como_servicio_y_publica(self):
+        self.baseline(["--pendientes"])
+        declaradas = await PAQUETE.motor.tareas_declaradas(["repo-a", "no-esta"])
+        self.assertEqual(set(declaradas), {"repo-a"})                          # el que no está en el baseline no aparece
+        with self.assertLogs("scripts_kb.fondo", "INFO") as registro:
+            await self.sondeo(["--pendientes"]).consultar()
+        self.assertEqual(self.publicado, [(("sala", "avisos"), "Listo el pendiente 1")], self.owner)
+        self.assertTrue(any("no se aplica" in r for r in registro.output))     # el commit queda en el log
+
+    @unittest.skipUnless(TIENE_SERVICIO, "el motor no trae bot.servicio")
+    async def test_sin_la_credencial_de_servicio_en_la_boveda_no_corre(self):
+        self.baseline(["--pendientes"])
+        with self.assertLogs("scripts_kb.fondo", "WARNING") as registro:
+            await self.sondeo(["--pendientes"], credenciales=["ODOO_LOGIN"]).consultar()
+        self.assertEqual(self.publicado, [])
+        self.assertTrue(any("ODOO_LOGIN" in r and "no corre" in r for r in registro.output), registro.output)
+
+    @unittest.skipUnless(TIENE_SERVICIO, "el motor no trae bot.servicio")
+    async def test_un_flag_reservado_no_corre(self):
+        self.baseline(["--pendientes", "--target", "prod"])
+        await self.sondeo(["--pendientes", "--target", "prod"]).consultar()
+        self.assertEqual(self.publicado, [])
+        self.assertTrue(any("lo da la instancia" in x for x in self.owner), self.owner)
 
 
 if __name__ == "__main__":

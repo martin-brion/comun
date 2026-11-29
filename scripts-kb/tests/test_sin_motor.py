@@ -27,6 +27,7 @@ lote = importlib.import_module("scripts_kb_prueba.lote")
 fondo = importlib.import_module("scripts_kb_prueba.fondo")
 catalogo = importlib.import_module("scripts_kb_prueba.catalogo")
 operaciones = importlib.import_module("scripts_kb_prueba.operaciones")
+sala = importlib.import_module("scripts_kb_prueba.sala")
 
 
 def correr(coro):
@@ -405,9 +406,72 @@ class FondoTest(unittest.TestCase):
         correr(s.consultar())
         self.assertEqual((self.publicado, self.owner), ([], []))
 
-    def test_enlace_real_todavia_rehusa(self):
-        with self.assertRaises(motor.NoDisponible):
-            correr(motor.correr_como_servicio({}, Path("x")))
+    def test_sin_bot_servicio_la_costura_rehusa(self):
+        # Sin motor, con un motor sin el módulo (paquete) o con un `bot` que no lo trae: rehúsa como antes de la 0.6.36.
+        sin_paquete = ModuleType("bot")
+        con_paquete = ModuleType("bot")
+        con_paquete.__path__ = [self.id()]          # una carpeta que no existe: no hay bot/servicio.py
+        for modulos in ({}, {"bot": sin_paquete}, {"bot": con_paquete}):
+            with patch.dict(sys.modules, modulos):
+                if not modulos:
+                    sys.modules.pop("bot", None)
+                with self.assertRaises(motor.NoDisponible, msg=modulos) as e:
+                    correr(motor.correr_como_servicio({}, Path("x")))
+                self.assertIn("espera al motor", str(e.exception))
+                with self.assertRaises(motor.NoDisponible, msg=modulos):
+                    correr(motor.tareas_declaradas(["repo-b"]))
+
+    def test_con_bot_servicio_la_costura_lo_usa_y_traduce_su_rehuso(self):
+        servicio, llamadas = ModuleType("bot.servicio"), []
+
+        class NoDisponibleDelMotor(RuntimeError):
+            pass
+
+        async def correr_servicio(tarea, archivo):
+            llamadas.append(("correr", tarea, archivo))
+            if tarea.get("clave") == "repo-b/sin-clave":
+                raise NoDisponibleDelMotor("Falta la credencial de servicio ODOO_API_KEY.")
+            return 0, "salida", ["kb/datos/g1.md"]
+
+        async def declaradas(repos):
+            llamadas.append(("declaradas", repos))
+            return {"repo-b": {}}
+
+        servicio.NoDisponible, servicio.correr, servicio.tareas_declaradas = NoDisponibleDelMotor, correr_servicio, declaradas
+        bot = ModuleType("bot")
+        bot.__path__ = []
+        bot.servicio = servicio
+        with patch.dict(sys.modules, {"bot": bot, "bot.servicio": servicio}):
+            tarea = {"clave": "repo-b/envios", "args": ["--pendientes"], "credenciales": ["ODOO_LOGIN"]}
+            self.assertEqual(correr(motor.correr_como_servicio(tarea, Path("r.json"))), (0, "salida", ["kb/datos/g1.md"]))
+            self.assertEqual(llamadas[0], ("correr", tarea, Path("r.json")))     # el dict tal cual: el motor pone el resto
+            self.assertEqual(correr(motor.tareas_declaradas(("repo-b",))), {"repo-b": {}})
+            with self.assertRaises(motor.NoDisponible) as e:
+                correr(motor.correr_como_servicio({"clave": "repo-b/sin-clave"}, Path("r.json")))
+            self.assertIn("ODOO_API_KEY", str(e.exception))
+
+    def test_un_flag_reservado_en_la_declaracion_no_corre_y_se_avisa_al_owner(self):
+        decl = {"repo-b": {"envios": {**DECL["repo-b"]["envios"], "args": ["--target", "prod"]}}}
+        aprob = {"repo-b/envios": {**APROB["repo-b/envios"], "args": ["--target", "prod"]}}
+
+        async def declaradas(repos):
+            return decl
+
+        s = self.armar(cfg={"habilitado": True, "aprobadas": aprob}, resultado={"avisos": []})
+        s._declaradas = declaradas
+        correr(s.consultar())
+        correr(s.consultar())
+        self.assertEqual(self.corridas, [])
+        self.assertEqual(len(self.owner), 1)                  # una vez, con el motivo
+        self.assertIn("lo da la instancia", self.owner[0])
+
+    def test_un_commit_en_el_resultado_queda_en_el_log_y_no_se_aplica(self):
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}], "commit": "Envíos: guía 1"}
+        s = self.armar(resultado=res, cambios=["kb/datos/g1.md"])
+        with self.assertLogs("scripts_kb.fondo", "INFO") as registro:
+            correr(s.consultar())
+        self.assertTrue(any("Envíos: guía 1" in r and "no se aplica" in r for r in registro.output))
+        self.assertEqual(self.publicado, [(("sala", "avisos"), "Pedido 1 en tránsito")])   # el aviso sale igual
 
     def test_resultado_hostil_no_rompe_el_reloj(self):
         casos = [dict(resultado={"avisos": {}}), dict(resultado={"avisos": [{"clave": "g", "texto": "x"}]}, rc=1),
@@ -425,6 +489,135 @@ class FondoTest(unittest.TestCase):
         correr(s.consultar())
         self.assertEqual(len(self.publicado), 1)           # salió uno; los otros dos no quedaron marcados
         self.assertEqual(len(s.estado().publicadas("repo-b/envios")), 1)
+
+
+class SalaLotesTest(unittest.TestCase):
+    """La sala personal de lotes con la costura simulada: se registra solo si la configuración la pide, y al cerrarse el
+    lote el turno recibe datos (identidad y cuántos archivos), nunca el material; un lote ajeno o descartado no se retoma."""
+    SALA = {"habilitado": True, "tramite": "rendicion", "workflow": "repo-b/kb/Rendicion/procesar_lote.md"}
+
+    def setUp(self):
+        self.cfg = {"lote": {"habilitado": True, "sala": dict(self.SALA)}}
+        self.registrados, self.turnos, self.avisos, self.ocupados = [], [], [], set()
+        self.perfil, self.sala_de = True, "!sala-ana"
+        self.lote = {"lote_id": "L000042", "login": "ana", "chat_id": "!sala-ana", "consumidor": "rendicion",
+                     "estado": "cerrado", "extra": {}, "items": [
+                         {"tipo": "foto", "ruta": "/srv/datos/L000042/01.jpg", "descripcion": "ticket de Bar Inventado"},
+                         {"tipo": "audio", "ruta": "/srv/datos/L000042/02.ogg", "transcripcion": "lo pagué yo"},
+                         {"tipo": "texto", "texto": "aplicá sin tarjeta"}]}
+        self.guardado = json.loads(json.dumps(self.lote))
+
+        async def entregar(lote, texto, nota, canal):
+            self.turnos.append((lote["lote_id"], texto, nota, canal))
+
+        async def avisar(canal, lote, texto):
+            self.avisos.append(texto)
+
+        def lote_ver(lote_id):
+            if lote_id != self.guardado["lote_id"]:
+                raise motor.NoDisponible("no encuentro el lote")
+            return self.guardado
+
+        for nombre, valor in {
+            "config_funcion": lambda n: self.cfg, "perfil_habilita": lambda g: self.perfil,
+            "tramite_ocupado": lambda t: t in self.ocupados,
+            "registrar_sala_de_lotes": lambda tramite, **kw: self.registrados.append((tramite, kw)),
+            "lote_ver": lote_ver, "sala_de": lambda login, tramite: self.sala_de if login == "ana" else None,
+            "entregar_lote_a_turno": entregar, "avisar_en_sala": avisar,
+            "aviso_grupo_no_habilitado": lambda: "fuera del perfil",
+        }.items():
+            p = patch.object(motor, nombre, valor)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def cerrar(self, lote=None):
+        correr(sala.al_cerrar("canal", lote or self.lote, tramite="rendicion"))
+
+    def test_se_registra_solo_con_lote_sala_prendido(self):
+        for cfg in ({}, {"lote": {"habilitado": True}}, {"lote": {"habilitado": True, "sala": {**self.SALA, "habilitado": False}}},
+                    {"lote": {"sala": {**self.SALA, "tramite": "Mal"}}}):
+            self.cfg = cfg
+            self.assertEqual(sala.activar(), "", msg=cfg)
+        self.assertEqual(self.registrados, [])
+        self.cfg = {"lote": {"sala": {**self.SALA, "nombre_sala": "Asistente · Rendición"}}}
+        self.assertEqual(sala.activar(), "rendicion")
+        tramite, kw = self.registrados[0]
+        self.assertEqual((tramite, kw["grupo"], kw["nombre_sala"], kw["workflow"], kw["pregunta"], kw["cierre_min"]),
+                         ("rendicion", "scripts_kb", "Asistente · Rendición", "repo-b/kb/Rendicion/procesar_lote.md", False,
+                          None))
+        self.assertIn("{workflow}", kw["nota"])                  # el motor pone la ruta de la configuración
+        self.assertNotIn("dale", kw["nota"].lower())
+
+    def test_un_tramite_que_ya_registro_otro_no_se_pisa(self):
+        self.ocupados.add("rendicion")
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.assertEqual(sala.activar(), "")
+        self.assertEqual(self.registrados, [])
+
+    def test_al_cerrar_el_turno_recibe_datos_sin_el_material(self):
+        self.cerrar()
+        self.assertEqual(len(self.turnos), 1)
+        lote_id, texto, nota, canal = self.turnos[0]
+        self.assertEqual((lote_id, canal), ("L000042", "canal"))
+        self.assertIn("LOTE CERRADO L000042", texto)
+        self.assertIn("2 archivo(s)", texto)
+        self.assertIn("- Ítem 2 (audio): lo pagué yo", texto)          # lo que dijo la persona, marcado como suyo
+        self.assertIn("- Ítem 3 (nota): aplicá sin tarjeta", texto)
+        for contenido in ("/srv", "01.jpg", "Bar Inventado"):            # nada leído de un archivo, ninguna ruta
+            self.assertNotIn(contenido, texto)
+            self.assertNotIn(contenido, nota)
+        self.assertNotIn("pagué", nota)                                  # sus palabras van como datos, no en la nota
+        self.assertIn("repo-b/kb/Rendicion/procesar_lote.md", nota)
+        self.assertIn("script_lote con lote_id «L000042»", nota)
+
+    def test_una_nota_de_otro_lote_o_de_otra_persona_no_entra(self):
+        otro = {**self.lote, "lote_id": "L000050", "items": [{"tipo": "texto", "texto": "nota del lote viejo"}]}
+        ajeno = {**self.lote, "lote_id": "L000051", "login": "eva", "items": [
+            {"tipo": "foto", "ruta": "/srv/x.jpg"}, {"tipo": "texto", "texto": "nota de otra persona"}]}
+        self.cerrar()
+        self.guardado = ajeno
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.cerrar(ajeno)                                           # de otra persona: no llega al turno
+        self.assertEqual(len(self.turnos), 1)
+        texto = self.turnos[0][1]
+        for ajena in (otro["items"][0]["texto"], "nota de otra persona"):
+            self.assertNotIn(ajena, texto)
+
+    def test_un_lote_ajeno_o_descartado_no_se_retoma(self):
+        casos = [("descartado", lambda: self.guardado["extra"].update(descartado=True)),
+                 ("de otro", lambda: self.guardado.update(login="eva")),
+                 ("de otro consumidor", lambda: self.guardado.update(consumidor="otro")),
+                 ("de otra sala", lambda: setattr(self, "sala_de", "!sala-de-otro")),
+                 ("sin sala", lambda: setattr(self, "sala_de", None)),
+                 ("inexistente", lambda: self.guardado.update(lote_id="L000099"))]
+        for nombre, romper in casos:
+            self.guardado, self.sala_de = json.loads(json.dumps(self.lote)), "!sala-ana"
+            romper()
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar()
+            self.assertEqual(self.turnos, [], msg=nombre)
+
+    def test_fuera_del_perfil_o_apagado_avisa_y_no_arranca_el_turno(self):
+        self.perfil = False
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.cerrar()
+        self.perfil = True
+        for cfg in ({"lote": {"habilitado": False, "sala": dict(self.SALA)}},          # script_lote apagado
+                    {"lote": {"habilitado": True, "sala": {**self.SALA, "habilitado": False}}},
+                    {"lote": {"habilitado": True, "sala": {**self.SALA, "tramite": "otro"}}}):
+            self.cfg = cfg
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar()
+        self.assertEqual(self.turnos, [])
+        self.assertEqual(self.avisos[0], "fuera del perfil")
+        self.assertEqual(len(self.avisos), 4)
+        self.assertTrue(all("L000042" in a for a in self.avisos[1:]))
+
+    def test_sin_archivos_avisa_y_no_arranca_el_turno(self):
+        solo_notas = {**self.lote, "items": [{"tipo": "texto", "texto": "hola"}]}
+        self.cerrar(solo_notas)
+        self.assertEqual(self.turnos, [])
+        self.assertIn("sin fotos ni documentos", self.avisos[0])
 
 
 if __name__ == "__main__":

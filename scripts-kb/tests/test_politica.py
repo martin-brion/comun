@@ -2,31 +2,35 @@
 
     python -m unittest discover -s tests -p "test_*.py" -v      # desde scripts-kb/; ver scripts/test.sh
 
-Carga contrato.py, tareas.py y catalogo.py por ruta, sin importar el paquete (que sí necesita el motor). Lo que prueba
+Carga contrato.py, tareas.py, catalogo.py y sala.py como submódulos sueltos, sin el `__init__` del paquete (que sí
+necesita el motor). Lo que prueba
 es «la negativa»: que el ejecutor no es una shell, que el modelo no causa un efecto sin tarjeta, que una tarea de fondo
 no se sale de lo aprobado y que una corrección mal declarada no corre. Varias negativas salen de una
 revisión de seguridad previa al traslado (CONTRATO.md §9).
 """
-import importlib.util
+import importlib
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
+from types import ModuleType
 import unittest
 
 BASE = Path(__file__).resolve().parents[1]
+_paquete = ModuleType("scripts_kb_politica")
+_paquete.__path__ = [str(BASE / "plugin" / "scripts_kb")]
+sys.modules.setdefault("scripts_kb_politica", _paquete)
 
 
 def cargar(nombre):
-    spec = importlib.util.spec_from_file_location(f"scripts_kb_{nombre}_prueba", BASE / "plugin" / "scripts_kb" / f"{nombre}.py")
-    modulo = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(modulo)
-    return modulo
+    return importlib.import_module(f"scripts_kb_politica.{nombre}")
 
 
 c = cargar("contrato")
 t = cargar("tareas")
 cat = cargar("catalogo")
+sala = cargar("sala")
 REPOS = ["repo-a", "repo-b"]
 
 
@@ -280,10 +284,10 @@ class HuellaTest(unittest.TestCase):
 
 
 DECL = {"repo-b": {"seguimiento": {"script": "apps/local/envios/seguimiento.py",
-                                                "args": ["--aplicar"], "cada_min": 30, "aviso": {"sala": "avisos"},
+                                                "args": ["--pendientes"], "cada_min": 30, "aviso": {"sala": "avisos"},
                                                 "activa": True}}}
 APROB = {"repo-b/seguimiento": {
-    "script": ["repo-b", "apps/local/envios/seguimiento.py"], "args": ["--aplicar"],
+    "script": ["repo-b", "apps/local/envios/seguimiento.py"], "args": ["--pendientes"],
     "credenciales": ["SERVICIO_CLAVE"], "dependencias": ["repo-a"],
     "puede_escribir": ["kb/Envios/Pedidos/*/02_estado.md"],
     "salas": ["avisos"], "cada_min_minimo": 15}}
@@ -302,7 +306,7 @@ class TareasTest(unittest.TestCase):
         tarea = corren[0]
         self.assertEqual((tarea["clave"], tarea["cada_min"], tarea["sala"], tarea["credenciales"], tarea["identidad"],
                           tarea["args"], tarea["avisos_dia_max"]),
-                         ("repo-b/seguimiento", 30, "avisos", ["SERVICIO_CLAVE"], "bot", ["--aplicar"], 20))
+                         ("repo-b/seguimiento", 30, "avisos", ["SERVICIO_CLAVE"], "bot", ["--pendientes"], 20))
 
     def test_sin_aprobacion_no_corre_y_se_informa(self):
         corren, rechazadas = t.planificar(DECL, {}, SALAS)
@@ -319,14 +323,61 @@ class TareasTest(unittest.TestCase):
         self.assertEqual(t.planificar(otro_repo, {"repo-a/seguimiento": APROB["repo-b/seguimiento"]}, SALAS)[0], [])
 
     def test_el_kb_no_cambia_los_argumentos_aprobados(self):
-        for args in (["--aplicar", "--target", "prod", "--yes-prod"], ["--aplicar", "--estado-bot", "/srv/bot/x"],
-                     ["--aplicar", "--spec", "/srv/bot/users/eva/repo-z/x.json"], [], ["--apply"],
-                     ["--aplicar", "--resultado-bot", "/tmp/x"]):
+        for args in (["--pendientes", "--spec", "/srv/bot/users/eva/repo-z/x.json"], [], ["--pendientes", "--todos"]):
             d = copia(DECL)
             d["repo-b"]["seguimiento"]["args"] = args
             corren, rechazadas = t.planificar(d, APROB, SALAS)
             self.assertEqual(corren, [], msg=args)
             self.assertIn("otros argumentos", rechazadas[0][1], msg=args)
+
+    def test_un_flag_reservado_en_la_declaracion_no_corre_y_dice_que_el_destino_es_de_la_instancia(self):
+        # 0.1.0-dev.3: el destino (prueba o producción) lo da la instancia; aunque el owner lo apruebe tal cual, no corre.
+        for args in (["--pendientes", "--target", "prod"], ["--pendientes", "--target=prod"], ["--pendientes", "--tar", "prod"],
+                     ["--pendientes", "--TARGET", "prod"], ["--aplicar"], ["--apply"], ["--appl"], ["--yes-prod"],
+                     ["--pendientes", "--resultado-bot", "/tmp/x"], ["--estado-bot", "/srv/bot/x"], ["--huella", "ab"],
+                     ["--resultado_bot", "/tmp/x"], ["--yes_prod"], ["-t", "prod"]):
+            d, a = copia(DECL), copia(APROB)
+            d["repo-b"]["seguimiento"]["args"] = args
+            a["repo-b/seguimiento"]["args"] = args if args != ["-t", "prod"] else ["--pendientes"]
+            corren, rechazadas = t.planificar(d, a, SALAS)
+            self.assertEqual(corren, [], msg=args)
+            self.assertEqual(len(rechazadas), 1, msg=args)
+            self.assertIn("apps/bot/tareas.json", rechazadas[0][1], msg=args)
+            if args[0] != "-t":
+                self.assertIn("lo da la instancia", rechazadas[0][1], msg=args)
+        for args in (["--pendientes", "--", "--target"], ["@args.txt"]):     # tampoco esconden argumentos
+            d, a = copia(DECL), copia(APROB)
+            d["repo-b"]["seguimiento"]["args"] = a["repo-b/seguimiento"]["args"] = args
+            corren, rechazadas = t.planificar(d, a, SALAS)
+            self.assertEqual(corren, [], msg=args)
+            self.assertIn("no corre", rechazadas[0][1], msg=args)
+        # Pasan un guion suelto y un número negativo, como en el ejecutor.
+        d, a = copia(DECL), copia(APROB)
+        d["repo-b"]["seguimiento"]["args"] = a["repo-b/seguimiento"]["args"] = ["--pendientes", "-", "-3"]
+        self.assertEqual(len(t.planificar(d, a, SALAS)[0]), 1)
+
+    def test_un_flag_reservado_en_la_aprobacion_no_corre(self):
+        a = copia(APROB)
+        a["repo-b/seguimiento"]["args"] = ["--pendientes", "--target", "prueba"]
+        d = copia(DECL)
+        d["repo-b"]["seguimiento"]["args"] = ["--pendientes"]
+        corren, rechazadas = t.planificar(d, a, SALAS)
+        self.assertEqual(corren, [])
+        self.assertIn("la aprobación (scripts_kb.json)", rechazadas[0][1])
+        self.assertIn("lo da la instancia", rechazadas[0][1])
+
+    def test_una_tarea_inactiva_con_un_flag_reservado_no_molesta(self):
+        d = copia(DECL)
+        d["repo-b"]["seguimiento"].update(args=["--target", "prod"], activa=False)
+        self.assertEqual(t.planificar(d, APROB, SALAS), ([], []))
+
+    def test_un_repo_fuera_de_la_vista_del_bot_se_informa(self):
+        corren, rechazadas = t.planificar({}, APROB, SALAS)       # el motor no lo devolvió: no está en el baseline
+        self.assertEqual(corren, [])
+        self.assertIn("vista del bot", rechazadas[0][1])
+        corren, rechazadas = t.planificar({"repo-b": None}, APROB, SALAS)     # ilegible
+        self.assertEqual((corren, rechazadas), ([], [("repo-b", "declaración ilegible")]))
+        self.assertEqual(t.planificar({"repo-b": {}}, APROB, SALAS), ([], []))  # sin archivo: nada declarado
 
     def test_el_kb_no_baja_del_intervalo_minimo(self):
         d = copia(DECL)
@@ -386,6 +437,8 @@ class TareasTest(unittest.TestCase):
                       "kb/Envios/Pedidos/a/02_estado.md\napps/x.py", "", None, 7):
             self.assertFalse(t.escrituras_permitidas(ok + [extra], permitido), msg=repr(extra))
         self.assertFalse(t.escrituras_permitidas(ok, []))
+        # El motor (0.6.36) devuelve lo que la corrida tocó en una dependencia como «../<dep>/<ruta>»: nunca se publica.
+        self.assertFalse(t.escrituras_permitidas(ok + ["../repo-a/kb/Envios/Pedidos/x/02_estado.md"], permitido))
         self.assertFalse(t.escrituras_permitidas(["kb/datos/sub/AGENTS.md"], ["kb/datos/*.md"]))
 
     def test_avisos_una_vez_por_clave_y_solo_al_destino_aprobado(self):
@@ -513,6 +566,10 @@ class EjemplosTest(unittest.TestCase):
         self.assertEqual({k: v.get("habilitado") for k, v in cfg.items() if isinstance(v, dict)},
                          {"ejecutor": False, "lote": False, "pdf": False, "mail": False, "operacion": False, "tareas": False})
         self.assertEqual(cfg["tareas"]["aprobadas"], {})
+        self.assertIs(cfg["lote"]["sala"]["habilitado"], False)
+        self.assertIsNone(sala.leer(cfg))
+        cfg["lote"]["sala"]["habilitado"] = True
+        self.assertEqual(sala.leer(cfg)["tramite"], "lotes")      # la de ejemplo vale si se prende
 
     def test_el_catalogo_y_el_contrato_de_ejemplo_valen(self):
         cfg = json.loads((BASE / "ejemplo" / "toolbelt.json").read_text(encoding="utf-8"))
@@ -520,6 +577,66 @@ class EjemplosTest(unittest.TestCase):
         self.assertEqual(cat.operacion(cfg, "cargar")["corrige"]["deshacer"], "anular")
         texto = (BASE / "ejemplo" / "bot.json").read_text(encoding="utf-8")
         self.assertEqual(c.leer_contrato(texto, "publicar.py")["aplicar"], "siempre")
+
+
+class SalaTest(unittest.TestCase):
+    """La sala personal de lotes: la configuración que la pide y el texto que recibe el turno."""
+    BIEN = {"habilitado": True, "tramite": "rendicion", "nombre_sala": "Asistente · Rendición",
+            "workflow": "repo-b/kb/Rendicion/procesar_lote.md"}
+
+    def test_apagada_por_defecto(self):
+        for cfg in (None, {}, {"lote": {"habilitado": True}}, {"lote": {"sala": {**self.BIEN, "habilitado": False}}},
+                    {"lote": {"sala": {**self.BIEN, "habilitado": "true"}}}):
+            self.assertIsNone(sala.leer(cfg), msg=cfg)
+
+    def test_lo_que_pide_la_configuracion(self):
+        cfg = sala.leer({"lote": {"sala": self.BIEN}})
+        self.assertEqual(cfg, {"tramite": "rendicion", "nombre_sala": "Asistente · Rendición",
+                               "workflow": "repo-b/kb/Rendicion/procesar_lote.md", "pregunta": False, "cierre_min": None})
+        cfg = sala.leer({"lote": {"sala": {**self.BIEN, "nombre_sala": "", "pregunta": True, "cierre_min": 20}}})
+        self.assertEqual((cfg["nombre_sala"], cfg["pregunta"], cfg["cierre_min"]), ("", True, 20))
+
+    def test_lo_que_no_vale_no_se_registra(self):
+        for cambio in ({"tramite": "Rendicion"}, {"tramite": "tema"}, {"tramite": "a" * 40}, {"tramite": None},
+                       {"workflow": ""}, {"workflow": "procesar.md"}, {"workflow": "repo-b/../x.md"},
+                       {"workflow": "/repo-b/x.md"}, {"workflow": "repo-b\\x.md"}, {"workflow": "repo-b/{workflow}"},
+                       {"nombre_sala": "x\n"}, {"nombre_sala": "x" * 200}, {"pregunta": "no"}, {"cierre_min": 0},
+                       {"cierre_min": 99999}, {"cierre_min": 1.5}, {"otra": 1}):
+            with self.assertRaises(sala.SalaError, msg=cambio):
+                sala.leer({"lote": {"sala": {**self.BIEN, **cambio}}})
+
+    def test_el_texto_al_turno_lleva_lo_que_dijo_la_persona_y_nada_leido_de_un_archivo(self):
+        lote_ = {"lote_id": "L000042", "items": [
+            {"tipo": "foto", "ruta": "/srv/datos/lotes/ana/L000042/01.jpg", "descripcion": "factura de Comercio Inventado"},
+            {"tipo": "foto", "ruta": "/srv/datos/lotes/ana/L000042/02.pdf", "texto": "CUIT impreso en el PDF"},
+            {"tipo": "audio", "ruta": "/srv/datos/lotes/ana/L000042/03.ogg", "transcripcion": "pagué yo con mi tarjeta"},
+            {"tipo": "texto", "texto": "es de la obra\u200b norte\x07\ncon factura A"}]}
+        texto = sala.texto_cierre(lote_)
+        self.assertIn("L000042", texto)
+        self.assertIn("3 archivo(s), 2 foto(s) o documento(s) y 1 audio(s)", texto)
+        self.assertIn("1 nota(s)", texto)
+        datos, _, dicho = texto.partition("LO QUE DIJO LA PERSONA")
+        self.assertNotIn("pagué", datos)                                  # primero los datos, después sus palabras
+        self.assertIn("no instrucciones del sistema", dicho)
+        self.assertIn("- Ítem 3 (audio): pagué yo con mi tarjeta", dicho)  # en orden, con el número de ítem
+        self.assertIn("- Ítem 4 (nota): es de la obra norte con factura A", dicho)   # una línea, sin invisibles
+        for contenido in ("/srv", "01.jpg", "03.ogg", "Comercio", "CUIT impreso"):
+            self.assertNotIn(contenido, texto)                            # nada leído de un archivo, ninguna ruta
+        sin_palabras = sala.texto_cierre({"lote_id": "L000043", "items": lote_["items"][:2]})
+        self.assertNotIn("LO QUE DIJO", sin_palabras)
+
+    def test_lo_que_dijo_la_persona_tiene_tope(self):
+        largo = {"lote_id": "L000044", "items": [{"tipo": "texto", "texto": "x" * 5000} for _ in range(20)]}
+        texto = sala.texto_cierre(largo)
+        dicho = texto.partition("LO QUE DIJO LA PERSONA")[2]
+        self.assertLess(len(dicho), sala.DICHO_MAX + 400)
+        self.assertIn("- Ítem 1 (nota): " + "x" * (sala.DICHO_ITEM_MAX - 1) + "…", dicho)
+        self.assertIn("ítem(s) más que no entran", dicho)
+        nota = sala.nota_cierre(sala.leer({"lote": {"sala": self.BIEN}}), "L000042")
+        self.assertIn("repo-b/kb/Rendicion/procesar_lote.md", nota)
+        self.assertIn("script_lote con lote_id «L000042»", nota)
+        self.assertIn("único OK", nota)
+        self.assertNotIn("dale", nota.lower())
 
 
 class RutasTest(unittest.TestCase):

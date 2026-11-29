@@ -2,9 +2,10 @@
 
 Es una tarea de fondo del plugin (`Plugin.servicios`, API del motor): cada `intervalo_s` mira el perfil y la
 configuración y, si corresponde, hace una vuelta de `Sondeo.consultar`. No conoce ninguna tarea: las lee de
-`apps/bot/tareas.json` de cada repo y de la aprobación del owner. Nace apagado, y aunque se prenda no corre nada hasta
-que el motor ofrezca una identidad de servicio: `motor.tareas_declaradas` y `motor.correr_como_servicio` rehúsan y el
-reloj lo deja en el log una vez.
+`apps/bot/tareas.json` de cada repo (del baseline, la vista del bot) y de la aprobación del owner. Nace apagado. Corre
+con la identidad de servicio del motor (`bot.servicio`, desde la 0.6.36); con un motor sin ella, `motor.tareas_declaradas`
+y `motor.correr_como_servicio` rehúsan y el reloj lo deja en el log una vez. Un `commit` en el resultado no se aplica
+ni se publica: queda en el log.
 
 Cuándo corrió cada tarea y qué avisos ya salieron se guardan en disco: un reinicio del bot no adelanta una corrida
 (el intervalo mínimo cuida un cupo ajeno) ni repite un aviso.
@@ -137,11 +138,14 @@ class Sondeo:
                 self._avisar_owner(f"Tarea {tarea['clave']}: resultado desmedido; no se publica.")
                 return
             try:
-                salen = tareas.publicables(json.loads(archivo.read_text(encoding="utf-8")), tarea,
-                                           estado.publicadas(tarea["clave"]))
+                datos = json.loads(archivo.read_text(encoding="utf-8"))
+                salen = tareas.publicables(datos, tarea, estado.publicadas(tarea["clave"]))
             except (ValueError, RecursionError, tareas.TareaError) as exc:
                 self._avisar_owner(f"Tarea {tarea['clave']}: resultado ilegible ({type(exc).__name__}).")
                 return
+            if commit := tareas.mensaje_commit(datos):
+                # La identidad de servicio no commitea ni sube nada: el pedido queda en el log, nunca se aplica.
+                log.info("scripts_kb.fondo: %s pidió un commit («%s»): no se aplica ni se publica", tarea["clave"], commit)
         ahora = self._reloj()
         cupo = tarea["avisos_dia_max"] - estado.publicados_desde(tarea["clave"], ahora - 86400)
         if len(salen) > max(cupo, 0):
