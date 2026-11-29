@@ -26,6 +26,9 @@ TEXTOS = {
     "ingerir.informe_sin_cuerpo": ("  (un mail sin cuerpo puede serlo de verdad; cotejar contra el cliente de correo "
                                    "si son muchos: la regeneración lo compara)"),
     "ingerir.informe_antivirus_no_corrido": "Antivirus: NO CORRIDO (ensayo sin clamd)  <<< --aplicar lo exige",
+    "ingerir.ayuda_padron": "padron_correo.json ya congelado (lo arma la instalación)",
+    "ingerir.ayuda_marcas": "marcas_outlook.json (mail marcas); opcional",
+    "ingerir.ayuda_censo": "censo_outlook.json (mail arbol --clases); opcional",
     # ingesta_viva
     "ingesta_viva.ayuda_store": "raíz montada del archivo (default {store})",
     "ingesta_viva.ayuda_lotes": "carpeta con lotes/<etiqueta>/*.tar (default <base>/lotes)",
@@ -34,12 +37,25 @@ TEXTOS = {
     "ingesta_viva.aviso_huecos": "metadatos: {n} hueco(s) declarado(s) por quien escribe los metadatos",
     # vistas
     "vistas.ayuda_publicar": "raíz UNC del archivo donde copiar los shards nuevos",
+    "vistas.ayuda_padron": "padron_correo.json (lo arma la instalación)",
     # captura
     "captura.sin_credenciales": "[{prefijo}] sin credenciales de {casilla} en el gestor de secretos",
     "captura.aviso_sin_metadatos": "¿está parado lo que escribe los metadatos?",
+    # aviso
+    "aviso.avisa_el_monitor": "la corrida falló; avisa el monitor en su próxima vuelta ({motivo})",
+    "aviso.ya_aviso": "la corrida falló; el monitor no está mirando ({motivo}) y el aviso de hoy ya salió",
+    "aviso.mandada": "aviso mandado a {para} (de respaldo: {motivo})",
+    "aviso.sin_credenciales": "sin {credencial}_* en el gestor de secretos: no puedo avisar (ver el log de la corrida)",
+    "aviso.asunto": "Falló la corrida del archivo de correo",
+    "aviso.cuerpo": "La corrida del archivo de correo terminó con error ({hora}). Aviso de respaldo: {motivo}",
+    "aviso.cola": "Últimas {n} líneas del log de la corrida (saneadas):",
     # nucleo.antivirus
     "antivirus.no_responde": "clamd en {destino} no responde ({error})",
+    # acl y permisos
+    "acl.subida_fallo": "acl.py: falló subiendo el plan (rc={rc}).",
+    "permisos.sin_credencial": "sin {prefijo}_USER/_PASS en el gestor de secretos",
     # grupos: van a la descripción de los grupos en el directorio y a los bytes del plan
+    "grupos.ayuda_sombra": "piloto: dobles + el grupo del piloto",
     "grupos.descripcion_identidad": "Lectores del archivo de correo, identidad {identidad}",
     "grupos.descripcion_piloto": "Piloto en sombra: dobles de mandos medios para el archivo de correo",
     "grupos.descripcion_doble": ("Doble de prueba del archivo de correo (piloto en sombra): hace de {hace_de}. "

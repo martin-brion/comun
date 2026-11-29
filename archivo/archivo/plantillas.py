@@ -27,6 +27,8 @@ PROHIBIDOS = {"s": set(SIMPLES) | {"\r", "\n"},
               "l": {"\r", "\n", "\x00"}}
 DONDE = {"s": "entre comillas simples", "d": "entre comillas dobles", "l": "en una línea"}
 RE_MARCADOR = re.compile(r"\{\{([A-Za-z]+):([^{}]*)\}\}")
+RE_TABLA = re.compile(r"^([ \t]*)\{\{p:([^{}]*)\}\}[ \t]*(\r?\n|\Z)")
+TABLAS = ("permisos.principales_conocidos",)
 RE_SIN_TIPO = re.compile(r"\{\{([a-z][a-z0-9_.]*)\}\}")
 
 
@@ -83,11 +85,42 @@ def _valor(clave, valores):
     return str(v)
 
 
+def _ramas_principales(tabla, indentacion, fin, nombre, n):
+    """Una rama de `switch` por cada principal conocido: `'<nombre>' { '<SID>' }`, o, si el valor empieza con `-` (un
+    RID relativo al dominio), `'<nombre>' { $dominioSid+'<RID>' }`. Un nombre o un valor vacío, o con retorno, salto
+    de línea o NUL, es `ConfigError`."""
+    if not isinstance(tabla, dict):
+        raise ConfigError(f"{nombre}:{n}: la tabla de principales conocidos es un diccionario")
+
+    def simple(texto):
+        return "'" + texto.replace("'", "''") + "'"
+
+    lineas = []
+    for principal, valor in tabla.items():
+        for texto in (principal, valor):
+            if not isinstance(texto, str) or not texto or set(texto) & {"\r", "\n", "\x00"}:
+                raise ConfigError(f"{nombre}:{n}: un principal o un SID vacío o con salto de línea")
+        sid = "$dominioSid+" + simple(valor) if valor.startswith("-") else simple(valor)
+        lineas.append(f"{indentacion}{simple(principal)} {{ {sid} }}")
+    return "".join(linea + (fin or "\n") for linea in lineas)
+
+
 def armar(texto, valores=None, nombre="plantilla"):
     """El script armado desde `texto`. Los valores salen de `valores` (clave → valor) o, sin ellos, de la
-    configuración vigente."""
+    configuración vigente. Una línea que solo dice `{{p:permisos.principales_conocidos}}` se reemplaza por una rama
+    de `switch` por cada principal conocido (`_ramas_principales`)."""
     salida = []
     for n, linea in enumerate(texto.splitlines(keepends=True), 1):
+        tabla = RE_TABLA.match(linea)
+        if tabla:
+            clave = tabla.group(2)
+            if clave not in TABLAS:
+                raise ConfigError(f"{nombre}:{n}: tabla desconocida ({clave})")
+            if valores is not None and clave not in valores:
+                raise ConfigError(f"plantilla: falta el valor de {clave}")
+            contenido = valores[clave] if valores is not None else config.valor(clave)
+            salida.append(_ramas_principales(contenido, tabla.group(1), tabla.group(3), nombre, n))
+            continue
         if any(m.group(1) in config.CLAVES for m in RE_SIN_TIPO.finditer(linea)):
             raise ConfigError(f"{nombre}:{n}: marcador sin tipo de comillas")
         marcadores = list(RE_MARCADOR.finditer(linea))

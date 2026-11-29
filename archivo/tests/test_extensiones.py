@@ -252,6 +252,16 @@ class Incluidos(ConRegistro):
         self.assertEqual({k[0] for k in ext.PUNTOS if k[0].startswith("archivo.")}, set(puntos.MIEMBROS))
         self.assertEqual(len(puntos.MIEMBROS), 8)
 
+    def test_cliente_es_una_bandera_de_permisos_sin_miembro_propio(self):
+        """`cliente` se declara en `capacidades` pero no exige ni omite ningún miembro: `abrir_cliente` lo tiene todo
+        proveedor de permisos (CONTRATO §2.3)."""
+        self.assertIn("cliente", puntos.CAPACIDADES["archivo.permisos"])
+        validar = puntos.validador("archivo.permisos")
+        base = {"abrir_cliente": lambda opciones: None}
+        for caps in (frozenset(), frozenset({"cliente"})):
+            self.assertTrue(validar(NS(capacidades=caps, **base)))
+        self.assertFalse(validar(NS(capacidades=frozenset({"inventada"}), **base)))
+
 
 class ProveedorConfigurado(ConRegistro):
     def setUp(self):

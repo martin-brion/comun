@@ -136,5 +136,39 @@ class Plantilla(unittest.TestCase):
             plantillas.armar("$n = '{{s:captura.puerto}}'", {})
 
 
+class Tablas(unittest.TestCase):
+    """`{{p:permisos.principales_conocidos}}` sola en una línea: una rama de `switch` por principal conocido."""
+    T = "permisos.principales_conocidos"
+
+    def test_una_rama_por_principal(self):
+        texto = "switch ($n) {\n    {{p:%s}}\n    default { 0 }\n}\n" % self.T
+        valores = {self.T: {"SYSTEM": "S-1-5-18", "Todos": "-513", "O'Brien": "S-1-5-9"}}
+        self.assertEqual(plantillas.armar(texto, valores),
+                         "switch ($n) {\n    'SYSTEM' { 'S-1-5-18' }\n    'Todos' { $dominioSid+'-513' }\n"
+                         "    'O''Brien' { 'S-1-5-9' }\n    default { 0 }\n}\n")
+        self.assertEqual(plantillas.armar("{{p:%s}}\r\n" % self.T, {self.T: {"A": "S-1"}}), "'A' { 'S-1' }\r\n")
+        self.assertEqual(plantillas.armar("{{p:%s}}" % self.T, {self.T: {"A": "S-1"}}), "'A' { 'S-1' }\n")
+        self.assertEqual(plantillas.armar("x\n{{p:%s}}\ny\n" % self.T, {self.T: {}}), "x\ny\n")
+
+    def test_desde_la_configuracion(self):
+        config.reiniciar()
+        try:
+            config.registrar({"permisos": {"principales_conocidos": {"A": "S-1"}}})
+            self.assertEqual(plantillas.armar("{{p:%s}}\n" % self.T), "'A' { 'S-1' }\n")
+            config.registrar({})
+            self.assertEqual(plantillas.armar("{{p:%s}}\n" % self.T), "")          # el defecto es {}
+        finally:
+            config.reiniciar()
+
+    def test_lo_que_no_se_puede_armar_es_error(self):
+        for texto, valores in (("{{p:permisos.otra}}\n", {}), ("x {{p:%s}}\n" % self.T, {self.T: {"A": "S-1"}}),
+                               ("{{p:%s}}\n" % self.T, {}), ("{{p:%s}}\n" % self.T, {self.T: ["A"]}),
+                               ("{{p:%s}}\n" % self.T, {self.T: {"A": ""}}),
+                               ("{{p:%s}}\n" % self.T, {self.T: {"A": "S-1\n-2"}}),
+                               ("{{p:%s}}\n" % self.T, {self.T: {"A\x00": "S-1"}})):
+            with self.subTest(texto=texto, valores=valores), self.assertRaises(ConfigError):
+                plantillas.armar(texto, valores)
+
+
 if __name__ == "__main__":
     unittest.main()

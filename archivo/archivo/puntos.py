@@ -61,6 +61,13 @@ MIEMBROS = {
 #: Las capacidades que puede declarar un proveedor de cada punto que las tiene.
 CAPACIDADES = {p: frozenset(c for _, c in m.values() if c) for p, m in MIEMBROS.items() if "capacidades" in m}
 
+#: Capacidades que son una bandera sin miembro propio (CONTRATO §2.3, permisos): `cliente` dice que el proveedor pone
+#: permisos por SMB. `abrir_cliente` lo tiene todo proveedor (`ninguno` devuelve `None`), así que no se exige ni se
+#: omite según la bandera.
+BANDERAS = {"archivo.permisos": frozenset({"cliente"})}
+for _punto, _banderas in BANDERAS.items():
+    CAPACIDADES[_punto] = CAPACIDADES[_punto] | _banderas
+
 #: Los puntos cuyo proveedor configurado es una lista (`[proveedores] fuente`).
 VARIOS = frozenset({"archivo.fuente"})
 
