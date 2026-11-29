@@ -1,0 +1,132 @@
+param(
+    [Parameter(Mandatory=$true)][string]$Carpeta,
+    [Parameter(Mandatory=$true)][string]$Pc,
+    [string]$Modo = 'Estado',
+    [string]$Esperado = '',
+    [switch]$Aplicar
+)
+# Permiso TEMPORAL de escritura para la CUENTA DE EQUIPO de una PC del parque sobre UNA carpeta de lote VACIA de la base
+# de lotes: la tarea del sistema que corre en esa PC copia el archivo de datos directo al recurso compartido, sin
+# secretos ni doble salto. Nada fuera de esa carpeta, salvo el respaldo de su DACL en la carpeta de respaldos del
+# archivo. Hermano de lote-lectura-svc (lectura de la cuenta de servicio sobre un lote ya copiado).
+#   Estado  : SDDL de la carpeta, items, ACE y duenos de la cuenta. No escribe.
+#   Agregar : la carpeta tiene que estar VACIA; -Esperado = su SDDL previa, que tiene que seguir igual; rehusa si la
+#             cuenta ya tiene alguna ACE. Con -Aplicar: icacls /save a _acl, ACE Modify heredable (CI|OI) y relectura.
+#   Quitar  : -Esperado = la SDDL previa a Agregar. Con -Aplicar saca la ACE explicita de la carpeta; si la DACL queda
+#             distinta SOLO por el flag AI la devuelve a la SDDL exacta (FijarSddl); los archivos que la cuenta creo
+#             pasan a ser de Administradores. Relee: carpeta igual a -Esperado y ningun item con la cuenta.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$base = '{{s:lotes.base_servidor}}\'
+$aclDir = '{{s:permisos.servidor.raiz_local}}\{{s:permisos.carpeta_respaldos}}'
+$derechos = [Security.AccessControl.FileSystemRights]'Modify, Synchronize'
+$flags = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+$sidType = [Security.Principal.SecurityIdentifier]
+$admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+
+function Emit($obj) {
+    $json = $obj | ConvertTo-Json -Depth 6 -Compress
+    [regex]::Replace($json, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+function Sddl($ruta) { (Get-Item -LiteralPath $ruta -Force).GetAccessControl('Access').GetSecurityDescriptorSddlForm('Access') }
+function Hijos { @(Get-ChildItem -LiteralPath $Carpeta -Force -Recurse) }
+function SinAI([string]$s) { [regex]::Replace($s, '^D:([A-Z]*?)AI', 'D:$1') }
+function FijarSddl([string]$ruta, [string]$s) {
+    # SetAccessControl prende el flag AI al propagar; SetFileSecurityW fija el descriptor exacto de ESE item
+    if (-not ('SdNatPc' -as [type])) {
+        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class SdNatPc { [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool SetFileSecurityW(string f, uint si, byte[] sd); }'
+    }
+    $raw = [Security.AccessControl.RawSecurityDescriptor]::new($s)
+    $bytes = New-Object byte[] $raw.BinaryLength
+    $raw.GetBinaryForm($bytes, 0)
+    if (-not [SdNatPc]::SetFileSecurityW($ruta, 4, $bytes)) { throw ("SetFileSecurityW fallo en $ruta (" + [Runtime.InteropServices.Marshal]::GetLastWin32Error() + ')') }
+}
+function Explicitas {
+    @((Get-Item -LiteralPath $Carpeta -Force).GetAccessControl('Access').GetAccessRules($true, $false, $sidType) |
+      Where-Object { $_.IdentityReference.Value -eq $sid } |
+      ForEach-Object { [string]$_.FileSystemRights + '|' + [string]$_.InheritanceFlags + '|' + [string]$_.AccessControlType })
+}
+function ConCuenta {
+    @(Hijos | Where-Object { (Sddl $_.FullName).Contains($sid) } | ForEach-Object { $_.Name })
+}
+function DeLaCuenta {
+    @(Hijos | Where-Object { $_.GetAccessControl('Owner').GetOwner($sidType).Value -eq $sid } | ForEach-Object { $_.Name })
+}
+
+$Carpeta = $Carpeta.TrimEnd('\')
+if (-not $Carpeta.StartsWith($base, [StringComparison]::OrdinalIgnoreCase) -or $Carpeta.Substring($base.Length).Contains('\') -or
+    $Carpeta.Length -le $base.Length) { throw "Solo una carpeta de lote directamente bajo $base" }
+if (-not (Test-Path -LiteralPath $Carpeta -PathType Container)) { throw "No existe $Carpeta" }
+if ($Pc -notmatch '^[A-Za-z0-9_-]{1,15}$') { throw "Nombre de PC invalido: $Pc" }
+$cuenta = "{{d:permisos.dominio_netbios}}\$($Pc.ToUpper())`$"
+$sid = ([Security.Principal.NTAccount]$cuenta).Translate($sidType).Value
+$sidObj = [Security.Principal.SecurityIdentifier]::new($sid)
+$antes = Sddl $Carpeta
+$items = @(Hijos | ForEach-Object { $_.Name })
+
+if ($Modo -eq 'Estado') {
+    Emit ([ordered]@{ Modo = 'Estado'; Writes = $false; Cuenta = $cuenta; Sid = $sid; Sddl = $antes; Items = $items
+                      Explicitas = @(Explicitas); ConCuenta = @(ConCuenta); DeLaCuenta = @(DeLaCuenta) })
+    return
+}
+if (-not $Esperado) { throw "$Modo exige -Esperado (la SDDL previa de la carpeta)" }
+
+if ($Modo -eq 'Agregar') {
+    if ($items.Count) { throw ("La carpeta no esta vacia (" + ($items -join ', ') + '): el permiso es para una carpeta de lote nueva') }
+    if ((SinAI $antes) -ne (SinAI $Esperado)) { throw 'La DACL de la carpeta cambio desde la foto' }
+    if ($antes.Contains($sid)) { throw "La cuenta ya tiene ACE en la carpeta: revisar a mano" }
+    if (-not $Aplicar) { Emit ([ordered]@{ Modo = 'Agregar'; Writes = $false; Cuenta = $cuenta; Sid = $sid; Agregaria = 'Modify|ContainerInherit, ObjectInherit|Allow en la carpeta' }); return }
+    if (-not (Test-Path -LiteralPath $aclDir -PathType Container)) { throw "No existe $aclDir" }
+    $resp = Join-Path $aclDir ((Get-Date -Format 'yyyyMMdd_HHmmss') + '_lote-pc-escritura.aclbackup')
+    $null = & icacls.exe "$Carpeta" /save "$resp" /c /q
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resp)) { throw 'No pude guardar la DACL previa (icacls /save)' }
+    $di = Get-Item -LiteralPath $Carpeta -Force
+    $acl = $di.GetAccessControl('Access')
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sidObj, $derechos, $flags, 'None', 'Allow'))
+    $di.SetAccessControl($acl)
+    $despues = Sddl $Carpeta
+    $problemas = @()
+    if (-not $despues.Contains('(A;OICI;0x1301bf;;;' + $sid + ')')) { $problemas += 'la carpeta no tiene la ACE explicita de Modify' }
+    $propia = [regex]::Replace($despues, '\([^()]*;' + [regex]::Escape($sid) + '\)', '')
+    if ((SinAI $propia) -ne (SinAI $antes)) { $problemas += 'fuera de la ACE cambio la DACL' }
+    $restaurar = 'icacls "' + (Split-Path -Parent $Carpeta) + '" /restore "' + $resp + '" /c'
+    Emit ([ordered]@{ Modo = 'Agregar'; Applied = $true; Cuenta = $cuenta; Sid = $sid; Respaldo = $resp; Restaurar = $restaurar
+                      Sddl = $despues; Explicitas = @(Explicitas); Problemas = $problemas })
+    return
+}
+
+if ($Modo -eq 'Quitar') {
+    $quitaria = @(Explicitas)
+    $duenos = @(DeLaCuenta)
+    if (-not $Aplicar) { Emit ([ordered]@{ Modo = 'Quitar'; Writes = $false; Cuenta = $cuenta; Quitaria = $quitaria; Items = $items; DeLaCuenta = $duenos }); return }
+    if ($quitaria.Count) {
+        $di = Get-Item -LiteralPath $Carpeta -Force
+        $acl = $di.GetAccessControl('Access')
+        $acl.PurgeAccessRules($sidObj)
+        $di.SetAccessControl($acl)
+    }
+    $refijada = $false
+    $medio = Sddl $Carpeta
+    if ($medio -ne $Esperado -and (SinAI $medio) -eq (SinAI $Esperado)) { FijarSddl $Carpeta $Esperado; $refijada = $true }
+    # Dueno: la cuenta de equipo creo los archivos y, como duena, conservaria READ_CONTROL y WRITE_DAC aun sin ACE.
+    # Pasan a Administradores; si el token no la tiene como posible duena, a la cuenta que corre esto, que siempre
+    # puede tomarlos con WRITE_OWNER (sin SeRestorePrivilege).
+    $yo = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $sinDueno = @(); $nuevoDueno = @{}
+    foreach ($i in @(Hijos | Where-Object { $_.GetAccessControl('Owner').GetOwner($sidType).Value -eq $sid })) {
+        $hecho = $false
+        foreach ($quien in $admins, $yo) {
+            try { $o = $i.GetAccessControl('Owner'); $o.SetOwner($quien); $i.SetAccessControl($o); $hecho = $true; $nuevoDueno[$i.Name] = $quien.Value; break } catch { $ultimo = $_.Exception.Message }
+        }
+        if (-not $hecho) { $sinDueno += "$($i.Name): $ultimo" }
+    }
+    $despues = Sddl $Carpeta
+    $resto = @(ConCuenta)
+    $duenosResto = @(DeLaCuenta)
+    Emit ([ordered]@{ Modo = 'Quitar'; Applied = $true; Cuenta = $cuenta; Quitadas = $quitaria; RefijadaSoloAI = $refijada
+                      Igual = ($despues -eq $Esperado -and -not $resto.Count); ConCuenta = $resto
+                      DuenoCambiado = @($duenos | Where-Object { $duenosResto -notcontains $_ }); NuevoDueno = $nuevoDueno; DeLaCuenta = $duenosResto
+                      SinCambiarDueno = $sinDueno; Items = @(Hijos | ForEach-Object { $_.Name }) })
+    return
+}
+throw "Modo desconocido: $Modo (Estado | Agregar | Quitar)"

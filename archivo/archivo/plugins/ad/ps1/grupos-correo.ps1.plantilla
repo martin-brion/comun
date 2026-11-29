@@ -1,0 +1,76 @@
+param([Parameter(Mandatory=$true)][string]$PlanB64,[switch]$Aplicar)
+# Alta y conciliacion EXACTA de los grupos de lectura del archivo de correo (uno por identidad): primero todas las
+# altas, despues bajas exactas del plan. Cuenta con el minimo privilegio: gestiona grupos y usuarios, nunca el
+# servidor de archivos.
+$ErrorActionPreference='Stop'
+Import-Module ActiveDirectory
+$plan=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($PlanB64)) | ConvertFrom-Json
+$groupsOU='{{s:directorio.ad.ou_grupos}}'
+$usersOU='{{s:directorio.ad.ou_usuarios_prueba}}'
+$null=Get-ADOrganizationalUnit -Identity $groupsOU
+$null=Get-ADOrganizationalUnit -Identity $usersOU
+foreach($target in $plan.Groups) {
+    if ($target.Sam -notmatch '^{{s:directorio.prefijo_grupo}}') { throw "Fuera de la convencion {{d:directorio.prefijo_grupo}}*, no se toca: $($target.Sam)" }
+}
+$before=@();$actions=@()
+# Dobles del piloto en sombra: solo cuentas con el prefijo de pruebas, que NO existan (nunca apropiarse de una).
+$nuevos=@()
+foreach($t in @($plan.CreateTestUsers)) {
+    if(-not $t){continue}
+    if($t.Sam -cnotmatch '^{{s:directorio.piloto.prefijo_doble}}[a-z0-9-]+$'){throw "Solo se crean dobles {{d:directorio.piloto.prefijo_doble}}*: $($t.Sam)"}
+    if(@(Get-ADUser -Filter "SamAccountName -eq '$($t.Sam)'").Count){throw "$($t.Sam) ya existe: releer y generar otro plan, no tomar la cuenta"}
+    $nuevos+=$t.Sam
+    $actions+=@{Action='CreateDisabledTestUser';Sam=$t.Sam}
+}
+foreach($target in $plan.Groups) {
+    $g=Get-ADGroup -LDAPFilter ('(sAMAccountName='+$target.Sam+')') -Properties member
+    if($target.Create -and $g){throw "Grupo nuevo ya existe: $($target.Sam)"}
+    if(-not $target.Create) {
+        if(-not $g -or $g.SID.Value -ne $target.SID){throw "Identidad cambio: $($target.Sam)"}
+        if((@($g.member | Sort-Object) -join ';') -ne (@($target.BeforeMembers | Sort-Object) -join ';')){throw "Membresia cambio: $($target.Sam)"}
+        $before+=@{Sam=$g.SamAccountName;SID=$g.SID.Value;DN=$g.DistinguishedName;Members=@($g.member)}
+    }
+    foreach($sam in $target.DesiredUsers) {if($sam -notin $nuevos){$null=Get-ADUser -Identity $sam}}
+    $actions+=@{Action=if($target.Create){'CreateGroup'}else{'ReconcileMembers'};Sam=$target.Sam;Users=@($target.DesiredUsers)}
+}
+function Emit($obj) {
+    $json=$obj | ConvertTo-Json -Depth 10 -Compress
+    [regex]::Replace($json,'[^\x00-\x7F]',{param($m) '\u{0:x4}' -f [int][char]$m.Value})
+}
+if(-not $Aplicar){Emit @{Mode='Ensayar';Before=$before;Actions=$actions;Writes=$false};return}
+# A partir de aca escribe: la invocacion sin -Aplicar (arriba) ya probo que no hay drift.
+$creados=@()
+foreach($t in @($plan.CreateTestUsers)) {
+    if(-not $t){continue}
+    # sin -AccountPassword y -Enabled $false: no puede iniciar sesion hasta que alguien le ponga una clave
+    New-ADUser -Name $t.Sam -SamAccountName $t.Sam -UserPrincipalName ($t.Sam+'@{{s:directorio.ad.dominio_dns}}') -Path $usersOU `
+        -Description $t.Description -Enabled $false
+    $u=Get-ADUser -Identity $t.Sam -Properties Enabled
+    if($u.Enabled){throw "El doble $($t.Sam) quedo habilitado: revisar"}
+    $creados+=@{Sam=$u.SamAccountName;SID=$u.SID.Value;DN=$u.DistinguishedName;Enabled=$u.Enabled}
+}
+foreach($target in $plan.Groups) {
+    if($target.Create) {
+        New-ADGroup -Name $target.Sam -SamAccountName $target.Sam -GroupScope Global -GroupCategory Security -Path $groupsOU -Description $target.Description
+    }
+    $g=Get-ADGroup -Identity $target.Sam -Properties member
+    foreach($sam in $target.DesiredUsers) {
+        $user=Get-ADUser -Identity $sam
+        if($user.DistinguishedName -notin @($g.member)){Add-ADGroupMember -Identity $g -Members $user}
+    }
+}
+foreach($target in $plan.Groups) {
+    if($target.Create){continue}
+    $desired=@($target.DesiredUsers | ForEach-Object {(Get-ADUser -Identity $_).DistinguishedName})
+    foreach($dn in @($target.BeforeMembers)) {
+        if($dn -notin $desired){Remove-ADGroupMember -Identity $target.Sam -Members $dn -Confirm:$false}
+    }
+}
+$results=@()
+foreach($target in $plan.Groups) {
+    $g=Get-ADGroup -Identity $target.Sam -Properties member
+    $desired=@($target.DesiredUsers | ForEach-Object {(Get-ADUser -Identity $_).DistinguishedName} | Sort-Object)
+    if((@($g.member | Sort-Object) -join ';') -ne ($desired -join ';')){throw "Verificacion de miembros fallo: $($target.Sam)"}
+    $results+=@{Sam=$g.SamAccountName;SID=$g.SID.Value;DN=$g.DistinguishedName;Members=@($g.member)}
+}
+Emit @{Mode='Aplicar';Applied=$true;Before=$before;CreatedUsers=$creados;Groups=$results}
