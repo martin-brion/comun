@@ -2,7 +2,9 @@
 las carpetas, los ids, las políticas de la casa y los borradores."""
 import base64
 import contextlib
+import hashlib
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -10,11 +12,11 @@ import types
 import unittest
 from unittest import mock
 
-from mail import NoSoportado, politicas
+from mail import NoSoportado, huella_eml, politicas
 from mail.thunderbird import Adaptador, borrador as B
 from mail.thunderbird.adaptador import CarpetaInexistente
 
-from thunderbird_simulado import PERSONA, ThunderbirdSimulado, eml
+from thunderbird_simulado import PERSONA, ErrorSimulado, ThunderbirdSimulado, _carpeta, eml
 
 CLAVES_FILA = {"fecha", "no_leido", "flagueado", "de", "asunto", "adjuntos", "entry_id"}
 TABLA = "<p>Precios:</p><table><tr><th>Item</th><th>Precio</th></tr><tr><td>Tornillo</td><td>10</td></tr></table>"
@@ -161,7 +163,7 @@ class TestLectura(Base):
         with self.assertRaisesRegex(NoSoportado, "este cliente no envía"):
             self.ad.enviar_borrador("1.00000000")
         with self.assertRaisesRegex(NoSoportado, "propio de Outlook"):
-            self.ad.propio("arbol")
+            self.ad.propio("marcas")
 
     def test_tablas_adjuntos_y_mail_entero(self):
         i = self.id_de("Lista de precios")
@@ -811,6 +813,240 @@ class TestHiloEnThunderbird(Base):
         politicas.registrar(types.SimpleNamespace(despues_de_armar=mira))
         self.ad.reenviar(self.id_de("Re: Cotización 77"), "dario@ejemplo.test", "Va.", draft=True)
         self.assertEqual(vistos, [None, None])
+
+
+class TestArbolYHuellas(Base):
+    """`arbol` y `huellas` (CONTRATO §3.1): el formato de Outlook, sobre el mail crudo."""
+
+    ITEM = ["carpeta", "message_id", "fecha_utc", "entrega_utc", "de", "sender", "para", "asunto_sha1", "clase",
+            "sent", "unsent", "leido", "sensitivity", "n_adjuntos", "cuerpo", "adjuntos"]
+
+    def setUp(self):
+        super().setUp()
+        self.tb.agregar("account1://Sent", eml("Enviado a Bruno", de=f"Persona Prueba <{PERSONA}>",
+                                               para="Bruno Ensayo <bruno@ejemplo.test>", dias=4), leido=True)
+        self.tb.agregar("account1://Drafts", eml("A medio escribir", de=f"Persona Prueba <{PERSONA}>", dias=0),
+                        leido=True)
+        self.tb.agregar("account2://Archivo", eml("Guardado hace tiempo", dias=40), leido=True)
+        self.tb.agregar("account2://Unsent Messages", eml("Esperando salir", dias=0))
+
+    def censo(self):
+        return self.ad.propio("arbol")
+
+    def huellas(self, **kw):
+        kw.setdefault("store", PERSONA)
+        return self.ad.propio("huellas").huellas(**kw)
+
+    def test_arbol_con_las_claves_de_outlook_y_sin_la_raiz(self):
+        (s,) = self.censo().arbol()
+        self.assertEqual(set(s), {"store", "smtp", "archivo", "bytes", "hasta_utc", "carpetas"})
+        self.assertEqual((s["store"], s["smtp"], s["archivo"], s["bytes"]), (PERSONA, PERSONA, "", None))
+        self.assertEqual([(c["ruta"], c["n"], c["tipo"]) for c in s["carpetas"]], [
+            ("Bandeja de entrada", 3, "correo"), ("Bandeja de entrada/Proveedores", 1, "correo"),
+            ("Borradores", 1, "correo"), ("Enviados", 1, "correo"), ("Papelera", 0, "correo"),
+            ("Clientes", 0, "correo")])
+        for c in s["carpetas"]:
+            self.assertEqual(set(c), {"ruta", "n", "tipo"})
+
+    def test_arbol_de_todas_las_casillas(self):
+        censo = self.censo().arbol(todas=True)
+        self.assertEqual([s["store"] for s in censo], [PERSONA, "Carpetas locales"])
+        locales = {c["ruta"]: c["n"] for c in censo[1]["carpetas"]}
+        self.assertEqual(locales, {"Papelera": 0, "Bandeja de salida": 1, "Archivo": 1})
+        self.assertEqual(censo[1]["smtp"], "")
+
+    def test_arbol_sin_tope_de_profundidad_ni_de_cantidad(self):
+        padre, ruta = "account1://Clientes", []
+        for i in range(1, 31):
+            id_ = f"{padre}/n{i}"
+            self.tb.carpetas.append(_carpeta(id_, "account1", f"n{i}", "/Clientes/" + "/".join(ruta + [f"n{i}"]), (),
+                                             padre, i + 1))
+            padre = id_
+            ruta.append(f"n{i}")
+        for i in range(45):
+            self.tb.agregar(padre, eml(f"Mail {i}", dias=i % 9))
+        filas = {c["ruta"]: c["n"] for c in self.censo().arbol()[0]["carpetas"]}
+        profunda = "Clientes/" + "/".join(f"n{i}" for i in range(1, 31))
+        self.assertEqual(filas[profunda], 45)
+        self.assertEqual(len(filas), 6 + 30)
+
+    def test_arbol_pide_los_conteos_de_nuevo_cada_vez(self):
+        self.censo().arbol()
+        self.tb.agregar("account1://Clientes", eml("Nuevo"))
+        filas = {c["ruta"]: c["n"] for c in self.censo().arbol()[0]["carpetas"]}
+        self.assertEqual(filas["Clientes"], 1)
+
+    def test_arbol_lo_que_thunderbird_no_tiene_sale_como_no_soportado(self):
+        for kw in ({"pst": "x.pst", "casilla": PERSONA}, {"clases": True}, {"hasta": "2026-11-28T00:00:00Z"}):
+            with self.assertRaises(NoSoportado, msg=str(kw)):
+                self.censo().arbol(**kw)
+
+    def test_lo_propio_de_outlook_sigue_siendo_de_outlook(self):
+        for que in ("marcas", "favorito", "verificaciones de la firma"):
+            with self.assertRaisesRegex(NoSoportado, "es propio de Outlook"):
+                self.ad.propio(que)
+
+    def test_arbol_diff_es_el_de_outlook(self):
+        antes = self.censo().arbol()
+        self.tb.agregar("account1://Clientes", eml("Nuevo"))
+        despues = self.censo().arbol()
+        self.assertEqual(self.censo().arbol_diff(antes, despues), ["conteo  " + PERSONA + " :: Clientes: 0 -> 1"])
+        self.assertEqual(self.censo().arbol_diff(antes, antes), [])
+
+    def test_huellas_con_las_claves_de_outlook(self):
+        h = self.huellas()
+        self.assertEqual(list(h), ["store", "archivo", "montado_por_huellas", "raiz", "carpetas", "items", "errores"])
+        self.assertEqual((h["store"], h["archivo"], h["montado_por_huellas"], h["raiz"], h["errores"]),
+                         (PERSONA, "", False, [], []))
+        self.assertEqual([c["niveles"] for c in h["carpetas"]][:3],
+                         [["Bandeja de entrada"], ["Bandeja de entrada", "Proveedores"], ["Borradores"]])
+        for c in h["carpetas"]:
+            self.assertEqual(list(c), ["niveles", "ruta", "n", "tipo", "por_defecto"])
+        self.assertEqual({c["ruta"]: c["por_defecto"] for c in h["carpetas"]},
+                         {"Bandeja de entrada": True, "Bandeja de entrada/Proveedores": False, "Borradores": True,
+                          "Enviados": True, "Papelera": True, "Clientes": False})
+        self.assertEqual(len(h["items"]), 6)
+        for i in h["items"]:
+            self.assertEqual(list(i), self.ITEM)
+
+    def test_una_huella_es_la_del_mail_crudo(self):
+        h = self.huellas(raiz=["Bandeja de entrada"])
+        self.assertEqual([c["niveles"] for c in h["carpetas"]], [["Proveedores"]])
+        (i,) = h["items"]
+        crudo = self.tb.mensajes[4]["eml"]
+        esperado = huella_eml.huella_item(crudo, ["Proveedores"], leido=False)
+        self.assertEqual(i, esperado)
+        self.assertEqual((i["de"], i["para"], i["clase"], i["message_id"] is not None), (
+            "dario@ejemplo.test", [PERSONA], "IPM.Note", True))
+
+    def test_leido_sent_y_unsent_salen_de_la_marca_y_de_la_carpeta(self):
+        por_asunto = {}
+        for i in self.huellas()["items"]:
+            por_asunto[tuple(i["carpeta"])] = por_asunto.get(tuple(i["carpeta"]), []) + [i]
+        entrada = {i["asunto_sha1"]: i for i in por_asunto[("Bandeja de entrada",)]}
+        self.assertEqual(sorted(i["leido"] for i in entrada.values()), [False, False, True])
+        (enviado,) = por_asunto[("Enviados",)]
+        self.assertEqual((enviado["sent"], enviado["unsent"], enviado["leido"]), (True, False, True))
+        (borrador,) = por_asunto[("Borradores",)]
+        self.assertEqual((borrador["sent"], borrador["unsent"]), (False, True))
+        self.assertTrue(all(i["sent"] and not i["unsent"] for i in por_asunto[("Bandeja de entrada",)]))
+
+    def test_la_bandeja_de_salida_se_lee_como_sin_enviar(self):
+        h = self.huellas(store="Carpetas locales")
+        self.assertEqual([c["ruta"] for c in h["carpetas"]], ["Papelera", "Bandeja de salida", "Archivo"])
+        (salida,) = [i for i in h["items"] if i["carpeta"] == ["Bandeja de salida"]]
+        self.assertEqual((salida["sent"], salida["unsent"]), (False, True))
+        self.assertEqual([c["por_defecto"] for c in h["carpetas"]], [True, True, False])
+
+    def test_huellas_solo_lee(self):
+        antes = {n: (m["leido"], m["bandera"], m["carpeta"]) for n, m in self.tb.mensajes.items()}
+        self.tb.llamadas.clear()
+        self.huellas()
+        self.assertEqual({n: (m["leido"], m["bandera"], m["carpeta"]) for n, m in self.tb.mensajes.items()}, antes)
+        self.assertTrue({o for o, _ in self.tb.llamadas} <= {"cuentas", "carpetas", "listar", "crudo"})
+
+    def test_huellas_sin_tope_de_cantidad(self):
+        for i in range(40):
+            self.tb.agregar("account1://Clientes", eml(f"Pedido {i}", dias=i % 7))
+        h = self.huellas()
+        self.assertEqual(len([i for i in h["items"] if i["carpeta"] == ["Clientes"]]), 40)
+        self.assertEqual(h["errores"], [])
+
+    def test_huellas_de_adjuntos_con_el_formato_de_outlook(self):
+        self.tb.agregar("account1://Clientes", eml("Con adjuntos", adjuntos=[("a.bin", b"uno"), ("b.bin", b"dos")]))
+        (i,) = [x for x in self.huellas()["items"] if x["carpeta"] == ["Clientes"]]
+        self.assertEqual([(a["nombre"], a["bytes"], a["nivel"], a["tipo"]) for a in i["adjuntos"]],
+                         [("a.bin", 3, 0, 1), ("b.bin", 3, 0, 1)])
+        self.assertEqual(i["adjuntos"][0]["sha256"], hashlib.sha256(b"uno").hexdigest())
+        self.assertEqual(i["n_adjuntos"], 2)
+
+    def test_un_mail_que_no_se_puede_leer_queda_en_errores_y_no_corta(self):
+        crudo = self.tb.o_crudo
+
+        def falla(id):
+            if id == 2:
+                raise ErrorSimulado("Message not found: 2.")
+            return crudo(id)
+
+        with mock.patch.object(self.tb, "o_crudo", falla):
+            h = self.huellas()
+        self.assertEqual(len(h["items"]), 5)
+        (e,) = h["errores"]
+        self.assertEqual((e["carpeta"], e["indice"]), (["Bandeja de entrada"], 2))
+        self.assertIn("Message not found", e["error"])
+
+    def test_si_el_conteo_y_la_lista_no_coinciden_se_dice(self):
+        lista = self.tb.o_listar
+
+        def corta(carpeta, n=20, noLeidos=False):
+            return lista(carpeta, n, noLeidos)[:-1] if carpeta == "account1://Inbox" else lista(carpeta, n, noLeidos)
+
+        with mock.patch.object(self.tb, "o_listar", corta):
+            h = self.huellas()
+        (e,) = h["errores"]
+        self.assertEqual(e["carpeta"], ["Bandeja de entrada"])
+        self.assertIn("dice 3", e["error"])
+
+    def test_huellas_pide_lo_que_corresponde(self):
+        with self.assertRaises(NoSoportado):
+            self.huellas(pst="x.pst", store=None)
+        with self.assertRaisesRegex(ValueError, "pasá la casilla"):
+            self.huellas(store=None)
+        with self.assertRaisesRegex(ValueError, "no existe la carpeta 'Nada'"):
+            self.huellas(raiz=["Nada"])
+        with self.assertRaisesRegex(ValueError, "no hay una casilla"):
+            self.huellas(store="nadie@ejemplo.test")
+
+    def test_progreso_cada_tantos_items(self):
+        vistos = []
+        with mock.patch("mail.thunderbird.adaptador.PROGRESO_CADA", 2):
+            self.huellas(progreso=vistos.append)
+        self.assertEqual(vistos, [2, 4, 6])
+
+    def test_json_sin_asuntos_ni_cuerpos(self):
+        texto = json.dumps(self.huellas(), ensure_ascii=False)
+        for secreto in ("Pedido de cotización", "Lista de precios", "¿Precio por 10 unidades?"):
+            self.assertNotIn(secreto, texto)
+
+    def test_por_la_linea_de_comandos(self):
+        out_arbol = os.path.join(self.tmp, "arbol.json")
+        codigo, out, _ = self.correr_cli("arbol", "--json", out_arbol)
+        self.assertEqual(codigo, 0)
+        self.assertIn(f"== {PERSONA} | store: {PERSONA} | sin archivo local | 6 carpetas | 6 items", out)
+        self.assertIn("correo", out)
+        with open(out_arbol, encoding="utf-8") as fh:
+            guardado = json.load(fh)
+        codigo, out, _ = self.correr_cli("arbol", "--diff", out_arbol)
+        self.assertEqual((codigo, "0 diferencia(s)" in out), (0, True))
+        self.assertEqual(guardado[0]["carpetas"][0]["ruta"], "Bandeja de entrada")
+        out_h = os.path.join(self.tmp, "huellas.json")
+        codigo, out, _ = self.correr_cli("huellas", "--store", PERSONA, "--json", out_h)
+        self.assertEqual(codigo, 0)
+        self.assertIn(f"== {PERSONA} | (sin archivo): 6 carpetas · 6 items · 2 adjuntos hasheados · 0 errores", out)
+        with open(out_h, encoding="utf-8") as fh:
+            self.assertEqual(len(json.load(fh)["items"]), 6)
+        codigo, _, err = self.correr_cli("marcas", "--json", os.path.join(self.tmp, "m.json"))
+        self.assertEqual(codigo, 3)
+        codigo, _, err = self.correr_cli("arbol", "--clases")
+        self.assertEqual(codigo, 3)
+        self.assertIn("arbol --clases no está disponible", err)
+
+    def test_capacidades_dice_que_hay_arbol_y_huellas(self):
+        codigo, out, _ = self.correr_cli("capacidades")
+        self.assertEqual(codigo, 0)
+        self.assertIn(f"{'propio':20} arbol y huellas", out)
+
+    def correr_cli(self, *argv):
+        from mail import cli
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("mail.thunderbird.puente.Cliente", lambda *a, **k: self.tb), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                cli.main(list(argv), cliente="thunderbird")
+                codigo = 0
+            except SystemExit as e:
+                codigo = e.code
+        return codigo, out.getvalue(), err.getvalue()
 
 
 if __name__ == "__main__":

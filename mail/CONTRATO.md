@@ -98,7 +98,7 @@ código 4. Outlook cerrado se comporta como siempre: el COM lo abre.
 | envío | sí, con la guarda | no: el complemento no tiene ese permiso | sí |
 | entrega diferida (`--diferir`) | sí | no: Thunderbird no la tiene | sí |
 | `tablas` | sí | sí | sí |
-| extras propios | `arbol`, `marcas`, `huellas`, `favorito` (censo de archivos de datos) y las verificaciones del logo de la firma | — | — |
+| extras propios | `arbol`, `marcas`, `huellas`, `favorito` (censo de archivos de datos) y las verificaciones del logo de la firma | `arbol` y `huellas` ★, con el formato de Outlook (§3.1); `marcas`, `favorito` y las verificaciones del logo son de Outlook (código 3) | — |
 
 ## 3. El mail
 
@@ -126,6 +126,72 @@ Lo que devuelven `listar` y `buscar` con `--json`:
 
 **El id no se guarda para otro día.** En Thunderbird no sobrevive a un reinicio; en Outlook cambia al pasar a otro
 archivo de datos. `mover` dice el id nuevo. Para encontrar un mail más tarde, `buscar`.
+
+### 3.1 Huellas (`arbol` y `huellas`)
+
+El censo de carpetas y la huella de cada mail: lo que vuelve verificable un recambio de equipo o una restauración (el
+archivo de correo compara contra esto). Outlook los da por COM (`mail.outlook.lectura.arbol` y `.huellas`); Thunderbird
+★, con el mismo formato, de su API y del mail crudo. `python -m mail arbol [--cuenta C | --todas] [--json ARCHIVO]
+[--diff ARCHIVO]` y `python -m mail huellas (--store C | --pst RUTA) [--raiz R]… --json ARCHIVO`; en Thunderbird,
+`--store` es la dirección o el nombre de la casilla y `--pst` no existe (código 3).
+
+**`arbol`:** una fila por casilla, con todas sus carpetas desde la raíz, sin tope de profundidad ni de cantidad.
+
+```json
+[{"store": "persona@ejemplo.test", "smtp": "persona@ejemplo.test", "archivo": "", "bytes": null, "hasta_utc": null,
+  "carpetas": [{"ruta": "Bandeja de entrada/Proveedores", "n": 12, "tipo": "correo"}]}]
+```
+
+`ruta` va con `/` entre niveles y sin la raíz. `tipo`: `correo` (una carpeta de Thunderbird solo guarda mail; si no se
+puede contar, `error: sin conteo` y `n` es `null`). En Thunderbird `archivo` es `""` y `bytes` es `null`: no hay un
+archivo de datos por casilla. `arbol --diff` lista lo que falta, sobra o cambió de conteo contra un censo anterior;
+`--pst`, `--clases` y `--hasta` son de Outlook (código 3 en Thunderbird).
+
+**`huellas`:** solo lectura, sin asunto ni cuerpo (huellas, direcciones, fechas y hashes). No marca nada como leído ni
+mueve nada.
+
+```json
+{"store": "persona@ejemplo.test", "archivo": "", "montado_por_huellas": false, "raiz": [],
+ "carpetas": [{"niveles": ["Bandeja de entrada"], "ruta": "Bandeja de entrada", "n": 3, "tipo": "correo",
+               "por_defecto": true}],
+ "items": [{"carpeta": ["Bandeja de entrada"], "message_id": "<id@ejemplo.test>", "fecha_utc": "2026-11-28T13:00:00Z",
+            "entrega_utc": null, "de": "ana@ejemplo.test", "sender": "ana@ejemplo.test",
+            "para": ["persona@ejemplo.test"], "asunto_sha1": "…", "clase": "IPM.Note", "sent": true,
+            "unsent": false, "leido": false, "sensitivity": 0, "n_adjuntos": 1, "cuerpo": {"palabras": 12},
+            "adjuntos": [{"nombre": "lista.bin", "tipo": 1, "nivel": 0, "bytes": 3, "sha256": "…"}]}],
+ "errores": []}
+```
+
+- `niveles` son los nombres desde `--raiz` (o desde la raíz de la casilla); un nombre con `/` va entero en su nivel.
+  `por_defecto`: en Outlook, las seis carpetas del cliente; en Thunderbird, toda carpeta con un uso especial (entrada,
+  enviados, borradores, papelera, no deseado, salida, plantillas, archivo).
+- `message_id`: sin espacios y entre `<>`, o `null`. `fecha_utc`: el `Date`, en UTC al segundo, o `null` si falta o no
+  se puede leer (Outlook: la hora de envío). `de` es el From en minúsculas y `""` si no tiene dirección; `sender`, el
+  `Sender:` o, si no viene, el From. `para` es To y Cc, en minúsculas y ordenados; el Cco no viaja.
+- `asunto_sha1` es la huella de `mail.huellas.asunto_sha1` sobre el asunto **decodificado como lo muestra un cliente**
+  (`mail.huella_eml.decodificar_asunto`: RFC 2047 estricto). `cuerpo` es `huella_cuerpo` del texto del mensaje (sin sus
+  mensajes adjuntos).
+- `adjuntos`: cada parte adjunta, con `nombre` decodificado, `bytes` y `sha256` del contenido decodificado, `tipo` (1
+  adjunto, 5 mensaje adjunto) y `nivel` (0 el mensaje, 1 un mensaje adjunto dentro de él, y así). Un mensaje adjunto es
+  una fila `embebido: true` con la huella de su `cuerpo`, y sus adjuntos van a continuación con `nivel` + 1.
+  `n_adjuntos` aproxima `Attachments.Count` de Outlook: toda parte hoja que no sea la primera `text/plain` ni la
+  primera `text/html`.
+- **Qué sale de dónde en Thunderbird** (en Outlook, de MAPI): `leido` es la marca del cliente; `sent` y `unsent`, la
+  carpeta (Borradores y Bandeja de salida: `sent` falso y `unsent` verdadero; el resto, al revés); `sensitivity`, el
+  header `Sensitivity:` (`Normal` 0, `Personal` 1, `Private` 2, `Company-Confidential` 3; otro o ninguno, 0);
+  `entrega_utc`, la fecha del primer `Received:` (o `null`); `clase`, el mensaje: `REPORT.IPM.Note.NDR` (aviso de no
+  entrega o demora), `REPORT.IPM.Note.DR` (aviso de entrega) o `REPORT.IPM.Note.IPNRN` (acuse de lectura) si es un
+  aviso (`multipart/report` o una parte `message/delivery-status`); `IPM.Schedule.Meeting.Request` si trae
+  `text/calendar` con `METHOD:REQUEST`; si no, `IPM.Note` (las respuestas y cancelaciones de reunión también).
+- Un mail que no se puede leer, o una carpeta cuyo conteo no coincide con su lista, no corta el recorrido: queda en
+  `errores` (`carpeta`, `indice`, `error`) y la prueba que compara no puede dar verde.
+
+**La huella de un `.eml` es una función pura** (`mail.huella_eml`, solo biblioteca estándar): `huella_eml(datos)` da los
+campos base de un `.eml` (`CAMPOS_BASE`: `message_id`, `fecha_utc`, `de`, `para`, `asunto_sha1`, `n_adjuntos`,
+`adjuntos` con `nombre`, `bytes` y `sha256`, `cuerpo` y `cuerpos_adjuntos`, la huella de cada mensaje adjunto del primer
+nivel) y `huella_item(datos, carpeta, leido, sent, unsent)` da la fila de arriba. El archivo de correo calcula la misma
+huella sobre cada `.eml` de su árbol: los campos base de las dos son iguales por construcción y una prueba de paridad lo
+comprueba. Nunca levanta por un mensaje mal formado: lo que no se puede leer queda `null`, vacío o en cero.
 
 ## 4. Reglas que impone el núcleo
 
@@ -297,6 +363,7 @@ no se comprobó.
     se escribe en el borrador guardado (arriba). Otra `proptag` lanza `PropiedadNoSoportada`.
 
   `antes_de_despachar` no corre: Thunderbird no envía.
+- **`arbol` y `huellas`** (§3.1). Recorren la casilla con `carpetas` (con conteo), `listar` (sin tope) y `crudo` (`messages.getRaw`, un mail por pedido) y calculan en Python con `mail.huella_eml`: no hay nada que mirar con COM. Solo lectura.
 - **`abrir`** muestra el mail en una ventana de Thunderbird; un borrador se edita desde ahí con «Editar».
 - **Instalación:** `python -m mail.thunderbird instalar [--carpeta D]` deja el host, el lanzador, el manifiesto y el
   `.xpi` en `%LOCALAPPDATA%\mail-thunderbird` y registra el host; `desinstalar` lo revierte y `estado` dice si contesta.

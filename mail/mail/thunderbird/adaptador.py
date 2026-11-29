@@ -19,6 +19,10 @@ Decisiones propias de este cliente, cada una con su porqué en el comentario que
 - **Cambiar un borrador** es reescribir su `.eml`, importarlo a Borradores y mandar el viejo a la Papelera
   (`borrador.py`): la API no edita un borrador en el lugar. Es también el camino de In-Reply-To y References cuando
   una política los cambia al armar (`_escribir_hilo`): la API de redacción no deja escribirlos.
+- **`arbol` y `huellas`** (lo que en Outlook es `propio`): el censo de carpetas y la huella de cada mail, con el
+  formato de Outlook (CONTRATO §3.1). Las huellas se calculan en Python sobre el mail crudo (`getRaw`), con las
+  mismas reglas que usa el archivo de correo sobre un `.eml` (`mail.huella_eml`): lo que Thunderbird sabe de cada
+  mail (la carpeta y la marca de leído) se suma desde afuera.
 """
 import base64
 import hashlib
@@ -28,7 +32,7 @@ import re
 from datetime import date, datetime, time as dtime
 from email.utils import parseaddr
 
-from .. import politicas
+from .. import huella_eml, politicas
 from ..adaptador import Adaptador as _Base
 from ..texto import _direcciones, _lista, texto_a_html
 from . import borrador as B
@@ -179,6 +183,117 @@ def _ruta_larga(ruta):
     return ruta
 
 
+# Las carpetas cuyos mails todavía no se mandaron: `unsent` de la huella y `sent` en falso (en Outlook lo marca el
+# mensaje; en Thunderbird, la carpeta donde está).
+_SIN_ENVIAR = {"drafts", "outbox"}
+_TODO = 10 ** 9
+PROGRESO_CADA = 250        # items entre un aviso de progreso y el siguiente
+
+
+def _recorrido(arbol, base):
+    """[(niveles, nodo)] de todo lo que cuelga de `base` (excluido), en el orden del árbol y sin tope de profundidad.
+    `niveles` son los nombres desde `base`."""
+    out = []
+    pila = [((), h) for h in reversed(_hijos(arbol, base["id"]))]
+    while pila:
+        niveles, nodo = pila.pop()
+        niveles = niveles + (nodo["nombre"],)
+        out.append((list(niveles), nodo))
+        pila.extend((niveles, h) for h in reversed(_hijos(arbol, nodo["id"])))
+    return out
+
+
+class _Censo:
+    """`arbol` y `huellas` de Thunderbird, con las claves y la forma de `mail.outlook.lectura` (CONTRATO §3.1). Lo
+    que Outlook mira por COM acá sale de la API de complementos (carpetas con su conteo, lista de mails y mail crudo)
+    y de `mail.huella_eml`. Es solo lectura: no marca nada como leído ni mueve nada."""
+
+    def __init__(self, adaptador):
+        self._ad = adaptador
+
+    def _nodos(self, cuenta):
+        """El árbol de la casilla, pedido de nuevo (un censo no usa el que el adaptador guardó) y con conteos."""
+        return self._ad._llamar("carpetas", cuenta=cuenta["id"], conteo=True)
+
+    def arbol(self, cuenta=None, todas=False, clases=False, hasta=None, pst=None, casilla=None):
+        """El censo de una casilla (o de todas con `todas`): `[{store, smtp, archivo, bytes, hasta_utc, carpetas:
+        [{ruta, n, tipo}]}]`, con todas las carpetas desde la raíz. En Thunderbird `archivo` es "" y `bytes` None (no
+        hay un archivo de datos por casilla que medir), y `tipo` es siempre `correo`: sus carpetas solo guardan mail."""
+        if pst or casilla:
+            self._ad._no("arbol --pst", "Thunderbird no tiene archivos de datos que montar")
+        if clases:
+            self._ad._no("arbol --clases", "la clase de cada mail hay que leerla del mail: está en `huellas`")
+        if hasta:
+            self._ad._no("arbol --hasta", "Thunderbird no guarda cuándo entró cada mail")
+        cuentas = list(self._ad._todas()["cuentas"]) if todas else [self._ad._cuenta(cuenta)]
+        out = []
+        for a in cuentas:
+            nodos = self._nodos(a)
+            raiz = next(c for c in nodos if c.get("nivel") == 0)
+            filas = []
+            for niveles, f in _recorrido(nodos, raiz):
+                n = f.get("total")
+                filas.append({"ruta": "/".join(niveles), "n": n,
+                              "tipo": "correo" if n is not None else "error: sin conteo"})
+            out.append({"store": a["nombre"], "smtp": self._ad._smtp(a), "archivo": "", "bytes": None,
+                        "hasta_utc": hasta, "carpetas": filas})
+        return out
+
+    @staticmethod
+    def arbol_diff(antes, despues):
+        """Lo mismo que el de Outlook: lo que falta, sobra o cambió de conteo entre dos censos."""
+        from ..outlook import lectura
+        return lectura.arbol_diff(antes, despues)
+
+    def huellas(self, pst=None, store=None, raiz=None, ns=None, progreso=None):
+        """La huella de cada mail de una casilla (`store`: su dirección o su nombre), desde la raíz o desde `raiz`
+        (los nombres de carpeta, un nivel por elemento):
+
+        `{store, archivo, montado_por_huellas, raiz, carpetas: [{niveles, ruta, n, tipo, por_defecto}], items,
+        errores}`, con las filas de `mail.huella_eml.huella_item`. `por_defecto` es toda carpeta con un uso especial
+        en Thunderbird (entrada, enviados, borradores, papelera, no deseado, salida, plantillas, archivo)."""
+        if pst:
+            self._ad._no("huellas --pst", "Thunderbird no tiene archivos de datos que montar")
+        if not store:
+            raise ValueError("huellas: pasá la casilla (store); un archivo PST es de Outlook")
+        a = self._ad._cuenta(store)
+        nodos = self._nodos(a)
+        base = next(c for c in nodos if c.get("nivel") == 0)
+        for nombre in raiz or ():
+            base = next((h for h in _hijos(nodos, base["id"]) if h["nombre"] == nombre), None)
+            if base is None:
+                raise ValueError(f"no existe la carpeta {nombre!r} bajo la raíz pedida")
+        carpetas, items, errores = [], [], []
+        for niveles, f in _recorrido(nodos, base):
+            especial = set(f.get("especial") or ())
+            carpetas.append({"niveles": niveles, "ruta": "/".join(niveles), "n": f.get("total"),
+                             "tipo": "correo", "por_defecto": bool(especial)})
+            sin_enviar = bool(especial & _SIN_ENVIAR)
+            try:
+                cabs = sorted(self._ad._llamar("listar", carpeta=f["id"], n=_TODO), key=lambda c: c["id"])
+            except puente.PuenteAusente:
+                raise
+            except Exception as e:
+                errores.append({"carpeta": niveles, "error": f"{type(e).__name__}: {e}"[:200]})
+                continue
+            if f.get("total") is not None and f["total"] != len(cabs):
+                errores.append({"carpeta": niveles, "error": f"el conteo de la carpeta dice {f['total']} mails y la "
+                                                              f"lista trajo {len(cabs)}"})
+            for i, cab in enumerate(cabs, 1):
+                try:
+                    datos = base64.b64decode(self._ad._llamar("crudo", id=cab["id"])["b64"])
+                    items.append(huella_eml.huella_item(datos, niveles, leido=bool(cab.get("leido")),
+                                                        sent=not sin_enviar, unsent=sin_enviar))
+                except puente.PuenteAusente:
+                    raise
+                except Exception as e:
+                    errores.append({"carpeta": niveles, "indice": i, "error": f"{type(e).__name__}: {e}"[:200]})
+                if progreso and items and len(items) % PROGRESO_CADA == 0:
+                    progreso(len(items))
+        return {"store": a["nombre"], "archivo": "", "montado_por_huellas": False, "raiz": list(raiz or []),
+                "carpetas": carpetas, "items": items, "errores": errores}
+
+
 class Adaptador(_Base):
     nombre = "thunderbird"
     formato_mail = "eml"
@@ -190,6 +305,7 @@ class Adaptador(_Base):
         "envio": "no: el complemento no tiene ese permiso",
         "tablas": True,
         "guardar_mail": ".eml",
+        "propio": "arbol y huellas (el censo de carpetas y la huella de cada mail)",
     }
 
     def __init__(self, carpeta=None, transporte=None, espera=None):
@@ -202,6 +318,13 @@ class Adaptador(_Base):
 
     def _llamar(self, orden, espera=None, **args):
         return self._t.llamar(orden, args, espera=espera)
+
+    def propio(self, que):
+        """Lo propio de este cliente: `arbol` y `huellas`, con el formato de Outlook. `marcas`, `favorito` y las
+        verificaciones del logo de la firma son de Outlook."""
+        if que in ("arbol", "huellas"):
+            return _Censo(self)
+        self._no(que, "es propio de Outlook")
 
     # --- casillas y carpetas ---------------------------------------------------------------------------------
     def _todas(self):
