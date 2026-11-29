@@ -622,6 +622,26 @@ class SalaLotesTest(unittest.TestCase):
             self.cerrar({**self.lote, "chat_id": "!sala-de-otro"})
         self.assertEqual(self.avisados_en, ["!sala-ana"])
 
+    def test_sin_sala_en_el_almacen_ni_sala_activa_no_hay_aviso_ni_entrega(self):
+        # Las dos ausencias juntas (Astra, segunda pasada): sin chat_id en el almacén ni en la copia, y sin sala activa.
+        for quitar in (("chat_id",), ("login",), ("chat_id", "login")):
+            self.guardado = {k: v for k, v in json.loads(json.dumps(self.lote)).items() if k not in quitar}
+            self.guardado["estado"] = "cerrando"
+            copia = {k: v for k, v in self.lote.items() if k not in quitar}
+            self.sala_de = None
+            for perfil in (False, True):                                   # tampoco por la rama del aviso
+                self.perfil = perfil
+                with self.assertLogs("scripts_kb.sala", "WARNING"):
+                    self.cerrar(copia)
+        self.assertEqual((self.turnos, self.avisos), ([], []))
+
+    def test_un_extra_que_no_es_un_objeto_no_rompe_y_no_se_entrega(self):
+        for extra in (["descartado"], "descartado", 1):
+            self.guardado["extra"] = extra
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar()                                              # sin AttributeError
+        self.assertEqual((self.turnos, self.avisos), ([], []))
+
     def test_un_lote_que_no_se_esta_cerrando_no_se_entrega(self):
         for estado in ("juntando", "cerrado"):
             self.guardado["estado"] = estado

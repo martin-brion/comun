@@ -3,7 +3,7 @@
 Las herramientas genéricas con que un bot corre los workflows del KB sin un plugin por circuito. Cada regla de un
 circuito vive en el toolbelt y en el workflow de su repo; el bot solo necesita correr esos scripts con la identidad de la
 persona, llevarles material del chat, entregar lo que producen y avisar lo que dejan. Probado contra el motor
-`v0.6.36` (candidata, punta de la rama, commit `a9a20b1`) y `v0.6.35` (§8); las tareas con la identidad de servicio piden la `v0.6.36`. Ejemplos exclusivamente inventados.
+`v0.6.36` (candidata, commit `3843f242bc3f958ca85e4c93f37c88c07ddddf35`, corrida del 261129: `tests/` y `tests_motor/` en verde) y `v0.6.35` (§8); las tareas con la identidad de servicio piden la `v0.6.36`. Ejemplos exclusivamente inventados.
 
 ## 1. Carga y registro
 
@@ -118,7 +118,8 @@ consumidor de lotes, con el mismo nombre, por la API pública del motor (`lotes.
 - **Una sola versión del lote:** la del almacén del motor (`lotes.lote_ver`), no la copia que llega a `al_cerrar`. Con
   ella se valida, se avisa, se cuenta, se redacta lo que dijo la persona y se entrega. Vale si sigue cerrándose
   (`cerrando`), es de este trámite, no se descartó y viene de la sala personal activa de su dueño; una copia que dice
-  otro dueño, otra sala u otro trámite no se procesa.
+  otro dueño, otra sala u otro trámite no se procesa. Sin dueño o sin sala en el almacén, sin sala activa, o con un
+  `extra` que no es un objeto, tampoco: ni aviso ni turno.
 - Las mismas guardas que `script_lote`: el lote es de quien lo pide (la sala es la suya, del mismo trámite, y el motor
   exige su vínculo y su sesión) y uno descartado no se retoma. Lo que no pasa deja el lote cerrado sin turno; si es por
   el perfil o la configuración, la persona ve un aviso en la sala.
@@ -190,7 +191,7 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 ## 8. La costura con el motor
 
 Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por llamada. Probadas contra el motor `v0.6.36`
-(candidata, punta de la rama, commit `a9a20b1`) y `v0.6.35` (`tests_motor/`, cargador real, sin `plugins.FALLOS`):
+(candidata, commit `3843f242bc3f958ca85e4c93f37c88c07ddddf35`, corrida del 261129: `tests/` y `tests_motor/` en verde) y `v0.6.35` (`tests_motor/`, cargador real, sin `plugins.FALLOS`):
 
 | Función | Del motor | Clase |
 |---|---|---|
@@ -257,7 +258,9 @@ corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su pro
 - El motor corre el script en una copia propia del servicio, le agrega `--resultado-bot`, le da solo las credenciales
   que nombra la aprobación (de la bóveda de servicios, con el prefijo `SERVICIO_`: `SERVICIO_ODOO_LOGIN` llega como
   `ODOO_LOGIN`, por archivo) y el destino de la instancia (`ODOO_URL`, `ODOO_DB`; sin ellos, una credencial `ODOO_*`
-  no corre). Lo que la corrida toca en una dependencia vuelve como `../<dep>/<ruta>` y nunca se publica.
+  no corre). Lo que la corrida toca en una dependencia vuelve como `../<dep>/<ruta>` y nunca se publica. Las rutas se
+  cotejan por tramos exactos, como las ve el motor: una barra invertida es parte de un nombre, no un separador, y esa
+  corrida no publica.
 - **El destino lo da la instancia, no la tarea.** Una declaración o una aprobación cuyos `args` lleven un flag
   reservado (`--apply --aplicar --target --yes-prod --resultado-bot --estado-bot --huella`, ni abreviado, ni con `=`
   o «_»), una opción corta, `--` o un `@archivo` no corre, y el owner recibe una vez el motivo. Una tarea no tiene flag de aplicar: escribe solo

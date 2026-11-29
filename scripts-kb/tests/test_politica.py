@@ -437,6 +437,11 @@ class TareasTest(unittest.TestCase):
                       "kb/Envios/Pedidos/a/02_estado.md\napps/x.py", "", None, 7):
             self.assertFalse(t.escrituras_permitidas(ok + [extra], permitido), msg=repr(extra))
         self.assertFalse(t.escrituras_permitidas(ok, []))
+        # Un archivo de primer nivel llamado «kb\\datos\\a.md» no es kb/datos/a.md: la barra invertida no se convierte.
+        self.assertFalse(t.escrituras_permitidas(["kb\\datos\\a.md"], ["kb/datos/*.md"]))
+        self.assertFalse(t.escrituras_permitidas(["kb/datos\\a.md"], ["kb/datos/*.md"]))
+        self.assertFalse(t.escrituras_permitidas(["kb/datos/a\u200b.md"], ["kb/datos/*.md"]))
+        self.assertTrue(t.escrituras_permitidas(["kb/datos/a.md"], ["kb/datos/*.md"]))
         for raro in (None, "kb/datos/a.md", {"kb/datos/a.md": 1}):     # None: corrió sin poder verificar qué cambió
             self.assertFalse(t.escrituras_permitidas(raro, permitido), msg=repr(raro))
         # El motor (0.6.36) devuelve lo que la corrida tocó en una dependencia como «../<dep>/<ruta>»: nunca se publica.

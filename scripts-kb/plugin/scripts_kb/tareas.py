@@ -176,9 +176,12 @@ def escrituras_permitidas(cambios, puede_escribir):
     if not isinstance(cambios, (list, tuple)):
         return False
     for ruta in cambios:
-        if not isinstance(ruta, str) or not ruta or " -> " in ruta or "\t" in ruta or "\n" in ruta:
+        # Rutas POSIX tal como las ve el motor: una barra invertida es parte de un nombre, no un separador. Se rechaza
+        # (nunca se convierte en «/»), y se cotejan los tramos exactos.
+        if (not isinstance(ruta, str) or not ruta or " -> " in ruta or "\\" in ruta
+                or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in ruta)):
             return False
-        r = ruta.replace("\\", "/")
+        r = ruta
         partes = r.split("/")
         if r.startswith("/") or ".." in partes or "" in partes or partes[0].lower() in ("apps", ".git"):
             return False

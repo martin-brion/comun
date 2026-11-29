@@ -11,6 +11,7 @@ de imágenes y el canal de chat. El resto (broker, runner de toolbelts, document
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -39,9 +40,25 @@ PLUGIN_DIR = Path(os.environ["SCRIPTS_KB_PLUGIN_DIR"])
 # carga igual (el cargador transaccional retira el plugin entero ante una excepción en `activar`).
 _CONFIG_CARGA = tempfile.TemporaryDirectory()
 (Path(_CONFIG_CARGA.name) / "scripts_kb.json").write_text(json.dumps({"schema": 1, "lote": True}), encoding="utf-8")
-with patch.object(config, "PLUGINS_INSTANCIA", True), patch.object(config, "PLUGINS_DIR", PLUGIN_DIR), \
-        patch.object(config, "FUNCIONES_CONFIG_DIR", _CONFIG_CARGA.name):
-    CARGADOS = plugins.cargar_instancia()
+
+
+class _Registro(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.lineas = []
+
+    def emit(self, record):
+        self.lineas.append(record.getMessage())
+
+
+LOG_CARGA = _Registro()
+logging.getLogger("scripts_kb.sala").addHandler(LOG_CARGA)
+try:
+    with patch.object(config, "PLUGINS_INSTANCIA", True), patch.object(config, "PLUGINS_DIR", PLUGIN_DIR), \
+            patch.object(config, "FUNCIONES_CONFIG_DIR", _CONFIG_CARGA.name):
+        CARGADOS = plugins.cargar_instancia()
+finally:
+    logging.getLogger("scripts_kb.sala").removeHandler(LOG_CARGA)
 FALLOS = list(plugins.FALLOS)
 DIAGNOSTICOS = extensiones.diagnosticos()
 PAQUETE = sys.modules.get("plugins_instancia.scripts_kb")
@@ -143,6 +160,9 @@ class CargaTest(unittest.TestCase):
         self.assertEqual(DIAGNOSTICOS, [])
         self.assertIn("scripts_kb", revision.PLUGINS)
         self.assertNotIn("rendicion_prueba", salas_personales.TRAMITES)
+        # El cargador leyó ESA configuración: el diagnóstico es el de la sección mal tipada, no el de una vacía.
+        self.assertTrue(any("la sala de lotes no se registra: lote: es un objeto JSON" in x for x in LOG_CARGA.lineas),
+                        LOG_CARGA.lineas)
 
     def test_registra_sus_tools_y_sus_marcas(self):
         for tool in TOOLS:

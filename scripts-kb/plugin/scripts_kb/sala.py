@@ -192,16 +192,26 @@ def autorizado(lote, tramite):
     if not isinstance(actual, dict) or actual.get("lote_id") != lote_id:
         log.warning("scripts_kb: el lote %s no coincide con el del almacén; no se procesa", lote_id)
         return None
-    if actual.get("estado") != "cerrando" or actual.get("consumidor") != tramite \
-            or (actual.get("extra") or {}).get("descartado"):
+    extra = actual.get("extra")
+    if extra is not None and not isinstance(extra, dict):
+        log.warning("scripts_kb: el registro del lote %s trae un `extra` que no es un objeto; no se procesa", lote_id)
+        return None
+    if actual.get("estado") != "cerrando" or actual.get("consumidor") != tramite or (extra or {}).get("descartado"):
         log.warning("scripts_kb: el lote %s no se está cerrando, es de otro trámite o se descartó; no se retoma", lote_id)
+        return None
+    # La sala y el dueño se exigen presentes ANTES de comparar: dos ausencias (sin chat_id y sin sala activa) no son una
+    # coincidencia.
+    login, chat = actual.get("login"), actual.get("chat_id")
+    if not (isinstance(login, str) and login) or not (isinstance(chat, str) and chat):
+        log.warning("scripts_kb: el lote %s no tiene dueño o sala en el almacén; no se procesa", lote_id)
         return None
     if any(lote.get(k) != actual.get(k) for k in ("login", "chat_id", "consumidor")):
         log.warning("scripts_kb: la copia del lote %s no coincide con el almacén (dueño, sala o trámite); no se procesa",
                     lote_id)
         return None
-    if not actual.get("login") or motor.sala_de(actual["login"], tramite) != actual.get("chat_id"):
-        log.warning("scripts_kb: el lote %s no viene de la sala de %s de su dueño; no se procesa", lote_id, tramite)
+    sala = motor.sala_de(login, tramite)
+    if not (isinstance(sala, str) and sala) or sala != chat:
+        log.warning("scripts_kb: el lote %s no viene de la sala activa de %s de su dueño; no se procesa", lote_id, tramite)
         return None
     return actual
 
