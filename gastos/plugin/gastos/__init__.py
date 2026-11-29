@@ -1095,11 +1095,13 @@ async def _lote_cerrado(ch, lote):
         "Agrupá factura y respaldo de pago en un solo gasto con fotos=[principal, respaldos...]; las fotos fuera de esta "
         "rendición van en excluir_fotos. "
         "Si la factura va con impuestos, el desglose fiscal (proveedor, documento, IVA, percepciones) sale de la lectura "
-        "de la foto: no lo copies; mostrá lo que devuelve la propuesta. Si la persona corrige, mirando el papel, el CUIT/RUT "
+        "de la foto: no lo copies; lo trae la propuesta y la tarjeta de gasto_cargar lo muestra. Si la persona corrige, "
+        "mirando el papel, el CUIT/RUT "
         "del emisor o el número, mandalo en «correccion» de ese gasto. El receptor no se corrige: si la propuesta dice que "
         "el comprobante parece a nombre de otro, pedile que mire el CUIT/RUT del cliente y, si es el de la empresa, mandá "
         "receptor_es_la_empresa=true. "
-        "Mostrá la propuesta antes de gasto_cargar. Después de cargar, pasale a la persona las líneas que devuelve "
+        "Si gasto_preparar no deja faltantes, llamá gasto_cargar directamente: su tarjeta muestra el resumen exacto y es "
+        "el único OK; no la muestres ni preguntes antes. Después de cargar, pasale a la persona las líneas que devuelve "
         "gasto_cargar, con su link. "
         + (f"Ya están cargados en Odoo los lotes {', '.join(cargados)} de esta sala: lo que la persona aprobó fuera de tu "
            "turno se aplicó aunque no lo hayas visto; no digas que espera confirmación. " if cargados else "")))
@@ -2021,11 +2023,12 @@ PLUGIN = plugins.Plugin(
                      {"empresa": str, "destino": str}, _tool_catalogo, oculta_input=True),
         plugins.Tool(
             "gasto_preparar",
-            'Valida y MUESTRA una propuesta de gastos desde un lote cerrado de la sala personal de '
-            'gastos. '
-            'No escribe Odoo. Cada gasto lleva n=foto principal y puede llevar fotos=[principal, respaldos...] '
+            'Valida la propuesta y no escribe Odoo. Si no hay faltantes, llamá gasto_cargar directamente: su tarjeta '
+            'muestra el resumen exacto y es el único OK; no la muestres ni preguntes antes. '
+            'Lee un lote cerrado de la sala personal de gastos. Cada gasto lleva n=foto principal y puede llevar '
+            'fotos=[principal, respaldos...] '
             '(ej. factura y voucher de tarjeta en un solo gasto, sin duplicar importe). '
-            'excluir_fotos=[n,...] marca fotos ajenas a ESTA rendición: mostrarlas al empleado antes del OK. '
+            'excluir_fotos=[n,...] marca fotos ajenas a ESTA rendición (la tarjeta de gasto_cargar las muestra). '
             'Cada foto del lote debe aparecer una sola vez, en un gasto o en excluir_fotos. '
             'Si factura y voucher muestran importes distintos, pedir a la persona que explique la diferencia antes de preparar. '
             'fecha=AAAA-MM-DD de la FACTURA, importe total '
@@ -2042,7 +2045,7 @@ PLUGIN = plugins.Plugin(
             'receptor_es_la_empresa=true en un gasto solo si la propuesta avisó que parece a nombre de otro y la persona '
             'miró el comprobante y el CUIT/RUT del cliente es el de la empresa (nunca se carga otro). '
             'correccion={"emisor_id_fiscal", "documento_numero"} con lo que la persona corrigió mirando el comprobante. '
-            'La herramienta verifica los datos de cada gasto. Mostrá la propuesta completa antes de cargar.',
+            'La herramienta verifica los datos de cada gasto.',
             {'lote_id': str, 'empresa': str, 'destino': str, 'comprobantes': list, 'excluir_fotos': list}, _tool_preparar, oculta_input=True),
         plugins.Tool(
             "gasto_cargar",
@@ -2096,8 +2099,8 @@ NOTA_SALA = ("Esta sala personal es para {para}. Seguí el workflow de {workflow
              "Armá la propuesta con lo leído, lo anotado sobre el comprobante y lo que dijo la persona, y preguntá solo "
              "lo que falte o no esté claro, como quién pagó si no lo anotó ni lo dijo. "
              "Consultá gasto_catalogo con la empresa del comprobante antes de ofrecer categorías del catálogo. "
-             "Usá gasto_preparar para mostrar el borrador y gasto_cargar solamente tras la "
-             "confirmación del adaptador; después, pasale a la persona las líneas con link que devuelve y completá "
+             "Usá gasto_preparar para validar la propuesta y, si no deja faltantes, llamá gasto_cargar directamente: "
+             "su tarjeta es el único OK; después, pasale a la persona las líneas con link que devuelve y completá "
              "el seguimiento que devuelva. Al recuperar una carga usá gasto_estado y atendé sus pendientes. "
              "Nunca envíes, apruebes ni contabilices el informe.")
 

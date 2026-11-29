@@ -131,6 +131,11 @@ con la identidad y las credenciales de la persona, en Linux o macOS y con `visio
 propuesta las arma el agente de código; el OK es teclear la huella; la presentación queda como `.eml` sin
 enviar. Sin alta de proveedor. Detalle en `CONTRATO.md`.
 
+0.1.0-dev.22: la tarjeta de `gasto_cargar` es el único OK. Ningún texto del plugin le pide al agente
+mostrar la propuesta ni preguntar antes de la tarjeta: si `gasto_preparar` no deja faltantes, el agente
+llama `gasto_cargar` directamente. Probado con el motor 0.6.34, que avisa al arrancar de una tool que pide
+un OK en prosa (`broker.avisar_ok_en_prosa`). El plugin no cambia de conducta. Carga también en motores previos.
+
 0.1.0-dev.20: el mail que presenta el lote, opcional por empresa. `"presentacion": "<proveedor>"` nombra el
 proveedor de `gastos.presentacion/1`, de la casa, que dice a quién va. El plugin arma el contenido desde el resultado de la
 carga (facturas con link, marcadas con su motivo, no cargadas, totales por moneda); la casa puede sumar un
