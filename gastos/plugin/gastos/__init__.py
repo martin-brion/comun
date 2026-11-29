@@ -1049,7 +1049,7 @@ async def _lote_cerrado(ch, lote):
              "cual) y empresa_sugerida con su motivo: receptor (el comprobante está a nombre de esa empresa) o emisor (el "
              "emisor tiene el formato de su país). "
              "Una factura y su comprobante de pago pueden ser fotos de un mismo gasto: agrupalas sin duplicar el importe. "
-             "Las fotos ajenas a esta rendición se excluyen; mostrá cuáles. "
+             "Las fotos ajenas a esta rendición se excluyen (excluir_fotos): la tarjeta de gasto_cargar dice cuáles. "
              "Elegí la categoría por las líneas del comprobante (lineas) y el tipo de gasto anotado, no por el rubro del "
              "comercio."]
     n, lecturas = 0, {}
@@ -1090,7 +1090,8 @@ async def _lote_cerrado(ch, lote):
         "nunca de la tarjeta o el medio impreso en el voucher, que no dice quién pagó. Si no está claro, preguntá. En "
         "pago_detalle va quién y con qué pagó, como lo escribió o lo dijo la persona (hasta 80). "
         "Imputación: si las anotaciones dicen a qué se imputa el gasto o qué tipo de gasto es, mandá ese texto tal cual en "
-        "imputacion (hasta 80) y mostrá lo que devuelva; si devuelve candidatas, mostralas y pedí elegir. "
+        "imputacion (hasta 80); si devuelve candidatas, mostralas y pedí elegir; si queda resuelta, la tarjeta de "
+        "gasto_cargar la muestra. "
         + (imputador[1].nota + " " if imputador and imputador[1].nota else "") +
         "Agrupá factura y respaldo de pago en un solo gasto con fotos=[principal, respaldos...]; las fotos fuera de esta "
         "rendición van en excluir_fotos. "

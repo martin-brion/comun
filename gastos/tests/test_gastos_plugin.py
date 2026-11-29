@@ -947,3 +947,8 @@ class ImputadorTests(_BancoOdoo):
         nota = on_text.await_args.kwargs["nota_sistema"]
         self.assertEqual(broker.ok_en_prosa(nota), [])
         self.assertIn("llamá gasto_cargar directamente", nota)
+        # lo que la tarjeta ya muestra no se muestra antes (revisión de la dev.22): ni la imputación resuelta ni las excluidas
+        material = on_text.await_args.args[2]
+        for texto in (nota, material):
+            self.assertNotIn("mostrá lo que devuelva", texto)
+            self.assertNotIn("mostrá cuáles", texto)
