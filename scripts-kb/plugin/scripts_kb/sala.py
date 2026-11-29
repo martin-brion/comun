@@ -192,11 +192,11 @@ def autorizado(lote, tramite):
     if not isinstance(actual, dict) or actual.get("lote_id") != lote_id:
         log.warning("scripts_kb: el lote %s no coincide con el del almacén; no se procesa", lote_id)
         return None
-    extra = actual.get("extra")
-    if extra is not None and not isinstance(extra, dict):
+    extra = actual.get("extra", {})            # la clave ausente es un registro sin marcas; `null` no lo es
+    if not isinstance(extra, dict):
         log.warning("scripts_kb: el registro del lote %s trae un `extra` que no es un objeto; no se procesa", lote_id)
         return None
-    if actual.get("estado") != "cerrando" or actual.get("consumidor") != tramite or (extra or {}).get("descartado"):
+    if actual.get("estado") != "cerrando" or actual.get("consumidor") != tramite or extra.get("descartado"):
         log.warning("scripts_kb: el lote %s no se está cerrando, es de otro trámite o se descartó; no se retoma", lote_id)
         return None
     # La sala y el dueño se exigen presentes ANTES de comparar: dos ausencias (sin chat_id y sin sala activa) no son una

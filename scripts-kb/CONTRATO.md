@@ -265,6 +265,7 @@ corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su pro
   reservado (`--apply --aplicar --target --yes-prod --resultado-bot --estado-bot --huella`, ni abreviado, ni con `=`
   o «_»), una opción corta, `--` o un `@archivo` no corre, y el owner recibe una vez el motivo. Una tarea no tiene flag de aplicar: escribe solo
   dentro de lo aprobado. Sin `--target`, el script toma su destino de `ODOO_URL` / `ODOO_DB`.
+- El motor tapa los secretos del archivo de resultado antes de devolverlo; el plugin publica ese texto tal cual.
 - Un `commit` en el resultado no se aplica ni se publica: el log dice solo que se pidió, sin el mensaje. El servicio no
   commitea ni sube nada.
 - Si el motor devuelve `cambios = None` (corrió, pero no pudo verificar qué cambió), no se publica nada de esa corrida ni

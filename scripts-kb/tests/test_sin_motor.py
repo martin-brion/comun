@@ -636,11 +636,16 @@ class SalaLotesTest(unittest.TestCase):
         self.assertEqual((self.turnos, self.avisos), ([], []))
 
     def test_un_extra_que_no_es_un_objeto_no_rompe_y_no_se_entrega(self):
-        for extra in (["descartado"], "descartado", 1):
+        for extra in (None, ["descartado"], "descartado", 1, 0, ""):       # también `"extra": null` explícito
             self.guardado["extra"] = extra
             with self.assertLogs("scripts_kb.sala", "WARNING"):
                 self.cerrar()                                              # sin AttributeError
         self.assertEqual((self.turnos, self.avisos), ([], []))
+
+    def test_un_registro_sin_la_clave_extra_se_entrega(self):
+        del self.guardado["extra"]                                         # clave ausente: un registro sin marcas
+        self.cerrar()
+        self.assertEqual(len(self.turnos), 1)
 
     def test_un_lote_que_no_se_esta_cerrando_no_se_entrega(self):
         for estado in ("juntando", "cerrado"):
