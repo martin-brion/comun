@@ -7,6 +7,8 @@ armado comprueba, recorriendo la línea, que de verdad esté ahí:
   que PowerShell también toma como comilla), retorno o salto de línea.
 - `{{d:clave}}` dentro de comillas dobles. Se rechaza un valor con comilla doble (o sus variantes), `$`, comilla
   invertida, retorno o salto de línea.
+- `{{l:clave}}` para el valor de una línea de un archivo de texto sin comillas (`.conf`, `.prf`): no depende de las
+  comillas que lo rodeen. Se rechaza un valor con retorno, salto de línea o NUL.
 
 Un marcador fuera de comillas, en otras comillas que las declaradas, de otro tipo, o con el nombre de una clave sin
 tipo (`{{clave}}`) es un error de la plantilla: `ConfigError`, con la línea. Lo que se sube es el script ya armado; su
@@ -21,7 +23,9 @@ from .errores import ConfigError
 SIMPLES = "'‘’‚‛"          # ' ‘ ’ ‚ ‛
 DOBLES = '"“”„'                 # " “ ” „
 PROHIBIDOS = {"s": set(SIMPLES) | {"\r", "\n"},
-              "d": set(DOBLES) | {"$", "`", "\r", "\n"}}
+              "d": set(DOBLES) | {"$", "`", "\r", "\n"},
+              "l": {"\r", "\n", "\x00"}}
+DONDE = {"s": "entre comillas simples", "d": "entre comillas dobles", "l": "en una línea"}
 RE_MARCADOR = re.compile(r"\{\{([A-Za-z]+):([^{}]*)\}\}")
 RE_SIN_TIPO = re.compile(r"\{\{([a-z][a-z0-9_.]*)\}\}")
 
@@ -98,13 +102,12 @@ def armar(texto, valores=None, nombre="plantilla"):
                 raise ConfigError(f"{nombre}:{n}: marcador de tipo desconocido ({tipo})")
             if clave not in config.CLAVES:
                 raise ConfigError(f"{nombre}:{n}: clave de configuración desconocida ({clave})")
-            if estados[m.start()] != tipo or estados[m.end() - 1] != tipo:
+            if tipo != "l" and (estados[m.start()] != tipo or estados[m.end() - 1] != tipo):
                 raise ConfigError(f"{nombre}:{n}: el marcador de {clave} no está dentro de comillas "
                                   + ("simples" if tipo == "s" else "dobles"))
             v = _valor(clave, valores)
             if PROHIBIDOS[tipo] & set(v):
-                raise ConfigError(f"{nombre}:{n}: el valor de {clave} tiene un carácter que no puede ir entre comillas "
-                                  + ("simples" if tipo == "s" else "dobles"))
+                raise ConfigError(f"{nombre}:{n}: el valor de {clave} tiene un carácter que no puede ir " + DONDE[tipo])
             partes += [linea[desde:m.start()], v]
             desde = m.end()
         partes.append(linea[desde:])

@@ -50,6 +50,34 @@ class Dobles(unittest.TestCase):
                 armar('$x = "{{d:%s}}"' % D, malo)
 
 
+class Linea(unittest.TestCase):
+    L = "captura.puerto"
+
+    def test_valor_de_linea_sin_comillas(self):
+        self.assertEqual(plantillas.armar("host = {{l:%s}}\n" % self.L, {self.L: "a b'\"$`c"}), "host = a b'\"$`c\n")
+        self.assertEqual(plantillas.armar("x='{{l:%s}}'; y=\"{{l:%s}}\"" % (self.L, self.L), {self.L: "v"}),
+                         "x='v'; y=\"v\"")
+        self.assertEqual(plantillas.armar("# {{l:%s}}\r\n" % self.L, {self.L: 993}), "# 993\r\n")
+
+    def test_valores_que_rompen_la_linea(self):
+        for malo in ("a\rb", "a\nb", "a\x00b", "\n"):
+            with self.subTest(malo=repr(malo)), self.assertRaises(ConfigError):
+                plantillas.armar("k = {{l:%s}}" % self.L, {self.L: malo})
+
+    def test_l_sigue_validando_clave_y_tipo_de_valor(self):
+        for texto, valores in (("k = {{l:no.existe}}", {}), ("k = {{l:%s}}" % self.L, {}),
+                               ("k = {{l:%s}}" % self.L, {self.L: True}), ("k = {{%s}}" % self.L, {self.L: "v"})):
+            with self.subTest(texto=texto), self.assertRaises(ConfigError):
+                plantillas.armar(texto, valores)
+
+    def test_s_y_d_siguen_igual(self):
+        for tipo in "sd":
+            with self.subTest(tipo=tipo), self.assertRaises(ConfigError):
+                plantillas.armar("k = {{%s:%s}}" % (tipo, self.L), {self.L: "v"})
+        self.assertEqual(armar("'{{s:%s}}'" % S, "a"), "'a'")
+        self.assertEqual(armar('"{{d:%s}}"' % D, "a"), '"a"')
+
+
 class Plantilla(unittest.TestCase):
     def test_marcador_fuera_de_comillas_o_en_otras(self):
         malos = [
