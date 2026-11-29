@@ -130,3 +130,13 @@ Estados: `idea → en evaluación → aprobada → en curso → hecha / descarta
   usa el componente, salvo que la casa traiga su versión en sus extras.
 - **Propuesta:** que `redaccion` llame a esas funciones por su propio nombre, en el momento de la llamada.
 - **Plan:** solo si una prueba de una casa lo necesita.
+
+### 14 · mail: el puente de Thunderbird lee `sesion.json` mientras se reemplaza
+
+- **Problema:** en Windows, `TestCadenaEntera` de `test_thunderbird_puente.py` falla una de cada tres o cuatro corridas de
+  `scripts/test.sh`. Da `PermissionError` en `leer_sesion` porque lee `sesion.json` justo cuando el host lo reemplaza con
+  `os.replace`. Lo mismo le puede pasar a un cliente que arranca junto con el host. Si un cliente tiene el archivo
+  abierto, el `os.replace` del host también falla.
+- **Propuesta:** `leer_sesion` y `_escribir_sesion` reintentan ante `PermissionError`, unas veces y con una espera corta.
+  Una prueba fuerza el choque.
+- **Plan:** en la versión siguiente de `mail`. No toca a Outlook.
