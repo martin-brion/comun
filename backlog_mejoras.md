@@ -21,6 +21,7 @@ Ideas de capacidad, workflow o herramientas que todavía no se construyen. Lo de
 | 11 | Media | mail: aprobación de un envío por un canal que el agente no maneje | La guarda de envío acepta un `SI` tipeado en una consola; un programa con una pseudoconsola podría tipearlo | M `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
 | 12 | Baja | mail: Outlook cerrado sale con código 4 en vez de abrirse | Con Outlook cerrado, el COM lo abre y la llamada puede no volver; la herramienta en uso se comporta así y por eso se mantuvo | S `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
 | 13 | Baja | mail: sustituir una función de texto desde `outlook_mail` llega al componente | `texto_a_html` y `_aviso_firma_a_mano` viven en `mail.texto`: un `patch.object(outlook_mail, …)` no cambia lo que el componente usa por dentro | S `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
+| 15 | Media | informe: el atlas en niveles para una persona, hasta llegar al markdown | El atlas muestra el markdown de la casa casi tal cual: duro, formal, centrado en la vigencia y el origen. A una persona le faltan uno o dos niveles entre el mapa y el archivo | M `[SUPUESTO]` | idea; una maqueta gustó, falta resolver cómo se llega al markdown | maqueta revisada por el dueño |
 
 Estados: `idea → en evaluación → aprobada → en curso → hecha / descartada`.
 
@@ -140,3 +141,14 @@ Estados: `idea → en evaluación → aprobada → en curso → hecha / descarta
 - **Propuesta:** `leer_sesion` y `_escribir_sesion` reintentan ante `PermissionError`, unas veces y con una espera corta.
   Una prueba fuerza el choque.
 - **Plan:** en la versión siguiente de `mail`. No toca a Outlook.
+
+### 15 · informe: el atlas en niveles para una persona, hasta llegar al markdown
+- **Problema:** el atlas de una casa con fuentes, revisión y publicado se lee duro: muestra el markdown que escribió el
+  agente, con mucho peso en la vigencia y el origen y un tono formal. Para una persona faltan niveles intermedios.
+- **Lo que pidió el dueño:** las tres zonas (Fuentes, Revisión, Publicado) le gustan. Cada tema con un resumen de qué
+  trata y de dónde salió, antes del archivo. En Fuentes, lo de un mismo autor agrupado por tipo (libros, podcasts y
+  entrevistas, blog, otras publicaciones), y de ahí se profundiza.
+- **Abierto:** la segunda maqueta le gustó «mucho más», pero ya no se veían los markdowns. Siempre tiene que poder llegarse
+  a lo que el agente usa de verdad para hacer y para corregir. La duda de fondo: una sola estructura que sirva al agente y
+  a la persona, o la del agente como fuente y una vista generada para personas, por niveles, que termine en el markdown.
+- **Maqueta:** fuera del repo, en la PC del dueño (código y una copia de una casa real; no entra acá).
