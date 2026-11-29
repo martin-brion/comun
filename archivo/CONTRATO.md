@@ -238,6 +238,12 @@ las lee fijas y `captura listar` las muestra con esos nombres. No van al lote.
 Plugins: `mailcow` (Rspamd y el sobre de Postfix, en archivos diarios `AAAAMMDD.jsonl`, §5.9; capacidad `imap`) y
 `ninguno` (`cargar_metadatos` devuelve `None`, `dias_disponibles` devuelve `[]`, `capacidades` vacías).
 
+**Quién implementa qué en `mailcow`.** `plugins/mailcow/captura.py` es el proveedor de `captura/1` y tiene toda la
+superficie de la tabla. `cargar_metadatos` y `dias_disponibles` delegan en `plugins/mailcow/metadatos.py`, que lee los
+archivos diarios y define `Metadatos`; el host, el puerto, el timeout, el prefijo de las credenciales y los campos de
+spam salen de la configuración (`[captura]`), no del código del plugin. Quien necesita algo más del proveedor lo pide
+por este punto, no importa `metadatos.py` por su cuenta.
+
 #### `archivo.fuente/1`: de dónde sale un lote
 
 Cada miembro, salvo `capacidades`, pertenece a la capacidad de su mismo nombre.
@@ -329,12 +335,17 @@ class Transporte(Protocol):
 Los `.ps1` de los plugins `ad` y `outlook` son plantillas: un marcador se reemplaza por el valor de esa clave de
 configuración antes de subir el script. El marcador dice en qué comillas está, y `plantillas.py` comprueba,
 recorriendo la línea, que de verdad esté ahí; un marcador fuera de comillas o en otras comillas que las declaradas
-es un error de la plantilla:
+es un error de la plantilla (salvo `{{l:clave}}`, que se declara fuera de comillas):
 
 | Marcador | Dónde va | Se rechaza (`ConfigError`) |
 |---|---|---|
 | `{{s:clave}}` | dentro de comillas simples `'…'` | comilla simple (y sus variantes tipográficas, que PowerShell también toma como comilla), retorno, salto de línea |
 | `{{d:clave}}` | dentro de comillas dobles `"…"` | comilla doble (y variantes), `$`, comilla invertida, retorno, salto de línea |
+| `{{l:clave}}` | valor de línea sin comillas (el resto de la línea en un `.conf` o `.prf`) | retorno, salto de línea, NUL |
+
+`{{l:clave}}` es para archivos de configuración que no son PowerShell: el valor ocupa el resto de su línea tal cual,
+sin escapes, y por eso no puede traer nada que corte la línea ni un NUL. Quien escribe la plantilla elige el marcador
+que corresponde a su contexto: `{{l:…}}` no se comprueba contra comillas.
 
 Lo que se sube es el script ya armado; su SHA-256 va en el resultado. Los comentarios de una plantilla son del
 componente y genéricos: el script armado puede diferir del de una instalación solo en comentarios.
@@ -884,13 +895,20 @@ del paquete interno de la herramienta, `comun.<modulo>`); y que una prueba pueda
   del parser, los `.ps1`, la configuración del IMAP efímero) salen de la configuración, o del componente si son suyas.
 
 **Cambia:** una traza de Python muestra los archivos del componente; `__file__` de un módulo es el del componente.
-Nada más a propósito. Cualquier otra diferencia que encuentre el comparador se corrige en el componente, o se anota
+Nada más a propósito.
+
+> `[SUPUESTO — a confirmar por quien decide el componente]` Ante una falla inesperada, la traza que imprime un verbo
+> (`traceback.print_exc`) apunta a los archivos del componente y no a los de la instalación. El comparador normaliza
+> en stderr solo las líneas de marco de una traza (`  File "…", line N, in f` y la línea de fuente que le sigue); el
+> encabezado y la línea final con el tipo y el mensaje de la excepción se comparan. Si no se confirma, cada verbo
+> tendría que atrapar y mostrar la falla de otra manera, que sería otro cambio visible. Cualquier otra diferencia que encuentre el comparador se corrige en el componente, o se anota
 acá y en el pedido de la entrega con su motivo antes de entregar.
 
 **Se prueba:**
 
 1. `python -m archivo.comparar correr --anterior <carpeta> --fachadas <carpeta> [--entorno <carpeta> ...]
-   [--escenarios <json>] [--informe <json>]` corre cada escenario dos veces, una por lado, en un proceso nuevo y
+   [--escenarios <json>] [--solo <id|módulo>]... [--cobertura <json>] [--tiempo-max <s>] [--base <json>]
+   [--informe <json>]` corre cada escenario dos veces, una por lado, en un proceso nuevo y
    sobre el mismo mundo inventado (§9), y compara salida, errores, código de salida, retorno de las llamadas de
    librería, las llamadas a los dobles (SMB, IMAP, antivirus, transporte, SMTP, esperas de `time.sleep`) y el árbol
    entero del mundo, byte a byte. Los dos lados corren uno detrás del otro en el mismo camino absoluto, con los
@@ -900,13 +918,39 @@ acá y en el pedido de la entrega con su motivo antes de entregar.
    `igual`. **Se normalizan solo dos cosas:** las rutas del componente y de `mail`, y la huella de caché de
    `cuadre_verificado.json`, que el comparador recalcula con los datos de ese lado y acepta solo si coincide.
    Cualquier otra normalización es un cambio de este contrato.
-   - `python -m archivo.comparar listar [--escenarios <json>]`: los escenarios, uno por línea, con su id, su
-     módulo y si es «solo Windows».
-2. `python -m archivo.comparar nombres --anterior <carpeta> --fachadas <carpeta>`: cada nombre de nivel superior de
-   cada módulo viejo existe en su fachada.
+   - `--solo` (repetible) filtra por id o por módulo; `--cobertura <json>` corre el lado viejo con `trace` y escribe
+     la cobertura; `--tiempo-max <s>` (por defecto 300) corta un escenario; `--base <json>` usa otra base portada
+     (por defecto la del componente).
+   - `--escenarios <json>` corre **los de ese archivo en lugar de** los incluidos (no se suman).
+   - El hijo se corre por ruta (`python -B <comparar>/hijo.py <trabajo.json>`), no como `-m`: el lado nuevo importa
+     su propio paquete `archivo` y el de la instalación puede tener un `dobles.py`, y con `-m` chocarían con los del
+     comparador.
+   - `datetime.now()` lee el mismo reloj que `time.time()`: arranca en 2026-01-15T12:00:00Z y avanza solo con
+     `sleep`, así una espera mueve los dos igual (el lock, `tomado`/`refrescado`).
+   - **El lado como receta** (`lado.json`, docstring de `comparar/lados.py`): capas de `git archive` (repo, commit,
+     rutas) y de carpetas, el doble del controlador de dominio donde se lo pida, `modulos`, `ruta`, `servidor` y `raices` (alias para
+     las claves de la base: `"<alias>:<archivo>"`). Una carpeta sin `lado.json` es la herramienta entera. La receta
+     de una instalación nombra sus repos: vive fuera de este componente.
+   - **El escenario** (docstring de `comparar/__init__.py`): `id`, `modulo`, `clase`, `argv` con `{mundo}`/`{ws}`,
+     `codigo`, `pasos`, `mundo`, `dobles`, `ganchos`, `preparar`, `entorno`, `entrada`, `servidor`, `solo_windows`,
+     `tiempo_max`, `senal`, `cuadre` y `espera` (obligatoria: `salida` y al menos un `efecto`).
+   - **Campos que se comparan:** a los de arriba se suman `esperas` y `dobles` (lo que quedó en el SMB y la casilla
+     IMAP de juguete) como campos propios, y `cuadre` cuando la huella escrita no es la que da el store. En una
+     cadena, cada campo lleva `paso<n>.` adelante.
+   - `python -m archivo.comparar listar [--escenarios <json>] [--solo <id|módulo>]...`: una línea por escenario con
+     `id`, `módulo`, `clase` y `solo Windows`, separados por tabulador.
+2. `python -m archivo.comparar nombres [--anterior <carpeta>] --fachadas <carpeta> [--entorno <carpeta> ...]
+   [--solo <id|módulo>]... [--base <json>]`: cada nombre de nivel superior de cada módulo viejo existe en su
+   fachada. Con `--anterior`, verifica antes la base contra ese lado. Un archivo de la base sin fachada en el lado
+   nuevo se lista como `sin fachada` y no cuenta como falla.
 3. `python -m archivo.comparar base --verificar --anterior <carpeta>`: la herramienta de `--anterior` es la que se
-   portó (`base_portada.json`). Con `--generar`, la escribe.
-4. `python -m archivo.comparar ps1 --anterior <carpeta>`: cada plantilla armada con la configuración de la casa da el
+   portó (`base_portada.json`). `python -m archivo.comparar base --generar --anterior <lado> --salida <json>
+   [--archivo <clave>]...` la escribe; sin `--archivo`, toma las claves de la base que ya está en `--salida`. La
+   huella de cada función sale de su texto fuente (`ast.get_source_segment`, fines de línea normalizados), no de
+   `ast.dump`: da lo mismo en Python 3.11 y 3.12.
+4. `python -m archivo.comparar ps1 --anterior <carpeta> [--fachadas <carpeta>] [--entorno <carpeta> ...]
+   [--solo <id|módulo>]...`: con `--fachadas`, el lado nuevo usa la política de la instalación; sin él, este
+   componente con `ARCHIVO_CONFIG`. Cada plantilla armada con la configuración de la casa da el
    mismo script que el viejo, salvo los comentarios (con el tokenizador de PowerShell; sin PowerShell, se saltea y lo
    dice). En `comparar correr`, el script que llega al transporte doble se compara igual, por tokens sin comentarios.
 5. Del lado que recibe: sus pruebas con las fachadas, iguales prueba por prueba; y una ingesta real en ensayo con
