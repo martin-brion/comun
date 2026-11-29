@@ -76,6 +76,8 @@ PREFS = {
     "mail.identity.id1.htmlSigFormat": True,
     "mail.identity.id1.compose_html": True,
     "mail.identity.id1.valid": True,
+    # Reply-To de la identidad: el sistema de gestión inventado de las políticas del ejemplo (lo saca --fuera-del-sistema)
+    "mail.identity.id1.reply_to": "catchall@ejemplo.test",
     "mail.identity.id1.smtpServer": "smtp1",
     "mail.smtpserver.smtp1.hostname": "smtp.ejemplo.test",
     "mail.smtpserver.smtp1.port": 587,
@@ -235,9 +237,9 @@ class Corrida:
         self.env = dict(os.environ, MAIL_CONFIG=conf, MAIL_THUNDERBIRD_DIR=self.estado["instalacion"],
                         PYTHONPATH=RAIZ_MAIL, PYTHONIOENCODING="utf-8")
 
-    def cli(self, *args, json_=True, esperado=0):
+    def cli(self, *args, json_=True, esperado=0, env=None):
         cmd = [sys.executable, "-B", "-m", "mail"] + (["--json"] if json_ else []) + list(args)
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=self.env, cwd=RAIZ_MAIL)
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env or self.env, cwd=RAIZ_MAIL)
         if p.returncode != esperado:
             raise AssertionError(f"{' '.join(args)}: código {p.returncode} (esperaba {esperado})\n{p.stdout}\n"
                                  f"{p.stderr}")
@@ -461,11 +463,313 @@ def escenarios(base):
     return k
 
 
+# ------------------------------------------------------------------------------------------ dev.2: importar e hilo
+POLITICAS_EJEMPLO = os.path.join(RAIZ_MAIL, "ejemplo", "fachadas", "politicas_de_la_casa.py")
+IRT_TAG, REFS_TAG = ("http://schemas.microsoft.com/mapi/proptag/0x1042001F",
+                     "http://schemas.microsoft.com/mapi/proptag/0x1039001F")
+
+# Las políticas del ejemplo, tal cual, más una nota de lo que ve cada punto (destinatarios y PropertyAccessor), para
+# comparar lo que dice el borrador con lo que Thunderbird guarda.
+_POLITICAS_E2E = '''import importlib.util, json, os, sys
+_spec = importlib.util.spec_from_file_location("politicas_ejemplo_e2e", %r)
+_m = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = _m
+_spec.loader.exec_module(_m)
+EXTRAS_LECTURA, EXTRAS_REDACCION = _m.EXTRAS_LECTURA, _m.EXTRAS_REDACCION
+opciones, casilla, prioridad, antes_de_armar = _m.opciones, _m.casilla, _m.prioridad, _m.antes_de_armar
+
+
+def _prop(b, tag):
+    try:
+        return b.PropertyAccessor.GetProperty(tag)
+    except Exception as e:
+        return "<" + type(e).__name__ + ">"
+
+
+def _anotar(punto, operacion, b):
+    recs = b.Recipients
+    fila = {"punto": punto, "operacion": operacion, "asunto": b.Subject,
+            "recipients": [[recs.Item(i).Address, recs.Item(i).Type] for i in range(1, recs.Count + 1)],
+            "reply_to": [b.ReplyRecipients.Item(i).Address for i in range(1, b.ReplyRecipients.Count + 1)],
+            "in_reply_to": _prop(b, %r), "references": _prop(b, %r)}
+    with open(os.environ["MAIL_E2E_NOTAS"], "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(fila, ensure_ascii=False) + "\\n")
+
+
+def con_cuerpo(operacion, b, o):
+    _anotar("con_cuerpo:antes", operacion, b)
+    r = _m.con_cuerpo(operacion, b, o)
+    _anotar("con_cuerpo:despues", operacion, b)
+    return r
+
+
+def despues_de_armar(operacion, b, o):
+    r = _m.despues_de_armar(operacion, b, o)
+    _anotar("despues_de_armar", operacion, b)
+    return r
+
+
+from mail import politicas as _p
+_p.registrar(sys.modules[__name__])
+'''
+
+
+def _eml_libre(cabeceras, texto, adjunto=None):
+    m = EmailMessage()
+    for k, v in cabeceras.items():
+        if v is not None:
+            m[k] = v
+    m.set_content(texto)
+    if adjunto:
+        nombre, datos = adjunto
+        m.add_attachment(datos, maintype="application", subtype="octet-stream", filename=nombre)
+    return m.as_bytes()
+
+
+# Tres carpetas y 20 mails inventados. El nombre del directorio va saneado como lo deja el archivo (`%XX`): la tercera
+# carpeta se llama «Obras/Norte 50%».
+ARBOL = [("Archivo 2025", ["Archivo 2025"], 8), ("Archivo 2025/Facturas", ["Archivo 2025", "Facturas"], 6),
+         ("Obras%2FNorte 50%25", ["Obras/Norte 50%"], 6)]
+
+
+def armar_arbol(base):
+    """El árbol de `.eml` para `importar`: devuelve {ruta: (niveles, bytes)}."""
+    raiz = os.path.join(base, "arbol")
+    hechos = {}
+    n = 0
+    for dirrel, niveles, cuantos in ARBOL:
+        d = os.path.join(raiz, *dirrel.split("/"))
+        os.makedirs(d, exist_ok=True)
+        for i in range(cuantos):
+            n += 1
+            fecha = format_datetime(datetime(2025, 3, 1 + n, 9, n, 7).astimezone())
+            sin_mid = niveles == ["Archivo 2025", "Facturas"] and i == 0
+            cab = {"From": f"Proveedor {n:02d} <prov{n:02d}@proveedor.test>",
+                   "To": f"Persona Prueba <{PERSONA}>", "Cc": "Bruno Ensayo <bruno@ejemplo.test>" if n % 3 == 0 else None,
+                   "Subject": f"{'RE: ' if n % 4 == 0 else ''}Archivo {n:02d} {'ñandú' if n % 5 == 0 else 'mensaje'}",
+                   "Date": fecha, "Message-ID": None if sin_mid else f"<archivo-{n:02d}.e2e@ejemplo.test>"}
+            adj = (f"factura{n:02d}.bin", bytes(range(n, n + 40))) if n % 2 == 0 else None
+            datos = _eml_libre(cab, f"Mensaje inventado número {n} del archivo.\nSegunda línea.\n", adj)
+            ruta = os.path.join(d, f"{n:04d}.eml")
+            with open(ruta, "wb") as fh:
+                fh.write(datos)
+            hechos[ruta] = (niveles, datos)
+    with open(os.path.join(raiz, "manifiesto.json"), "w", encoding="utf-8") as fh:
+        fh.write("{}\n")                                       # lo que no es .eml se ignora y se cuenta
+    return raiz, hechos
+
+
+ABUELO, PADRE, LARGO = "<abuelo-1.e2e@ejemplo.test>", "<gestion-200.e2e@sistema.ejemplo.test>", "<largo-1.e2e@ejemplo.test>"
+REFS_LARGAS = [f"<hilo-{i:02d}.{i * 7919:08d}.e2e@ejemplo.test>" for i in range(1, 41)]
+
+
+def _ids(texto):
+    import re
+    return re.findall(r"<[^<>]+>", texto or "")
+
+
+def _cabeceras(ad, entry_id):
+    from mail.thunderbird import borrador as B
+    msg = B.leer_eml(_crudo(ad, entry_id).encode("utf-8"))
+    return {k: " ".join(str(msg.get(k) or "").split()) for k in ("To", "Cc", "Reply-To", "In-Reply-To", "References")}
+
+
+def _notas(ruta, operacion, punto="despues_de_armar"):
+    if not os.path.exists(ruta):
+        return []
+    with open(ruta, encoding="utf-8") as fh:
+        filas = [json.loads(x) for x in fh if x.strip()]
+    return [f for f in filas if f["operacion"] == operacion and f["punto"] == punto]
+
+
+def escenarios_dev2(k, ad, base):
+    """Lo de 0.1.0-dev.2 en el Thunderbird real: importar, huellas, políticas del ejemplo, cabeceras del hilo."""
+    from mail import huella_eml
+    estado = {}
+    cuenta = ad._cuenta(PERSONA)
+    notas = os.path.join(base, "notas_politicas.jsonl")
+    pol = os.path.join(base, "politicas_e2e.py")
+    with open(pol, "w", encoding="utf-8") as fh:
+        fh.write(_POLITICAS_E2E % (POLITICAS_EJEMPLO, IRT_TAG, REFS_TAG))
+    conf = os.path.join(base, "mail_politicas.toml")
+    with open(conf, "w", encoding="utf-8") as fh:
+        fh.write('cliente = "thunderbird"\npoliticas = ' + json.dumps(pol) + "\n")
+    env_pol = dict(k.env, MAIL_CONFIG=conf, MAIL_E2E_NOTAS=notas)
+
+    raiz, hechos = armar_arbol(base)
+    estado["arbol"] = raiz
+
+    def ensayo():
+        r = k.cli("importar", "--origen", raiz)
+        t = r["totales"]
+        assert r["aplicar"] is False and r["ok"] is True, r
+        assert t["en_arbol"] == 20 and t["entrarian"] == 20 and t["ya_estan"] == 0, t
+        assert [c["existe"] for c in r["carpetas"]] == [False, False, False], r["carpetas"]
+        assert r["ignorados"] == 1, r
+        return {"carpetas": [(c["ruta"], c["en_arbol"], c["entrarian"]) for c in r["carpetas"]], "totales": t}
+    k.paso("importar: ensayo (3 carpetas nuevas, 20 entrarían, nada tocado)", ensayo)
+
+    def aplicar():
+        r = k.cli("importar", "--origen", raiz, "--aplicar")
+        assert r["ok"] is True, r
+        assert r["totales"]["importados"] == 20, r["totales"]
+        filas = [(c["niveles"], c["creada"], c["antes"], c["importados"], c["despues"]) for c in r["carpetas"]]
+        assert [f[4] for f in filas] == [8, 6, 6], filas
+        # getFolderInfo enseguida, de otro proceso: el conteo ya es el nuevo
+        nodos = ad._llamar("carpetas", cuenta=cuenta["id"], conteo=True)
+        por_nombre = {n["nombre"]: n.get("total") for n in nodos}
+        inmediato = [por_nombre.get(x) for x in ("Archivo 2025", "Facturas", "Obras/Norte 50%")]
+        assert inmediato == [8, 6, 6], inmediato
+        return {"carpetas": filas, "getFolderInfo_inmediato": inmediato}
+    k.paso("importar --aplicar (crea con '/' y '%', importa 20, relee el conteo)", aplicar)
+
+    def reimportar():
+        e = k.cli("importar", "--origen", raiz)
+        assert e["totales"]["ya_estan"] == 20 and e["totales"]["entrarian"] == 0, e["totales"]
+        r = k.cli("importar", "--origen", raiz, "--aplicar")
+        assert r["ok"] is True and r["totales"]["importados"] == 0, r["totales"]
+        assert [c["despues"] for c in r["carpetas"]] == [8, 6, 6], r["carpetas"]
+        return {"ensayo": e["totales"], "aplicar": r["totales"],
+                "sin_mid": [c["ya_estan"] for c in e["carpetas"] if c["niveles"] == ["Archivo 2025", "Facturas"]]}
+    k.paso("reimportar: ya están los 20 (también el sin Message-ID), no duplica", reimportar)
+
+    def huellas():
+        salida = os.path.join(base, "huellas.json")
+        k.cli("huellas", "--store", PERSONA, "--json", salida, json_=False)
+        with open(salida, encoding="utf-8") as fh:
+            h = json.load(fh)
+        nuestras = {tuple(n) for n, _ in hechos.values()}
+        reales = [i for i in h["items"] if tuple(i["carpeta"]) in nuestras]
+        esperado = [huella_eml.huella_item(d, n, leido=True, sent=True, unsent=False) for n, d in hechos.values()]
+        clave = lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False)  # noqa: E731
+        faltan = sorted(set(map(clave, esperado)) - set(map(clave, reales)))
+        sobran = sorted(set(map(clave, reales)) - set(map(clave, esperado)))
+        with open(os.path.join(base, "huellas_diferencias.json"), "w", encoding="utf-8") as fh:
+            json.dump({"faltan": faltan, "sobran": sobran}, fh, ensure_ascii=False, indent=1)
+        assert len(reales) == 20 and not faltan and not sobran, f"{len(reales)} huellas; faltan {len(faltan)}, " \
+                                                                f"sobran {len(sobran)} (huellas_diferencias.json)"
+        carpetas = {tuple(c["niveles"]): c["n"] for c in h["carpetas"] if tuple(c["niveles"]) in nuestras}
+        assert not h["errores"], h["errores"]
+        sin_mid = [i["message_id"] for i in reales if i["carpeta"] == ["Archivo 2025", "Facturas"]]
+        return {"items": len(reales), "carpetas": {"/".join(c): n for c, n in carpetas.items()},
+                "message_id_vacio_del_sin_mid": "" in sin_mid}
+    k.paso("huellas de lo importado = las del árbol (huella_item sobre los .eml de origen)", huellas)
+
+    # --- el hilo: abuelo, padre del sistema de gestión inventado, y un hilo con References largas ----------------
+    def sembrar_hilo():
+        entrada = ad._carpeta("inbox", PERSONA)
+        mails = [
+            {"From": "Ana Prueba <ana@ejemplo.test>", "To": f"Persona Prueba <{PERSONA}>", "Subject": "Obra norte",
+             "Date": format_datetime((datetime.now() - timedelta(days=2)).astimezone()), "Message-ID": ABUELO},
+            {"From": "Ana Prueba <ana@ejemplo.test>", "To": f"Persona Prueba <{PERSONA}>, catchall@ejemplo.test",
+             "Cc": "Bruno Ensayo <bruno@ejemplo.test>", "Subject": "Re: Obra norte [gestión]",
+             "Date": format_datetime((datetime.now() - timedelta(days=1)).astimezone()), "Message-ID": PADRE,
+             "In-Reply-To": "<gestion-150.e2e@sistema.ejemplo.test>",
+             "References": f"{ABUELO} <gestion-150.e2e@sistema.ejemplo.test>"},
+            {"From": "Carla Inventada <carla@ejemplo.test>", "To": f"Persona Prueba <{PERSONA}>",
+             "Subject": "Re: Hilo larguísimo", "Date": format_datetime(datetime.now().astimezone()),
+             "Message-ID": LARGO, "In-Reply-To": REFS_LARGAS[-1], "References": " ".join(REFS_LARGAS)},
+        ]
+        for cab in mails:
+            datos = _eml_libre(cab, f"Texto inventado de {cab['Subject']}.\n")
+            ad._llamar("importar", carpeta=entrada["id"], b64=base64.b64encode(datos).decode("ascii"),
+                       propiedades={"read": True})
+        for asunto in ("Re: Obra norte [gestión]", "Re: Hilo larguísimo"):
+            fila = next(f for f in k.cli("buscar", "--asunto", asunto, "--carpeta", "inbox") if f["asunto"] == asunto)
+            estado[asunto] = fila["entry_id"]
+        return list(estado)[1:]
+    k.paso("sembrar el hilo (abuelo, padre con catchall, hilo de 40 References)", sembrar_hilo)
+    padre, largo = estado.get("Re: Obra norte [gestión]"), estado.get("Re: Hilo larguísimo")
+    if not padre:
+        return k
+
+    def borrador_con(texto):
+        for f in k.cli("listar", "--carpeta", "borradores", "--n", "200"):
+            if texto in _crudo(ad, f["entry_id"]):
+                yield f
+
+    def respuesta_politicas():
+        r = k.cli("responder", padre, "--todos", "--body", "Respuesta con politicas.", "--draft", env=env_pol)
+        bs = list(borrador_con("Respuesta con politicas."))
+        assert len(bs) == 1, bs
+        c = _cabeceras(ad, bs[0]["entry_id"])
+        assert "catchall@" not in c["To"] and "catchall@ejemplo.test" in c["Cc"], c
+        assert "ana@ejemplo.test" in c["To"] and "bruno@ejemplo.test" in c["Cc"], c
+        assert c["In-Reply-To"] == PADRE, c
+        assert _ids(c["References"]) == [ABUELO, "<gestion-150.e2e@sistema.ejemplo.test>", PADRE], c
+        n = _notas(notas, "responder")[-1]
+        assert n["in_reply_to"] == c["In-Reply-To"] and _ids(n["references"]) == _ids(c["References"]), (n, c)
+        return {"estado": r["estado"], "guardado": c, "PropertyAccessor": [n["in_reply_to"], n["references"]]}
+    k.paso("responder --todos con las políticas del ejemplo (catchall a CC; hilo del borrador = lo guardado)",
+           respuesta_politicas)
+
+    def fuera_del_sistema():
+        r = k.cli("responder", padre, "--todos", "--fuera-del-sistema", "--body", "Fuera del sistema.", "--draft",
+                  env=env_pol)
+        bs = list(borrador_con("Fuera del sistema."))
+        assert len(bs) == 1, f"{len(bs)} borradores con ese texto"
+        c = _cabeceras(ad, bs[0]["entry_id"])
+        assert "catchall@" not in (c["To"] + c["Cc"] + c["Reply-To"]), c
+        assert c["In-Reply-To"] == "", c
+        assert _ids(c["References"]) == [ABUELO], c
+        en_papelera = [f for f in k.cli("listar", "--carpeta", "papelera", "--n", "200")
+                       if "Fuera del sistema." in _crudo(ad, f["entry_id"])]
+        assert len(en_papelera) == 1, f"{len(en_papelera)} en la Papelera"
+        vieja = _cabeceras(ad, en_papelera[0]["entry_id"])
+        abiertas = [x for x in ad._llamar("redacciones") if "Obra norte" in (x.get("asunto") or "")]
+        assert not abiertas, abiertas
+        return {"estado": r["estado"], "guardado": c, "el_guardado_antes_a_la_papelera": vieja}
+    k.paso("--fuera-del-sistema: reescribe el hilo, el guardado de antes a la Papelera, sin ventana", fuera_del_sistema)
+
+    def fuera_con_ventana():
+        r = k.cli("responder", padre, "--fuera-del-sistema", "--body", "Fuera con ventana.", env=env_pol)
+        bs = list(borrador_con("Fuera con ventana."))
+        assert len(bs) == 1, f"{len(bs)} borradores con ese texto"
+        c = _cabeceras(ad, bs[0]["entry_id"])
+        assert c["In-Reply-To"] == "" and _ids(c["References"]) == [ABUELO], c
+        abiertas = [x for x in ad._llamar("redacciones") if "Obra norte" in (x.get("asunto") or "")]
+        assert not abiertas, "queda una redacción abierta que pisaría el cambio"
+        return {"estado": r["estado"], "guardado": c}
+    k.paso("--fuera-del-sistema sin --draft: la redacción se cierra y se muestra el borrador nuevo", fuera_con_ventana)
+
+    def references_largas():
+        r = k.cli("responder", largo, "--body", "Respuesta al hilo largo.", "--draft", env=env_pol)
+        bs = list(borrador_con("Respuesta al hilo largo."))
+        assert len(bs) == 1, bs
+        c = _cabeceras(ad, bs[0]["entry_id"])
+        n = _notas(notas, "responder")[-1]
+        guardadas, del_borrador = _ids(c["References"]), _ids(n["references"])
+        assert c["In-Reply-To"] == LARGO and n["in_reply_to"] == LARGO, (c, n)
+        assert del_borrador == REFS_LARGAS + [LARGO], del_borrador
+        assert guardadas[-1] == LARGO, guardadas[-3:]
+        return {"estado": r["estado"], "ids_guardados": len(guardadas), "ids_del_borrador": len(del_borrador),
+                "iguales": guardadas == del_borrador,
+                "faltan_en_lo_guardado": [i for i in del_borrador if i not in guardadas]}
+    k.paso("References largas (40 ids + el respondido): lo que dice el borrador y lo que guarda Thunderbird",
+           references_largas)
+
+    def reenvio():
+        r = k.cli("reenviar", padre, "--to", "dario@ejemplo.test", "--body", "Reenvio con politicas.", "--draft",
+                  env=env_pol)
+        bs = list(borrador_con("Reenvio con politicas."))
+        assert len(bs) == 1, bs
+        c = _cabeceras(ad, bs[0]["entry_id"])
+        n = _notas(notas, "reenviar")[-1]
+        sin = "<PropiedadInexistente>"
+        return {"estado": r["estado"], "guardado": {x: c[x] for x in ("In-Reply-To", "References")},
+                "PropertyAccessor": [n["in_reply_to"], n["references"]],
+                "coinciden": (n["in_reply_to"] == sin) == (c["In-Reply-To"] == "") and
+                             (n["references"] == sin) == (c["References"] == "")}
+    k.paso("reenviar --draft: qué cabeceras del hilo arma Thunderbird (y qué dice el PropertyAccessor)", reenvio)
+    return k
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", required=True, help="carpeta de trabajo (vacía): perfil, instalación y salidas")
     ap.add_argument("--paso", choices=["todo", "preparar", "arrancar", "escenarios", "cerrar"], default="todo")
     ap.add_argument("--mantener", action="store_true", help="no cierra Thunderbird ni desinstala al final")
+    ap.add_argument("--solo-dev1", action="store_true", help="solo los pasos de 0.1.0-dev.1 (sin importar ni el hilo)")
     a = ap.parse_args(argv)
     base = os.path.abspath(a.base)
     os.makedirs(base, exist_ok=True)
@@ -477,6 +781,9 @@ def main(argv=None):
     k = None
     if a.paso in ("todo", "escenarios"):
         k = escenarios(base)
+        if not a.solo_dev1:
+            from mail.thunderbird import Adaptador
+            escenarios_dev2(k, Adaptador(k.estado["instalacion"]), base)
         malos = [r for r in k.resultados if not r[1]]
         print(f"\n{len(k.resultados) - len(malos)} de {len(k.resultados)} pasos bien")
         with open(os.path.join(base, "resultado.json"), "w", encoding="utf-8") as fh:
