@@ -314,6 +314,9 @@ prueba("cambios: actualizar, mover con el id nuevo, importar y crear carpeta", a
   assert.equal(archivo.type, "message/rfc822");
   igual([carpeta, props], ["account1://Drafts", { read: true }]);
   assert.equal((await o.crear_carpeta({ padre: "account1://", nombre: "Obras" })).nombre, "Obras");
+  // `importar` crea las carpetas con su nombre exacto: con barra y con porcentaje también (el esquema pide texto).
+  assert.equal((await o.crear_carpeta({ padre: "account1://", nombre: "Ofertas/2026 100%" })).nombre, "Ofertas/2026 100%");
+  igual(nombres(m, "folders.create").map(c => c[1][1]), ["Obras", "Ofertas/2026 100%"]);
 });
 
 prueba("redactar: cada tipo abre la redacción que corresponde", async () => {

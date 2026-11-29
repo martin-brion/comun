@@ -23,17 +23,24 @@ Decisiones propias de este cliente, cada una con su porqué en el comentario que
   formato de Outlook (CONTRATO §3.1). Las huellas se calculan en Python sobre el mail crudo (`getRaw`), con las
   mismas reglas que usa el archivo de correo sobre un `.eml` (`mail.huella_eml`): lo que Thunderbird sabe de cada
   mail (la carpeta y la marca de leído) se suma desde afuera.
+- **`importar`** (CONTRATO §2.6): un árbol de `.eml` a las carpetas de la casilla. Thunderbird no importa un mail cuyo
+  `Message-ID` ya está en la carpeta, y a los que no tienen les inventa uno: el adaptador decide antes qué entra (por
+  `Message-ID`, o por asunto, fecha y remitente) y relee el conteo de cada carpeta al final.
 """
 import base64
 import hashlib
 import json
 import os
 import re
+import time
 from datetime import date, datetime, time as dtime
+from email.parser import BytesParser
+from email.policy import compat32
 from email.utils import parseaddr
 
 from .. import huella_eml, politicas
-from ..adaptador import Adaptador as _Base
+from ..adaptador import Adaptador as _Base, leer_arbol_eml
+from ..huellas import asunto_sha1
 from ..texto import _direcciones, _lista, texto_a_html
 from . import borrador as B
 from . import puente
@@ -188,6 +195,8 @@ def _ruta_larga(ruta):
 _SIN_ENVIAR = {"drafts", "outbox"}
 _TODO = 10 ** 9
 PROGRESO_CADA = 250        # items entre un aviso de progreso y el siguiente
+REINTENTOS_CONTEO = 5      # veces que se relee el conteo de una carpeta antes de dar la diferencia por cierta
+ESPERA_CONTEO = 0.5        # segundos entre una relectura y la siguiente
 
 
 def _recorrido(arbol, base):
@@ -306,6 +315,7 @@ class Adaptador(_Base):
         "tablas": True,
         "guardar_mail": ".eml",
         "propio": "arbol y huellas (el censo de carpetas y la huella de cada mail)",
+        "importar": "un árbol de .eml: ensayo por defecto; con --aplicar crea carpetas e importa sin duplicar",
     }
 
     def __init__(self, carpeta=None, transporte=None, espera=None):
@@ -1129,3 +1139,165 @@ class Adaptador(_Base):
         if draft:
             return f">> prueba en BORRADORES para {destino}.{nota}"
         return f">> prueba abierta para revision ({destino}).{nota}"
+
+    # --- importar un árbol de .eml ---------------------------------------------------------------------------
+    @staticmethod
+    def _clave(datos):
+        """Con qué se reconoce un mail ya importado: su `Message-ID` normalizado; sin él, la huella del asunto, la
+        fecha UTC al segundo y el remitente. Lee solo las cabeceras."""
+        msg = BytesParser(policy=compat32).parsebytes(datos, headersonly=True)
+        mid = huella_eml.normalizar_message_id(huella_eml.valor_header(msg, "Message-ID"))
+        if mid:
+            return ("mid", mid)
+        return ("sin_mid", asunto_sha1(huella_eml.decodificar_asunto(msg.get("Subject"))),
+                huella_eml.fecha_utc(huella_eml.valor_header(msg, "Date")),
+                huella_eml.direccion_normalizada(huella_eml.remitente(msg)))
+
+    def _claves_del_destino(self, carpeta_id, con_crudo):
+        """El conjunto de claves de lo que ya está en una carpeta. Por `Message-ID` alcanza con la lista; si el árbol
+        trae mails sin `Message-ID`, se lee el crudo de cada uno (Thunderbird inventa un `Message-ID` para los que no
+        lo tienen: no sirve para comparar)."""
+        cabs = self._llamar("listar", carpeta=carpeta_id, n=_TODO)
+        claves = set()
+        for cab in cabs:
+            if con_crudo:
+                datos = base64.b64decode(self._llamar("crudo", id=cab["id"])["b64"])
+                claves.add(self._clave(datos))
+            else:
+                mid = huella_eml.normalizar_message_id(cab.get("message_id"))
+                if mid:
+                    claves.add(("mid", mid))
+        return claves
+
+    @staticmethod
+    def _hijo(nodos, padre, nombre):
+        """La carpeta hija de `padre` con ese nombre, sin mayúsculas ni blancos de borde (así las busca `_bajar`)."""
+        buscado = nombre.strip().casefold()
+        return next((h for h in _hijos(nodos, padre["id"]) if (h["nombre"] or "").strip().casefold() == buscado),
+                    None)
+
+    def _contar(self, cuenta_id):
+        return {c["id"]: c.get("total") for c in self._llamar("carpetas", cuenta=cuenta_id, conteo=True)}
+
+    def importar(self, origen, cuenta=None, raiz=None, aplicar=False, progreso=None):
+        """Un árbol de `.eml` a la casilla (CONTRATO §2.6). Ensayo por defecto: por carpeta, cuántos mails hay en el
+        árbol, cuántos ya están y cuántos entrarían. Con `aplicar`: crea las carpetas que faltan (con el nombre exacto),
+        importa lo que no está y relee el conteo de cada carpeta.
+
+        `{cuenta, raiz, aplicar, ok, carpetas: [{ruta, niveles, existe, en_arbol, repetidos, ya_estan, entrarian,
+        antes, errores y, con `aplicar`, creada, importados, despues, ok}], totales, sin_carpeta, ignorados,
+        errores}`. `ok` es que no hubo ningún error y que, después de importar, cada carpeta tiene lo que tenía más lo
+        importado."""
+        arbol = leer_arbol_eml(_ruta_larga(origen))
+        a = self._cuenta(cuenta)
+        nodos = self._llamar("carpetas", cuenta=a["id"], conteo=True)
+        base = self._carpeta(raiz or "raiz", a, conteo=True)
+        informe = {"cuenta": self._smtp(a) or a["nombre"], "raiz": raiz or "raiz", "aplicar": bool(aplicar),
+                   "ok": True, "carpetas": [], "sin_carpeta": len(arbol["sueltos"]),
+                   "ignorados": arbol["ignorados"], "errores": []}
+        if arbol["sueltos"]:
+            informe["errores"].append(f"{len(arbol['sueltos'])} .eml cuelgan directo del origen, sin carpeta: no "
+                                      f"se importan")
+        # El plan: de cada carpeta del árbol, dónde va (si existe) y qué claves trae.
+        por_niveles = {(): base}
+        plan = []
+        for c in arbol["carpetas"]:
+            niveles = tuple(c["niveles"])
+            padre = por_niveles.get(niveles[:-1])
+            nodo = self._hijo(nodos, padre, niveles[-1]) if padre is not None else None
+            por_niveles[niveles] = nodo
+            claves, errores = [], []
+            for ruta in c["archivos"]:
+                try:
+                    with open(ruta, "rb") as fh:
+                        claves.append(self._clave(fh.read()))
+                except OSError as e:
+                    claves.append(None)
+                    errores.append(f"no se pudo leer {os.path.basename(ruta)}: {e.__class__.__name__}")
+            if nodo is not None and "outbox" in (nodo.get("especial") or []):
+                errores.append("la Bandeja de salida no se importa (CONTRATO §4.7)")
+                ya = set()
+            elif nodo is not None:
+                ya = self._claves_del_destino(nodo["id"], any(k and k[0] == "sin_mid" for k in claves))
+            else:
+                ya = set()
+            vistas, pendientes, repetidos, ya_estan = set(), [], 0, 0
+            for ruta, k in zip(c["archivos"], claves):
+                if k is None:
+                    continue
+                if k in vistas:
+                    repetidos += 1
+                elif k in ya:
+                    vistas.add(k)
+                    ya_estan += 1
+                else:
+                    vistas.add(k)
+                    pendientes.append(ruta)
+            fila = {"ruta": "/".join(niveles), "niveles": list(niveles), "existe": nodo is not None,
+                    "en_arbol": len(c["archivos"]), "repetidos": repetidos, "ya_estan": ya_estan,
+                    "entrarian": len(pendientes), "antes": (nodo.get("total") or 0) if nodo is not None else 0,
+                    "errores": errores}
+            plan.append((fila, pendientes, nodo))
+            informe["carpetas"].append(fila)
+        if aplicar:
+            self._aplicar_importar(a, base, plan, informe, progreso)
+        for fila in informe["carpetas"]:
+            informe["errores"].extend(f"{fila['ruta']}: {e}" for e in fila["errores"])
+        informe["totales"] = {k: sum(f[k] for f in informe["carpetas"])
+                              for k in ("en_arbol", "repetidos", "ya_estan", "entrarian")}
+        if aplicar:
+            informe["totales"]["importados"] = sum(f["importados"] for f in informe["carpetas"])
+        informe["ok"] = not informe["errores"] and all(f.get("ok", True) for f in informe["carpetas"])
+        return informe
+
+    def _aplicar_importar(self, a, base, plan, informe, progreso):
+        """Crea lo que falta, importa y relee el conteo (ver `importar`)."""
+        nodos_por_niveles = {(): base}
+        hechos = 0
+        for fila, pendientes, nodo in plan:
+            niveles = tuple(fila["niveles"])
+            fila.update({"creada": False, "importados": 0})
+            padre = nodos_por_niveles.get(niveles[:-1])
+            if nodo is None and padre is not None:
+                try:
+                    nodo = self._llamar("crear_carpeta", padre=padre["id"], nombre=niveles[-1])
+                    fila["creada"] = True
+                    self._arboles.clear()
+                except puente.PuenteAusente:
+                    raise
+                except Exception as e:
+                    fila["errores"].append(f"no se pudo crear la carpeta: {e.__class__.__name__}: {e}"[:300])
+            nodos_por_niveles[niveles] = nodo
+            if nodo is None or "outbox" in (nodo.get("especial") or []):
+                continue
+            fila["_id"] = nodo["id"]
+            for ruta in pendientes:
+                try:
+                    with open(ruta, "rb") as fh:
+                        datos = fh.read()
+                    self._llamar("importar", carpeta=nodo["id"], propiedades={"read": True},
+                                 b64=base64.b64encode(datos).decode("ascii"))
+                    fila["importados"] += 1
+                    hechos += 1
+                except puente.PuenteAusente:
+                    raise
+                except Exception as e:
+                    fila["errores"].append(f"{os.path.basename(ruta)}: {e.__class__.__name__}: {e}"[:300])
+                if progreso and hechos and hechos % PROGRESO_CADA == 0:
+                    progreso(hechos)
+        # La relectura: el conteo de cada carpeta tiene que ser lo que tenía más lo importado. Thunderbird tarda un
+        # instante en actualizarlo: se vuelve a mirar unas veces antes de dar la diferencia por cierta.
+        conteo = {}
+        for intento in range(REINTENTOS_CONTEO):
+            conteo = self._contar(a["id"])
+            if all(conteo.get(f["_id"]) == f["antes"] + f["importados"] for f in informe["carpetas"] if "_id" in f):
+                break
+            if intento < REINTENTOS_CONTEO - 1:
+                time.sleep(ESPERA_CONTEO)
+        for f in informe["carpetas"]:
+            nid = f.pop("_id", None)
+            f["despues"] = conteo.get(nid) if nid is not None else None
+            esperado = f["antes"] + f["importados"]
+            if nid is not None and f["despues"] != esperado:
+                f["errores"].append(f"el conteo da {f['despues']} y tendría que dar {esperado}")
+            f["ok"] = nid is not None and not f["errores"]

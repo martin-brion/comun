@@ -98,7 +98,45 @@ código 4. Outlook cerrado se comporta como siempre: el COM lo abre.
 | envío | sí, con la guarda | no: el complemento no tiene ese permiso | sí |
 | entrega diferida (`--diferir`) | sí | no: Thunderbird no la tiene | sí |
 | `tablas` | sí | sí | sí |
+| `importar` ★ | no: el archivo restaura a Outlook por su propio camino (código 3) | sí: ensayo por defecto; con `--aplicar` crea carpetas e importa (§2.6) | no (es el Outlook simulado) |
 | extras propios | `arbol`, `marcas`, `huellas`, `favorito` (censo de archivos de datos) y las verificaciones del logo de la firma | `arbol` y `huellas` ★, con el formato de Outlook (§3.1); `marcas`, `favorito` y las verificaciones del logo son de Outlook (código 3) | — |
+
+### 2.6 Importar ★
+
+`python -m mail importar --origen ÁRBOL [--cuenta C] [--raiz R] [--aplicar]`
+
+Pasa un árbol de `.eml` a las carpetas de la casilla, sin duplicar lo que ya está. Es la restauración del archivo de
+correo (`reconstruir arbol`, que deja `<niveles saneados>/<clave>.eml`) y sirve con cualquier árbol de esa forma. Es una
+capacidad del adaptador: Outlook y el doble salen con código 3 antes de mirar el árbol (el archivo restaura a Outlook
+por su propio camino).
+
+- **El árbol.** Un directorio por carpeta y un `.eml` por mail, a cualquier profundidad. El nombre de cada directorio es
+  el de la carpeta con el saneo del archivo **revertido**: `%XX` (un byte ASCII) vuelve a su carácter, así que `%2F` es
+  `/`, `%25` es `%`, `%20` y `%2E` son el espacio y el punto del borde y `%43ON` es `CON`. Un `%XX` de 0x80 o más no lo
+  escribió el saneo y queda como está. Los demás archivos del árbol (`manifiesto.json`, los censos) se ignoran y se
+  cuentan. Un `.eml` que cuelga directo del origen no tiene carpeta: no se importa y cuenta como error.
+- **Dónde va.** Bajo `--raiz` (alias o ruta de una carpeta que existe; por defecto, la raíz de la casilla) y en la
+  casilla de `--cuenta` (por defecto, la principal). Las carpetas se buscan por nombre sin mayúsculas ni blancos de
+  borde, nivel por nivel, y no por alias: la carpeta «Elementos enviados» de un árbol de Outlook no es el «Enviados» de
+  Thunderbird, y el ensayo la muestra como carpeta nueva. La Bandeja de salida no se importa.
+- **Ensayo por defecto.** No toca nada. Por carpeta: cuántos mails hay en el árbol (`en_arbol`), cuántos ya están en la
+  carpeta de destino (`ya_estan`), cuántos son repetidos dentro del mismo árbol y carpeta (`repetidos`) y cuántos
+  entrarían (`entrarian` = `en_arbol` − `ya_estan` − `repetidos`), y si la carpeta es nueva.
+- **Cuándo un mail «ya está».** En la misma carpeta de destino, por `Message-ID` normalizado (entre `<>`, sin
+  espacios). Un mail sin `Message-ID` se compara por la huella del asunto (`asunto_sha1`), la fecha UTC al segundo y el
+  remitente; para eso se lee el crudo de lo que hay en esa carpeta, porque Thunderbird les inventa un `Message-ID` propio.
+  El mismo `Message-ID` en otra carpeta no cuenta: entra.
+- **`--aplicar`.** Crea las carpetas que faltan, con el nombre exacto (también con `/` o `%`), importa lo que no está
+  (`messages.import`, marcado como leído: un archivo restaurado no enciende los no leídos) y relee el conteo de cada
+  carpeta, unas veces con una pausa corta, porque Thunderbird tarda un instante en actualizarlo. Un mail que no se pudo
+  importar no frena a los demás: queda en `errores`, con el nombre del archivo y nunca su contenido. Volver a
+  correrlo no duplica nada.
+- **Salida.** Texto por carpeta y un resumen; con `--json`, el informe: `cuenta`, `raiz`, `aplicar`, `ok`, `carpetas`
+  (`ruta`, `niveles`, `existe`, `en_arbol`, `repetidos`, `ya_estan`, `entrarian`, `antes` y, con `--aplicar`, `creada`,
+  `importados`, `despues`, `ok`, `errores`), `totales`, `sin_carpeta`, `ignorados` y `errores`.
+- **Código de salida.** 0 si no hubo errores y, con `--aplicar`, el conteo de cada carpeta dio `antes + importados`;
+  1 si no (el ensayo también sale con 1 si ya sabe que hay un error, como un `.eml` suelto o la Bandeja de salida); 3 si
+  el cliente no importa; 4 si Thunderbird no está.
 
 ## 3. El mail
 
@@ -364,6 +402,10 @@ no se comprobó.
 
   `antes_de_despachar` no corre: Thunderbird no envía.
 - **`arbol` y `huellas`** (§3.1). Recorren la casilla con `carpetas` (con conteo), `listar` (sin tope) y `crudo` (`messages.getRaw`, un mail por pedido) y calculan en Python con `mail.huella_eml`: no hay nada que mirar con COM. Solo lectura.
+- **`importar`** (§2.6). Por cada carpeta del árbol: `carpetas` (con conteo) y `listar` del destino, `crear_carpeta`
+  (`folders.create`, con el nombre exacto) y `importar` (`messages.import`, con `read`) por cada mail, y un `carpetas`
+  con conteo al final. Thunderbird rechaza importar un mail cuyo `Message-ID` ya está en la carpeta: por eso el
+  adaptador lo cuenta antes y no lo manda. `test_thunderbird_esquemas` comprueba los dos contra el Thunderbird instalado.
 - **`abrir`** muestra el mail en una ventana de Thunderbird; un borrador se edita desde ahí con «Editar».
 - **Instalación:** `python -m mail.thunderbird instalar [--carpeta D]` deja el host, el lanzador, el manifiesto y el
   `.xpi` en `%LOCALAPPDATA%\mail-thunderbird` y registra el host; `desinstalar` lo revierte y `estado` dice si contesta.

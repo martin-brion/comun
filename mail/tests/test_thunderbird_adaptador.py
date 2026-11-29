@@ -1049,5 +1049,356 @@ class TestArbolYHuellas(Base):
         return codigo, out.getvalue(), err.getvalue()
 
 
+class ConArbolDeEml(Base):
+    """Un árbol de `.eml` inventado en un directorio temporal, para probar `importar`."""
+
+    def setUp(self):
+        super().setUp()
+        self.origen = os.path.join(self.tmp, "arbol")
+        os.makedirs(self.origen)
+        self.n = 0
+        patch = mock.patch("mail.thunderbird.adaptador.ESPERA_CONTEO", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def mail(self, carpeta, asunto, **kw):
+        """Escribe un `.eml` inventado en el directorio `carpeta` (ya saneado, con '/' entre niveles)."""
+        self.n += 1
+        d = os.path.join(self.origen, *carpeta.split("/")) if carpeta else self.origen
+        os.makedirs(d, exist_ok=True)
+        kw.setdefault("dias", self.n % 30)
+        if not kw.get("sin_message_id"):
+            kw.setdefault("message_id", f"<imp{self.n}@ejemplo.test>")
+        datos = eml(asunto, **kw)
+        with open(os.path.join(d, f"{self.n:04d}.eml"), "wb") as fh:
+            fh.write(datos)
+        return datos
+
+    def arbol_de_tres(self):
+        """3 carpetas y 20 mails: 12 en una carpeta nueva de la raíz, 6 en una subcarpeta suya y 2 en una carpeta que
+        ya existe (la de proveedores, debajo de la entrada)."""
+        for i in range(12):
+            self.mail("Obra Norte", f"Obra {i}")
+        for i in range(6):
+            self.mail("Obra Norte/Planos", f"Plano {i}")
+        for i in range(2):
+            self.mail("Bandeja de entrada/Proveedores", f"Pedido {i}")
+
+    def por_ruta(self, r):
+        return {f["ruta"]: f for f in r["carpetas"]}
+
+    def en(self, carpeta_id):
+        return sorted(str(m["Subject"]) for m in self.tb.en_carpeta(carpeta_id).values())
+
+
+
+class TestImportar(ConArbolDeEml):
+    """`importar` (CONTRATO §2.6): un árbol de `.eml` a las carpetas de la casilla, sin duplicar."""
+
+    def test_el_ensayo_cuenta_y_no_toca_nada(self):
+        self.arbol_de_tres()
+        self.tb.llamadas.clear()
+        r = self.ad.importar(self.origen)
+        self.assertTrue(r["ok"])
+        self.assertFalse(r["aplicar"])
+        f = self.por_ruta(r)
+        self.assertEqual([c["ruta"] for c in r["carpetas"]],
+                         ["Bandeja de entrada", "Bandeja de entrada/Proveedores", "Obra Norte", "Obra Norte/Planos"])
+        self.assertEqual((f["Obra Norte"]["en_arbol"], f["Obra Norte"]["entrarian"], f["Obra Norte"]["existe"]),
+                         (12, 12, False))
+        self.assertEqual((f["Obra Norte/Planos"]["en_arbol"], f["Obra Norte/Planos"]["existe"]), (6, False))
+        self.assertEqual((f["Bandeja de entrada/Proveedores"]["entrarian"], f["Bandeja de entrada/Proveedores"]["antes"]),
+                         (2, 1))
+        self.assertEqual(r["totales"], {"en_arbol": 20, "repetidos": 0, "ya_estan": 0, "entrarian": 20})
+        self.assertTrue({o for o, _ in self.tb.llamadas} <= {"cuentas", "carpetas", "listar"}, self.tb.llamadas)
+        self.assertEqual(len(self.tb.mensajes), 4)
+
+    def test_aplicar_crea_las_carpetas_importa_y_relee_el_conteo(self):
+        self.arbol_de_tres()
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        f = self.por_ruta(r)
+        self.assertEqual((f["Obra Norte"]["creada"], f["Obra Norte"]["importados"], f["Obra Norte"]["despues"]),
+                         (True, 12, 12))
+        self.assertEqual((f["Obra Norte/Planos"]["creada"], f["Obra Norte/Planos"]["despues"]), (True, 6))
+        self.assertEqual((f["Bandeja de entrada/Proveedores"]["creada"], f["Bandeja de entrada/Proveedores"]["despues"]),
+                         (False, 3))
+        self.assertEqual(r["totales"]["importados"], 20)
+        self.assertEqual(len(self.tb.mensajes), 24)
+        self.assertEqual({repr(p["propiedades"]) for p in self.tb.pedidos("importar")}, {"{'read': True}"})
+        # El conteo relevado por la API es el que dice el informe.
+        rutas = {c["ruta"]: c["n"] for c in self.ad.carpetas("raiz", profundidad=3)}
+        self.assertEqual((rutas["Obra Norte"], rutas["Obra Norte/Planos"]), (12, 6))
+        # Entran leídos: un archivo restaurado no enciende los no leídos.
+        self.assertTrue(all(m["leido"] for m in self.tb.mensajes.values() if m["carpeta"].startswith("account1://Obra")))
+
+    def test_repetir_no_duplica(self):
+        self.arbol_de_tres()
+        self.ad.importar(self.origen, aplicar=True)
+        self.tb.llamadas.clear()
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(r["totales"], {"en_arbol": 20, "repetidos": 0, "ya_estan": 20, "entrarian": 0,
+                                        "importados": 0})
+        self.assertEqual(self.tb.pedidos("importar"), [])
+        self.assertEqual(self.tb.pedidos("crear_carpeta"), [])
+        self.assertEqual(len(self.tb.mensajes), 24)
+        r = self.ad.importar(self.origen)
+        self.assertEqual((r["totales"]["ya_estan"], r["totales"]["entrarian"]), (20, 0))
+
+    def test_los_que_ya_estan_se_reconocen_por_message_id(self):
+        previo = eml("Ya estaba", message_id="<viejo@ejemplo.test>")
+        self.tb.agregar("account1://Clientes", previo)
+        self.mail("Clientes", "Ya estaba", message_id="<viejo@ejemplo.test>")
+        self.mail("Clientes", "Nuevo")
+        r = self.ad.importar(self.origen, aplicar=True)
+        (f,) = r["carpetas"]
+        self.assertEqual((f["en_arbol"], f["ya_estan"], f["importados"], f["antes"], f["despues"]), (2, 1, 1, 1, 2))
+        self.assertTrue(r["ok"])
+
+    def test_dos_veces_el_mismo_message_id_en_una_carpeta_entra_una(self):
+        self.mail("Clientes", "Uno", message_id="<igual@ejemplo.test>")
+        self.mail("Clientes", "Uno otra vez", message_id="<igual@ejemplo.test>")
+        r = self.ad.importar(self.origen, aplicar=True)
+        (f,) = r["carpetas"]
+        self.assertEqual((f["en_arbol"], f["repetidos"], f["entrarian"], f["importados"], f["despues"]),
+                         (2, 1, 1, 1, 1))
+        self.assertTrue(r["ok"])
+
+    def test_el_mismo_message_id_en_otra_carpeta_entra(self):
+        self.mail("Clientes", "Uno", message_id="<igual@ejemplo.test>")
+        self.mail("Obras", "Uno", message_id="<igual@ejemplo.test>")
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(r["totales"]["importados"], 2)
+
+    def test_carpetas_con_barra_y_porcentaje_en_el_nombre(self):
+        self.mail("Ofertas%2F2026", "Una")
+        self.mail("Ofertas%2F2026/100%25 listo", "Dos")
+        self.mail("Ofertas%2F2026/%20borde%2E", "Tres")
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual([c["niveles"] for c in r["carpetas"]],
+                         [["Ofertas/2026"], ["Ofertas/2026", " borde."], ["Ofertas/2026", "100% listo"]])
+        nombres = sorted(c["nombre"] for c in self.tb.carpetas if c["cuenta"] == "account1")
+        self.assertIn("Ofertas/2026", nombres)
+        self.assertIn("100% listo", nombres)
+        self.assertIn(" borde.", nombres)
+        self.assertEqual(self.tb.pedidos("crear_carpeta")[0]["nombre"], "Ofertas/2026")
+        # Y se encuentran de nuevo por su nombre exacto, sin crearlas otra vez.
+        self.tb.llamadas.clear()
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertEqual((r["totales"]["ya_estan"], r["totales"]["importados"]), (3, 0))
+        self.assertEqual(self.tb.pedidos("crear_carpeta"), [])
+
+    def test_una_carpeta_vacia_del_arbol_se_crea(self):
+        os.makedirs(os.path.join(self.origen, "Vacia"))
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual((r["carpetas"][0]["creada"], r["carpetas"][0]["despues"]), (True, 0))
+
+    def test_sin_message_id_se_compara_por_asunto_fecha_y_remitente(self):
+        self.mail("Clientes", "Sin id uno", sin_message_id=True)
+        self.mail("Clientes", "Sin id dos", sin_message_id=True, de="Carla Inventada <carla@ejemplo.test>")
+        self.mail("Clientes", "Con id")
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(r["carpetas"][0]["importados"], 3)
+        # Repetir no duplica: se reconocen por su huella aunque el cliente les ponga un Message-ID propio, y para eso
+        # se lee el crudo de lo que ya está en el destino.
+        self.tb.llamadas.clear()
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual((r["carpetas"][0]["ya_estan"], r["carpetas"][0]["importados"]), (3, 0))
+        self.assertEqual(len(self.tb.pedidos("crudo")), 3)
+        self.assertEqual(len([1 for m in self.tb.mensajes.values() if m["carpeta"] == "account1://Clientes"]), 3)
+
+    def test_dos_sin_message_id_con_distinta_huella_no_se_confunden(self):
+        self.mail("Clientes", "Sin id", sin_message_id=True, dias=1)
+        self.tb.agregar("account1://Clientes", eml("Sin id", sin_message_id=True, dias=2))
+        r = self.ad.importar(self.origen)
+        self.assertEqual((r["carpetas"][0]["ya_estan"], r["carpetas"][0]["entrarian"]), (0, 1))
+
+    def test_raiz_elige_donde_cuelga_el_arbol(self):
+        self.mail("Obra", "Una")
+        r = self.ad.importar(self.origen, raiz="Clientes", aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        hijo = next(c for c in self.tb.carpetas if c["nombre"] == "Obra")
+        self.assertEqual(hijo["padre"], "account1://Clientes")
+        self.assertEqual(r["raiz"], "Clientes")
+        with self.assertRaises(CarpetaInexistente):
+            self.ad.importar(self.origen, raiz="No existe")
+
+    def test_otra_cuenta(self):
+        self.mail("Archivo", "Una")
+        r = self.ad.importar(self.origen, cuenta="Carpetas locales", aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(r["carpetas"][0]["creada"], False)            # la carpeta «Archivo» de esa cuenta ya estaba
+        self.assertEqual(self.en("account2://Archivo"), ["Una"])
+
+    def test_los_nombres_se_buscan_sin_mayusculas(self):
+        self.mail("bandeja DE entrada/proveedores", "Una")
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertEqual([c["creada"] for c in r["carpetas"]], [False, False])
+        self.assertEqual(len([c for c in self.tb.carpetas if c["cuenta"] == "account1"]), 7)
+
+    def test_la_bandeja_de_salida_no_se_importa(self):
+        self.mail("Bandeja de salida", "Una")
+        r = self.ad.importar(self.origen, cuenta="Carpetas locales", aplicar=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("Bandeja de salida", r["errores"][0])
+        self.assertEqual(self.tb.pedidos("importar"), [])
+
+    def test_un_mail_que_falla_deja_al_resto_y_el_conteo_no_da(self):
+        self.mail("Clientes", "Uno")
+        self.mail("Clientes", "Dos")
+        self.mail("Clientes", "Tres")
+        original = self.tb.o_importar
+
+        def falla_el_segundo(carpeta, b64, propiedades=None):
+            if "Dos" in base64.b64decode(b64).decode("utf-8", "replace"):
+                raise ErrorSimulado("no se pudo")
+            return original(carpeta, b64, propiedades)
+        with mock.patch.object(self.tb, "o_importar", falla_el_segundo):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertFalse(r["ok"])
+        (f,) = r["carpetas"]
+        self.assertEqual((f["importados"], f["despues"], f["ok"]), (2, 2, False))
+        self.assertIn("0002.eml", r["errores"][0])
+        self.assertEqual(self.en("account1://Clientes"), ["Tres", "Uno"])
+
+    def test_si_la_relectura_no_da_lo_dice(self):
+        self.mail("Clientes", "Uno")
+        self.mail("Clientes", "Dos")
+        original = self.tb.o_carpetas
+
+        def cuenta_de_menos(cuenta, conteo=False):
+            filas = original(cuenta, conteo)
+            for f in filas:
+                if f["id"] == "account1://Clientes" and f["total"]:
+                    f["total"] -= 1
+            return filas
+        with mock.patch.object(self.tb, "o_carpetas", cuenta_de_menos):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("el conteo da 1 y tendría que dar 2", r["errores"][0])
+
+    def test_el_conteo_que_tarda_se_espera(self):
+        self.mail("Clientes", "Uno")
+        original = self.tb.o_carpetas
+        veces = []
+
+        def tarde(cuenta, conteo=False):
+            filas = original(cuenta, conteo)
+            veces.append(1)
+            if len(veces) < 4:                 # la planificación lee una vez; luego dos relecturas viejas
+                for f in filas:
+                    if f["id"] == "account1://Clientes" and f["total"]:
+                        f["total"] -= 1
+            return filas
+        with mock.patch.object(self.tb, "o_carpetas", tarde):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+
+    def test_mails_sueltos_en_el_origen_y_otros_archivos(self):
+        self.mail("", "Suelto")
+        self.mail("Clientes", "Uno")
+        with open(os.path.join(self.origen, "manifiesto.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        r = self.ad.importar(self.origen)
+        self.assertFalse(r["ok"])
+        self.assertEqual((r["sin_carpeta"], r["ignorados"]), (1, 1))
+
+    def test_un_origen_que_no_existe(self):
+        with self.assertRaises(NotADirectoryError):
+            self.ad.importar(os.path.join(self.tmp, "nada"))
+
+    def test_sin_el_puente_se_propaga(self):
+        from mail.thunderbird import puente
+        self.mail("Clientes", "Uno")
+        with mock.patch.object(self.tb, "o_importar", side_effect=puente.PuenteAusente("caído")):
+            with self.assertRaises(puente.PuenteAusente):
+                self.ad.importar(self.origen, aplicar=True)
+
+    def test_el_arbol_del_archivo_se_lee_con_el_saneo_revertido(self):
+        from mail.adaptador import leer_arbol_eml, nombre_de_carpeta
+        self.assertEqual(nombre_de_carpeta("a%3Ab%22c%7Cd%3F%2A%3C%3E%5C%2F%25"), 'a:b"c|d?*<>\\/%')
+        self.assertEqual(nombre_de_carpeta("%43ON"), "CON")
+        self.assertEqual(nombre_de_carpeta("%C3x"), "%C3x")          # no lo escribió el saneo
+        self.assertEqual(nombre_de_carpeta("Año"), "Año")
+        self.mail("B%2FC/Hija", "Una")
+        self.mail("A", "Otra")
+        t = leer_arbol_eml(self.origen)
+        self.assertEqual([c["niveles"] for c in t["carpetas"]], [["A"], ["B/C"], ["B/C", "Hija"]])
+
+    def test_progreso(self):
+        for i in range(3):
+            self.mail("Clientes", f"M{i}")
+        avisos = []
+        with mock.patch("mail.thunderbird.adaptador.PROGRESO_CADA", 2):
+            self.ad.importar(self.origen, aplicar=True, progreso=avisos.append)
+        self.assertEqual(avisos, [2])
+
+
+class TestImportarPorLaLineaDeComandos(ConArbolDeEml):
+    """La salida de `importar` y sus códigos: 0 si el conteo da, 1 si no, 3 si el cliente no importa."""
+
+    def correr_cli(self, *argv):
+        from mail import cli
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("mail.thunderbird.puente.Cliente", lambda *a, **k: self.tb), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                cli.main(list(argv), cliente="thunderbird")
+                codigo = 0
+            except SystemExit as e:
+                codigo = e.code
+        return codigo, out.getvalue(), err.getvalue()
+
+    def test_ensayo_y_aplicar(self):
+        self.arbol_de_tres()
+        codigo, out, _ = self.correr_cli("importar", "--origen", self.origen)
+        self.assertEqual(codigo, 0)
+        self.assertIn("ENSAYO: no se toca nada", out)
+        self.assertIn("carpeta nueva", out)
+        self.assertIn(">> entrarían 20 de 20 (ya están 0, repetidos en el árbol 0)", out)
+        self.assertEqual(len(self.tb.mensajes), 4)
+        codigo, out, _ = self.correr_cli("importar", "--origen", self.origen, "--aplicar")
+        self.assertEqual(codigo, 0)
+        self.assertIn(">> importados 20 de 20", out)
+        self.assertIn("el conteo de cada carpeta da", out)
+        self.assertEqual(len(self.tb.mensajes), 24)
+        codigo, out, _ = self.correr_cli("importar", "--origen", self.origen, "--aplicar")
+        self.assertEqual(codigo, 0)
+        self.assertIn(">> importados 0 de 20 (ya estaban 20", out)
+
+    def test_json_y_codigo_de_salida(self):
+        self.mail("Clientes", "Uno")
+        self.mail("Clientes", "Dos")
+        codigo, out, _ = self.correr_cli("--json", "importar", "--origen", self.origen, "--aplicar", "--raiz", "raiz")
+        self.assertEqual(codigo, 0)
+        r = json.loads(out)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["totales"]["importados"], 2)
+        with mock.patch.object(self.tb, "o_importar", side_effect=ErrorSimulado("no")):
+            self.mail("Clientes", "Tres")
+            codigo, out, err = self.correr_cli("importar", "--origen", self.origen, "--aplicar")
+        self.assertEqual(codigo, 1)
+        self.assertIn("!! Clientes: 0003.eml", err)
+        self.assertIn("EL CONTEO NO DA", out)
+
+    def test_capacidades_dice_que_importa(self):
+        _, out, _ = self.correr_cli("capacidades")
+        self.assertIn(f"{'importar':20} un árbol de .eml", out)
+
+    def test_outlook_no_importa(self):
+        from ayuda import correr
+        _, err, codigo = correr(["importar", "--origen", self.origen])
+        self.assertEqual(codigo, 3)
+        self.assertIn("importar no está disponible", err)
+        out, _, _ = correr(["capacidades"])
+        self.assertIn("importar", out)
+
+
 if __name__ == "__main__":
     unittest.main()

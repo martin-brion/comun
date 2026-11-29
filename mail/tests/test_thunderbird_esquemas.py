@@ -302,6 +302,20 @@ class TestValoresDeLasLlamadas(unittest.TestCase):
         self.assertEqual(valores("messages.getRaw", 1, "data_format"), {"BinaryString"})
         self.assertEqual(valores("messageDisplay.open", 0, "location"), {"window"})
 
+    def test_lo_que_usa_importar_vale(self):
+        """`importar` (CONTRATO §2.6) crea carpetas con `folders.create` y mails con `messages.import`."""
+        importa = [args for n, args in self.llamadas if n == "messages.import"]
+        crea = [args for n, args in self.llamadas if n == "folders.create"]
+        self.assertTrue(importa and crea)
+        for archivo, carpeta, props in importa:
+            self.assertEqual(archivo, {"__instancia__": "File"})
+            self.assertIsInstance(carpeta, str)
+            self.assertEqual(self.esq.validar_llamada("messages.import", [archivo, carpeta, props]), [])
+            self.assertEqual(props, {"read": True})
+        self.assertIn("Ofertas/2026 100%", [nombre for _, nombre in crea])
+        self.assertEqual(self.esq.validar_llamada("folders.create", ["account1://", "Ofertas/2026 100%"]), [])
+        self.assertTrue(self.esq.validar_llamada("messages.import", [{"__instancia__": "File"}, "account1://", {"leido": True}]))
+
 
 if __name__ == "__main__":
     unittest.main()
