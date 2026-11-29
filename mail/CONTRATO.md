@@ -212,6 +212,20 @@ un borrador de respuesta no admite `Move()`; la casilla de envío se fija antes 
 incrusta oculto; los destinatarios se separan con `;`; `Restrict` no filtra por bandera; «enviar y recibir» deja 120 s
 entre refrescos; la entrega diferida va como fecha OLE en hora local.
 
+**Funciones de librería estables** (`from mail.huellas import ...`; siguen definidas en `mail.outlook.lectura` y
+`mail.huellas` las reexporta, así que `lectura` no importa ningún archivo nuevo):
+- `asunto_sha1(s)`: huella del asunto sin `Re:`/`Fw:`/…, en minúsculas y con espacios colapsados; tolera un surrogate suelto.
+- `huella_cuerpo(texto)`: `{"palabras": n}`, sin contar las URL.
+- `outlook_pids()`: PIDs de `OUTLOOK.EXE` (sin COM).
+- `store_por_archivo(ns, ruta)`: el Store montado con ese `FilePath`, o `None`.
+- `desmontar_pst(ns, store)`: `RemoveStore` de su carpeta raíz.
+- `CARPETAS_POR_DEFECTO`: alias público de `_CARPETAS_POR_DEFECTO` (el privado queda).
+
+**Conjunto de la parte de Outlook:** `mail/{__init__,adaptador,cli,config,politicas,texto}.py` y
+`mail/outlook/{__init__,lectura,redaccion,ventana,compat}.py`. Quien copia una lista fija de archivos copia estos once:
+con ellos solos se importan `mail.outlook.lectura` y `mail.outlook.compat` (`test_conjunto_outlook`). Ningún
+archivo nuevo pasa a ser requisito de esa parte.
+
 ### 7.2 Thunderbird (153 o más nuevo)
 
 La API se comprobó contra los esquemas de Thunderbird 161 (los `.json` de su `omni.ja`), la versión instalada al
@@ -293,6 +307,7 @@ cuatro arreglos de seguridad, a propósito:
 - `prueba_acceso(to=...)` a otra casilla pasa por la guarda.
 Las funciones de texto (`texto_a_html`, `_aviso_firma_a_mano`, `_direcciones`) viven en `mail.texto`: sustituirlas en
 `outlook_mail` no cambia lo que usa el componente por dentro, salvo que la casa traiga su propia versión en sus extras.
+Sustituir `outlook_read.asunto_sha1` hace efecto adentro de `lectura`, pero no cambia lo que importó `mail.huellas` (el camino nuevo de Thunderbird).
 
 **Se prueba:** `python -m mail.outlook.comparar --anterior <carpeta> --fachadas <carpeta> [--entorno <carpeta>]` corre
 los mismos escenarios (unos cien, más los de la casa con `--escenarios`) con la herramienta anterior y con la nueva, cada
