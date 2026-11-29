@@ -17,7 +17,8 @@ Decisiones propias de este cliente, cada una con su porqué en el comentario que
 - **Los borradores** los arma Thunderbird en su ventana de redacción (firma, cita y cabeceras del hilo); el texto
   propio va arriba y se guarda con `compose.saveMessage`. Con `--draft` la ventana se cierra al guardar.
 - **Cambiar un borrador** es reescribir su `.eml`, importarlo a Borradores y mandar el viejo a la Papelera
-  (`borrador.py`): la API no edita un borrador en el lugar.
+  (`borrador.py`): la API no edita un borrador en el lugar. Es también el camino de In-Reply-To y References cuando
+  una política los cambia al armar (`_escribir_hilo`): la API de redacción no deja escribirlos.
 """
 import base64
 import hashlib
@@ -700,8 +701,11 @@ class Adaptador(_Base):
                             b.cc.append(d)
                 elif punto == "despues_de_armar":
                     notas = politicas.despues_de_armar(operacion, b, opciones)
+            hilo = b.hilo_cambiado()
+            # Si las políticas cambiaron In-Reply-To o References, la ventana se cierra al guardar: esas cabeceras
+            # se escriben reescribiendo el borrador guardado, y una ventana abierta lo pisaría al volver a guardar.
             g = self._llamar("guardar_redaccion", pestana=pestana, detalles=b.cambios(), adjuntos=adjuntos,
-                             cerrar=bool(draft))
+                             cerrar=bool(draft or hilo))
         except BaseException:
             try:
                 self._llamar("descartar_redaccion", pestana=pestana)
@@ -713,7 +717,43 @@ class Adaptador(_Base):
             # escrito (el complemento no la cierra), para que la persona lo guarde o lo descarte.
             raise RuntimeError("Thunderbird no confirmó que guardó el borrador: no se da por guardado. La ventana "
                                "de redacción quedó abierta con el texto: guardalo o descartalo desde ahí")
-        return b, g["borrador"], quitados, notas
+        guardado = g["borrador"]
+        if hilo:
+            guardado = self._escribir_hilo(guardado, hilo)
+            notas = list(notas or []) + [f"[hilo del borrador reescrito: {', '.join(sorted(hilo))}]"]
+            if not draft:
+                # La ventana de redacción se cerró: se muestra el borrador nuevo, que se edita con «Editar».
+                try:
+                    self._llamar("abrir", id=guardado["id"])
+                except Exception as e:
+                    notas.append(f"[no se pudo abrir el borrador ({e.__class__.__name__}): está en Borradores]")
+        return b, guardado, quitados, notas
+
+    def _escribir_hilo(self, guardado, hilo):
+        """In-Reply-To y References que cambió una política, escritos en el borrador recién guardado.
+
+        La API de redacción no deja escribirlas (`ComposeDetails.customHeaders` solo acepta `X-`, `List-` y
+        `MSIP_Labels`; comprobado en `test_thunderbird_esquemas`): se va por el camino de los cambios a un borrador
+        guardado (`_reescribir`), que lo relee y recién entonces manda el viejo a la Papelera."""
+        def esperado(a):
+            irt = hilo[B.EN_RESPUESTA_A] if B.EN_RESPUESTA_A in hilo else a["hilo"][0]
+            refs = hilo[B.REFERENCIAS] if B.REFERENCIAS in hilo else a["hilo"][1]
+            return (irt or "", " ".join((refs or "").split()))
+
+        def invariantes(a, d):
+            ok = {k: d[k] == a[k] for k in ("asunto", "para", "cc", "cco", "adjuntos", "adjuntos_huellas", "cuerpo")}
+            ok["hilo"] = d["hilo"] == esperado(a)
+            return ok
+
+        try:
+            nueva, _, _ = self._reescribir(id_de(guardado), lambda m: B.cambiar_hilo(m, hilo), invariantes)
+        except Exception as e:
+            texto = (f"las políticas cambiaron {', '.join(sorted(hilo))} y no se pudo escribir en el borrador ({e}). "
+                     f"El borrador guardado conserva las cabeceras de antes: no lo envíes así")
+            if isinstance(e, puente.PuenteAusente):
+                raise puente.PuenteAusente(texto) from e
+            raise RuntimeError(texto) from e
+        return nueva
 
     def nuevo(self, to, subject, cuerpo, cc=None, bcc=None, attachments=None, cuenta=None, send=False, draft=False,
               diferir=None, **opciones):

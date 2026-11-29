@@ -332,6 +332,35 @@ prueba("redactar: cada tipo abre la redacción que corresponde", async () => {
   await assert.rejects(o.redactar({ tipo: "enviar", id: 1 }), /desconocido/);
 });
 
+prueba("redactar: Reply-To y las cabeceras del hilo del mensaje relacionado", async () => {
+  const m = crearMessenger();
+  const o = cargar(m, true).crearOrdenes(m);
+  const n = await o.redactar({ tipo: "nuevo" });
+  igual(n.detalles.replyTo, []);
+  assert.equal(n.detalles.relatedHeaders, null, "un mail nuevo no tiene mensaje relacionado");
+  assert.equal(nombres(m, "messages.getHeaders").length, 0);
+  const r = await o.redactar({ tipo: "responder", id: 1 });
+  igual(r.detalles.relatedHeaders, { messageId: "<m1@ejemplo.test>", inReplyTo: "<m0@ejemplo.test>",
+    references: "" });
+  igual(nombres(m, "messages.getHeaders").map(x => x[1]), [[1]]);
+  const f = await o.redactar({ tipo: "reenviar", id: 2 });
+  assert.equal(f.detalles.relatedHeaders.messageId, "<m2@ejemplo.test>");
+  const ilegible = await o.redactar({ tipo: "responder", id: 3 });
+  igual(ilegible.detalles.relatedHeaders, { messageId: "", inReplyTo: "", references: "" });
+  m.compose.getComposeDetails = async () => ({ type: "reply", relatedMessageId: 1,
+    replyTo: ["Persona <persona@ejemplo.test>"] });
+  igual((await o.redactar({ tipo: "responder", id: 1 })).detalles.replyTo, ["Persona <persona@ejemplo.test>"]);
+});
+
+prueba("guardar_redaccion: Reply-To va en los cambios de la redacción", async () => {
+  const m = crearMessenger();
+  const o = cargar(m, true).crearOrdenes(m);
+  const t = await o.redactar({ tipo: "responder", id: 1 });
+  await o.guardar_redaccion({ pestana: t.pestana, detalles: { to: ["Ana <ana@ejemplo.test>"],
+    cc: ["catchall@ejemplo.test"], bcc: [], replyTo: ["persona@ejemplo.test"], subject: "Re: x", body: "<p>y</p>" } });
+  igual(nombres(m, "compose.setComposeDetails")[0][1][1].replyTo, ["persona@ejemplo.test"]);
+});
+
 prueba("guardar_redaccion: cambios, adjuntos, guardado como borrador y cierre", async () => {
   const m = crearMessenger();
   const o = cargar(m, true).crearOrdenes(m);

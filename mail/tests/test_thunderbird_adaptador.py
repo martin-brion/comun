@@ -575,5 +575,243 @@ class TestBorradorEnPython(unittest.TestCase):
         self.assertNotIn("body", b.cambios())
 
 
+# --------------------------------------------------------------------------- el borrador con la forma del MailItem
+IRT = "http://schemas.microsoft.com/mapi/proptag/0x1042001F"
+REFS = "http://schemas.microsoft.com/mapi/proptag/0x1039001F"
+EJEMPLO = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ejemplo", "fachadas",
+                       "politicas_de_la_casa.py")
+
+
+def _borrador(operacion="responder", **detalles):
+    base = {"to": ["Cliente Prueba <cliente@cliente.test>", "catchall@ejemplo.test"],
+            "cc": ["Bruno Ensayo <bruno@ejemplo.test>"], "bcc": ["archivo@ejemplo.test"],
+            "replyTo": ["catchall@ejemplo.test", "persona@ejemplo.test"], "subject": "Re: x", "body": "<body></body>",
+            "plainTextBody": "Hola.", "type": "reply",
+            "relatedHeaders": {"messageId": "<p1@cliente.test>", "inReplyTo": "<a1.gestion-venta@ejemplo.test>",
+                               "references": "<a1.gestion-venta@ejemplo.test>"}}
+    base.update(detalles)
+    return B.Borrador(base, operacion)
+
+
+class TestBorradorComoMailItem(unittest.TestCase):
+    """Lo que una política escrita para el `MailItem` de Outlook le pide al borrador (CONTRATO §7.2, «Políticas»):
+    una prueba por cada cosa que usa."""
+
+    def test_recipients_count_item_desde_1_address_name_y_type(self):
+        r = _borrador().Recipients
+        self.assertEqual(r.Count, 4)
+        self.assertEqual(len(r), 4)
+        vistos = [(r.Item(i).Address, r.Item(i).Name, r.Item(i).Type) for i in range(1, r.Count + 1)]
+        self.assertEqual(vistos, [("cliente@cliente.test", "Cliente Prueba", 1),
+                                  ("catchall@ejemplo.test", "catchall@ejemplo.test", 1),
+                                  ("bruno@ejemplo.test", "Bruno Ensayo", 2),
+                                  ("archivo@ejemplo.test", "archivo@ejemplo.test", 3)])
+        self.assertEqual([d.Address for d in r], [v[0] for v in vistos])
+        for fuera in (0, 5):
+            with self.assertRaises(IndexError):
+                r.Item(fuera)
+
+    def test_remove_quita_de_su_lista_aunque_crucen_listas(self):
+        b = _borrador()
+        b.Recipients.Remove(3)                       # el primero de CC
+        self.assertEqual((b.para, b.cc, b.cco), (["Cliente Prueba <cliente@cliente.test>", "catchall@ejemplo.test"],
+                                                 [], ["archivo@ejemplo.test"]))
+        b.Recipients.Remove(1)
+        self.assertEqual(b.para, ["catchall@ejemplo.test"])
+        self.assertEqual(b.Recipients.Count, 2)
+
+    def test_add_agrega_como_para_y_type_lo_mueve_de_lista(self):
+        b = _borrador()
+        nuevo = b.Recipients.Add("dario@ejemplo.test")
+        self.assertEqual((nuevo.Type, b.para[-1]), (1, "dario@ejemplo.test"))
+        nuevo.Type = 2
+        self.assertNotIn("dario@ejemplo.test", b.para)
+        self.assertEqual(b.cc[-1], "dario@ejemplo.test")
+        nuevo.Type = 3
+        self.assertEqual((b.cc, b.cco[-1]), (["Bruno Ensayo <bruno@ejemplo.test>"], "dario@ejemplo.test"))
+        b.Recipients.Item(1).Type = 1                # al mismo tipo: no cambia nada
+        self.assertEqual(b.para[0], "Cliente Prueba <cliente@cliente.test>")
+        with self.assertRaises(ValueError):
+            nuevo.Type = 4
+        with self.assertRaises(ValueError):
+            b.Recipients.Add("  ")
+        self.assertTrue(b.Recipients.ResolveAll())
+        self.assertTrue(nuevo.Resolve() and nuevo.Resolved)
+
+    def test_el_patron_de_outlook_para_pasar_a_cc(self):
+        """`Remove` de mayor a menor y después `Add(dir).Type = 2`, como lo escribe una política de Outlook."""
+        b = _borrador()
+        recs = b.Recipients
+        mover = [(i, recs.Item(i).Address) for i in range(1, recs.Count + 1)
+                 if "catchall@" in recs.Item(i).Address and recs.Item(i).Type != 2]
+        for i, _ in sorted(mover, reverse=True):
+            recs.Remove(i)
+        for _, d in mover:
+            recs.Add(d).Type = 2
+        recs.ResolveAll()
+        self.assertEqual(b.cambios()["to"], ["Cliente Prueba <cliente@cliente.test>"])
+        self.assertEqual(b.cambios()["cc"], ["Bruno Ensayo <bruno@ejemplo.test>", "catchall@ejemplo.test"])
+
+    def test_reply_recipients_sobre_reply_to(self):
+        b = _borrador()
+        rr = b.ReplyRecipients
+        self.assertEqual([rr.Item(i).Address for i in range(1, rr.Count + 1)],
+                         ["catchall@ejemplo.test", "persona@ejemplo.test"])
+        rr.Remove(1)
+        rr.Add("ventas@ejemplo.test")
+        self.assertEqual(b.cambios()["replyTo"], ["persona@ejemplo.test", "ventas@ejemplo.test"])
+        with self.assertRaisesRegex(ValueError, "Reply-To"):
+            rr.Item(1).Type = 2
+        self.assertEqual(B.Borrador({}, "crear").cambios()["replyTo"], [])
+
+    def test_body_es_el_texto_plano(self):
+        b = _borrador()
+        self.assertEqual(b.Body, "Hola.")
+        b.Body = None
+        self.assertEqual(b.texto, "")
+
+    def test_property_accessor_da_el_hilo_del_borrador(self):
+        b = _borrador()
+        pa = b.PropertyAccessor
+        self.assertEqual(pa.GetProperty(IRT), "<p1@cliente.test>")
+        self.assertEqual(pa.GetProperty(REFS), "<a1.gestion-venta@ejemplo.test> <p1@cliente.test>")
+        self.assertEqual(pa.GetProperty("0x1042001f"), "<p1@cliente.test>")      # la proptag sola, sin mayúsculas
+        pa.SetProperty(REFS, "  <p1@cliente.test>\r\n ")
+        pa.DeleteProperty(IRT)
+        with self.assertRaises(B.PropiedadInexistente):
+            pa.GetProperty(IRT)
+        self.assertEqual(b.hilo_cambiado(), {"In-Reply-To": None, "References": "<p1@cliente.test>"})
+        self.assertNotIn("References", b.cambios())          # no viaja por setComposeDetails: la API no deja
+        with self.assertRaises(B.PropiedadNoSoportada):
+            pa.GetProperty("http://schemas.microsoft.com/mapi/proptag/0x0037001F")
+        with self.assertRaises(B.PropiedadNoSoportada):
+            pa.SetProperty("0x0037001F", "x")
+
+    def test_sin_hilo_en_un_mail_nuevo_y_en_un_reenvio(self):
+        for b in (B.Borrador({"type": "new"}, "crear"), _borrador("reenviar", type="forward")):
+            for prop in (IRT, REFS):
+                with self.assertRaises(B.PropiedadInexistente):
+                    b.PropertyAccessor.GetProperty(prop)
+            self.assertEqual(b.hilo_cambiado(), {})
+
+    def test_el_hilo_de_una_respuesta_como_lo_arma_thunderbird(self):
+        h = B.hilo_de_la_redaccion
+        con_refs = {"type": "reply", "relatedHeaders": {"messageId": "<p@x.test>", "inReplyTo": "<a@x.test>",
+                                                        "references": "<r@x.test>\r\n <a@x.test>"}}
+        self.assertEqual(h(con_refs, "responder"), {"In-Reply-To": "<p@x.test>",
+                                                    "References": "<r@x.test> <a@x.test> <p@x.test>"})
+        solo_irt = {"type": "reply", "relatedHeaders": {"messageId": "p@x.test", "inReplyTo": "<a@x.test>"}}
+        self.assertEqual(h(solo_irt, "responder"), {"In-Reply-To": "<p@x.test>",
+                                                    "References": "<a@x.test> <p@x.test>"})
+        sin_mid = {"type": "reply", "relatedHeaders": {"messageId": "", "references": "<a@x.test>"}}
+        self.assertEqual(h(sin_mid, "responder"), {"In-Reply-To": None, "References": "<a@x.test>"})
+        self.assertEqual(h({"type": "reply"}, "responder"), {"In-Reply-To": None, "References": None})
+
+
+class TestHiloEnThunderbird(Base):
+    """Las cabeceras del hilo del borrador sobre el simulado, y su escritura cuando una política las cambia (CONTRATO
+    §7.2, «Cambios a un borrador»)."""
+
+    def setUp(self):
+        super().setUp()
+        inbox = "account1://Inbox"
+        self.abuelo = "<a1.gestion-venta@ejemplo.test>"
+        self.padre = "<p1@cliente.test>"
+        self.tb.agregar(inbox, eml("Cotización 77", de="Sistema de Gestión <ventas@ejemplo.test>",
+                                   para="Cliente Prueba <cliente@cliente.test>", message_id=self.abuelo, dias=4))
+        self.tb.agregar(inbox, eml("Re: Cotización 77", de="Cliente Prueba <cliente@cliente.test>",
+                                   message_id=self.padre, dias=1,
+                                   extra={"In-Reply-To": self.abuelo, "References": self.abuelo,
+                                          "Reply-To": "Cliente Prueba <cliente@cliente.test>, catchall@ejemplo.test"}))
+        self.tb.reply_to = ["catchall@ejemplo.test", "persona@ejemplo.test"]
+
+    def borradores(self):
+        return list(self.tb.en_carpeta("account1://Drafts").values())
+
+    def test_hilo_de_tres_mensajes_in_reply_to_es_el_padre(self):
+        vistos = {}
+
+        def mira(op, b, opc):
+            vistos["irt"] = b.PropertyAccessor.GetProperty(IRT)
+            vistos["refs"] = b.PropertyAccessor.GetProperty(REFS)
+
+        politicas.registrar(types.SimpleNamespace(despues_de_armar=mira))
+        self.ad.responder(self.id_de("Re: Cotización 77"), "Gracias.", draft=True)
+        self.assertEqual(vistos["irt"], self.padre)
+        self.assertNotEqual(vistos["irt"], self.abuelo)
+        self.assertEqual(vistos["refs"], f"{self.abuelo} {self.padre}")
+        (msg,) = self.borradores()                    # sin cambios en el hilo: no se reescribe
+        self.assertEqual((str(msg["In-Reply-To"]), " ".join(str(msg["References"]).split())),
+                         (vistos["irt"], vistos["refs"]))
+        self.assertEqual(self.tb.pedidos("importar"), [])
+
+    def test_politicas_del_ejemplo_catchall_a_cc(self):
+        politicas.cargar_archivo(EJEMPLO)
+        self.ad.responder(self.id_de("Re: Cotización 77"), "Gracias.", draft=True)
+        (msg,) = self.borradores()
+        self.assertEqual(str(msg["To"]), "Cliente Prueba <cliente@cliente.test>")
+        self.assertEqual(str(msg["Cc"]), "catchall@ejemplo.test")
+        self.assertEqual(str(msg["References"]), f"{self.abuelo} {self.padre}")     # sin la opción, el hilo queda
+        self.assertEqual(self.tb.pedidos("importar"), [])
+
+    def test_politicas_del_ejemplo_fuera_del_sistema_reescribe_el_hilo(self):
+        politicas.cargar_archivo(EJEMPLO)
+        r = self.ad.responder(self.id_de("Re: Cotización 77"), "Gracias.", fuera_del_sistema=True)
+        self.assertIn("[fuera del sistema de gestión]", r)
+        self.assertIn("[hilo del borrador reescrito: References]", r)
+        (msg,) = self.borradores()                    # el guardado por la ventana fue a la Papelera
+        self.assertEqual(str(msg["To"]), "Cliente Prueba <cliente@cliente.test>")
+        self.assertIsNone(msg["Cc"])
+        self.assertEqual(str(msg["Reply-To"]), "persona@ejemplo.test")
+        self.assertEqual(str(msg["In-Reply-To"]), self.padre)
+        self.assertEqual(str(msg["References"]), self.padre)                         # solo se fue el de gestion-
+        self.assertIn("Gracias.", B.parte_html(msg).get_content())
+        self.assertEqual(len(self.tb.en_carpeta("account1://Trash")), 1)
+        self.assertEqual(self.tb.redacciones, {})     # la ventana se cerró: si no, pisaría el borrador nuevo
+        self.assertEqual(self.tb.pedidos("guardar_redaccion")[0]["cerrar"], True)
+        nuevo = next(n for n, m in self.tb.mensajes.items() if m["carpeta"] == "account1://Drafts")
+        self.assertEqual(self.tb.abiertos, [nuevo])   # y se muestra el borrador nuevo
+
+    def test_respuesta_al_mensaje_del_sistema_se_queda_sin_hilo(self):
+        politicas.cargar_archivo(EJEMPLO)
+        r = self.ad.responder(self.id_de("Cotización 77"), "Hola.", draft=True, fuera_del_sistema=True)
+        self.assertIn("In-Reply-To, References", r)
+        (msg,) = self.borradores()
+        self.assertIsNone(msg["In-Reply-To"])
+        self.assertIsNone(msg["References"])
+        self.assertEqual(self.tb.abiertos, [])        # con --draft no se abre
+
+    def test_si_no_se_puede_escribir_el_hilo_se_dice_y_queda_el_guardado(self):
+        politicas.cargar_archivo(EJEMPLO)
+        importar = self.tb.o_importar
+
+        def otro_hilo(carpeta, b64, propiedades=None):
+            msg = B.leer_eml(base64.b64decode(b64))
+            del msg["References"]
+            msg["References"] = "<otro@ejemplo.test>"
+            return importar(carpeta, base64.b64encode(B.a_bytes(msg)).decode(), propiedades)
+
+        with mock.patch.object(self.tb, "o_importar", otro_hilo):
+            with self.assertRaisesRegex(RuntimeError, "no lo envíes así"):
+                self.ad.responder(self.id_de("Re: Cotización 77"), "Gracias.", draft=True, fuera_del_sistema=True)
+        (msg,) = self.borradores()
+        self.assertEqual(" ".join(str(msg["References"]).split()), f"{self.abuelo} {self.padre}")
+        self.assertEqual(len(self.tb.en_carpeta("account1://Trash")), 1)          # el reescrito, a la Papelera
+
+    def test_reenvio_sin_hilo(self):
+        vistos = []
+
+        def mira(op, b, opc):
+            for prop in (IRT, REFS):
+                try:
+                    vistos.append(b.PropertyAccessor.GetProperty(prop))
+                except B.PropiedadInexistente:
+                    vistos.append(None)
+
+        politicas.registrar(types.SimpleNamespace(despues_de_armar=mira))
+        self.ad.reenviar(self.id_de("Re: Cotización 77"), "dario@ejemplo.test", "Va.", draft=True)
+        self.assertEqual(vistos, [None, None])
+
+
 if __name__ == "__main__":
     unittest.main()

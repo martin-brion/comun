@@ -271,10 +271,32 @@ no se comprobó.
   lugar. Se reescribe su `.eml` (cuerpo, Para y CC, asunto o adjuntos), se importa a la misma carpeta con un
   `Message-ID` nuevo, se relee y recién entonces el viejo va a la Papelera; si lo releído no coincide, el nuevo va a la
   Papelera y el viejo queda. Conserva las cabeceras del hilo y las de Thunderbird. El id que devuelve es el nuevo.
+  Es también el camino de las cabeceras del hilo que cambia una política al armar (abajo): la API de redacción no deja
+  escribir In-Reply-To ni References (`ComposeDetails` no las tiene y `customHeaders` solo acepta `X-`, `List-` y
+  `MSIP_Labels`; `test_thunderbird_esquemas` lo comprueba contra el Thunderbird instalado). Si una política las cambió,
+  la ventana de redacción se cierra al guardar (abierta, lo pisaría al volver a guardar), el borrador guardado se
+  reescribe con las cabeceras nuevas, se relee y el guardado va a la Papelera. Sin `--draft`, se muestra el borrador
+  nuevo (se edita con «Editar»). Si no se puede escribir, el comando falla y dice que el borrador guardado conserva las
+  cabeceras de antes.
 - **Políticas.** Corren los mismos puntos que en Outlook y en el mismo orden (`enviar` y `crear` en un mail nuevo;
   `responder`; `reenviar`). El `borrador` que reciben es un `mail.thunderbird.borrador.Borrador`: `para`, `cc`, `cco`,
-  `asunto`, `html` y también `To`, `CC`, `BCC`, `Subject` y `HTMLBody`, para que una política escrita para Outlook ande
-  igual. `antes_de_despachar` no corre: Thunderbird no envía.
+  `reply_to`, `asunto`, `html`, `texto` e `hilo`, y también lo que una política escrita para Outlook le pide al
+  `MailItem`, para que ande igual:
+  - `To`, `CC`, `BCC` (texto con `; `), `Subject`, `HTMLBody` y `Body` (el texto plano; en una redacción HTML lo que
+    se guarda es `HTMLBody`).
+  - `Recipients` (Para, CC y CCO, en ese orden) y `ReplyRecipients` (Reply-To): vistas vivas sobre esas listas, con
+    `Count`, `Item(i)` desde 1, `Remove(i)`, `Add(dir)` (agrega como Para, o a Reply-To, y devuelve el destinatario) y
+    `ResolveAll()` (no hay nada que resolver). Cada destinatario tiene `Address`, `Name` (el nombre o, si no tiene, la
+    dirección) y `Type` (1 Para, 2 CC, 3 CCO); cambiar `Type` lo pasa a esa lista. Reply-To va a la redacción
+    (`ComposeDetails.replyTo`).
+  - `PropertyAccessor`, solo para In-Reply-To (`…/proptag/0x1042001F`) y References (`…/proptag/0x1039001F`), con la
+    URL entera o la `proptag` sola. Los valores son los del borrador, no los del mensaje respondido: en una respuesta,
+    In-Reply-To es el `Message-ID` del respondido y References son las References del respondido (o su In-Reply-To, si
+    no trae) más su `Message-ID` (RFC 5322 §3.6.4). Un mail nuevo y un reenvío no tienen. `GetProperty` lanza
+    `PropiedadInexistente` si no hay valor, como el `MailItem`; `SetProperty` y `DeleteProperty` cambian el valor, que
+    se escribe en el borrador guardado (arriba). Otra `proptag` lanza `PropiedadNoSoportada`.
+
+  `antes_de_despachar` no corre: Thunderbird no envía.
 - **`abrir`** muestra el mail en una ventana de Thunderbird; un borrador se edita desde ahí con «Editar».
 - **Instalación:** `python -m mail.thunderbird instalar [--carpeta D]` deja el host, el lanzador, el manifiesto y el
   `.xpi` en `%LOCALAPPDATA%\mail-thunderbird` y registra el host; `desinstalar` lo revierte y `estado` dice si contesta.
