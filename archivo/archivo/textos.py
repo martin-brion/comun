@@ -1,0 +1,95 @@
+"""Los textos que una instalación ve distintos de los genéricos (CONTRATO §3.2, `[textos]`).
+
+Cada clave trae su texto genérico. Una instalación registra los suyos en la configuración (`textos`), con los mismos
+campos: un texto con campos (`{destino}`, `{identidad}`) se arma con `str.format`, y su lista de campos es parte de la
+clave. Un texto registrado con otros campos, o una clave que no está acá, es `ConfigError`.
+
+    print(textos.t("antivirus.no_responde", destino=a.antivirus, error=e))
+
+Una llave literal en un texto va doble (`{{`, `}}`), como en `str.format`. Una clave nueva la pide al dueño de este
+archivo quien porta el módulo que la usa.
+"""
+import string
+
+from . import config
+from .errores import ConfigError
+
+#: clave -> texto genérico. Agrupadas por el módulo que las usa.
+TEXTOS = {
+    # ingerir
+    "ingerir.ayuda_store": "raíz del archivo (UNC o montaje) -- requerido con --aplicar",
+    "ingerir.ayuda_antivirus": "clamd host:puerto (default {destino})",
+    "ingerir.ayuda_bytes_dir": ("con --aplicar: carpeta LOCAL (vacía o inexistente) donde juntar los .eml a escribir "
+                                "en vez de la RAM (un lote que no entra en memoria); se borra al terminar"),
+    "ingerir.antivirus_caido": ("ingerir.py: --aplicar exige el antivirus y clamd no responde en {destino} (nada se "
+                                "escribe al store sin escanear)."),
+    "ingerir.informe_sin_cuerpo": ("  (un mail sin cuerpo puede serlo de verdad; cotejar contra el cliente de correo "
+                                   "si son muchos: la regeneración lo compara)"),
+    "ingerir.informe_antivirus_no_corrido": "Antivirus: NO CORRIDO (ensayo sin clamd)  <<< --aplicar lo exige",
+    # ingesta_viva
+    "ingesta_viva.ayuda_store": "raíz montada del archivo (default {store})",
+    "ingesta_viva.ayuda_lotes": "carpeta con lotes/<etiqueta>/*.tar (default <base>/lotes)",
+    "ingesta_viva.ayuda_produccion": "ACE colectiva y vistas de producción (default: piloto en sombra)",
+    "ingesta_viva.ayuda_store_mantenimiento": "raíz del archivo (UNC en la PC, montaje en el servidor)",
+    "ingesta_viva.aviso_huecos": "metadatos: {n} hueco(s) declarado(s) por quien escribe los metadatos",
+    # vistas
+    "vistas.ayuda_publicar": "raíz UNC del archivo donde copiar los shards nuevos",
+    # captura
+    "captura.sin_credenciales": "[{prefijo}] sin credenciales de {casilla} en el gestor de secretos",
+    "captura.aviso_sin_metadatos": "¿está parado lo que escribe los metadatos?",
+    # nucleo.antivirus
+    "antivirus.no_responde": "clamd en {destino} no responde ({error})",
+    # grupos: van a la descripción de los grupos en el directorio y a los bytes del plan
+    "grupos.descripcion_identidad": "Lectores del archivo de correo, identidad {identidad}",
+    "grupos.descripcion_piloto": "Piloto en sombra: dobles de mandos medios para el archivo de correo",
+    "grupos.descripcion_doble": ("Doble de prueba del archivo de correo (piloto en sombra): hace de {hace_de}. "
+                                 "Deshabilitado."),
+    # pst_copiar
+    "pst_copiar.cliente_abierto": ("el cliente de correo está abierto: cerralo (un archivo de datos abierto se copia "
+                                   "inconsistente)"),
+    "pst_copiar.cierre_sin_regeneracion": "la modalidad debe declarar que no repitió la regeneración ni el muestreo",
+    "pst_copiar.falta_dispensa": "falta la dispensa explícita de {por} y su motivo",
+    "pst_copiar.borrar_ensayo": "ENSAYO: no se borró nada. Repetir con --aplicar (con el OK de quien aprueba).",
+    "pst_copiar.gate_regeneracion": ("gate 2 (regeneración): {aprobacion} en {trabajo}: {error} -- lo escribe el flujo "
+                                     "tras el OK humano sobre la regeneración"),
+    "pst_copiar.ayuda_cierre_automatico": ("cierre con dispensa explícita y evidencias automáticas verificadas; "
+                                           "sustituye la regeneración"),
+    "pst_copiar.ayuda_cerrar_automatico": ("registra cierre automático con dispensa explícita de la regeneración "
+                                           "(ensayo por defecto)"),
+    # reconstruir
+    "reconstruir.aprobar_ensayo": ("ENSAYO: no se escribió nada. Con el OK humano sobre el archivo regenerado: "
+                                   "repetir con --aprobado-por <iniciales>."),
+    "reconstruir.ayuda_pst": "árbol -> PST nuevo (IMAP local + Outlook perfil {perfil}) -> pst.json",
+}
+
+
+def campos(texto):
+    """Los nombres de los campos de `texto`, como conjunto; `ConfigError` si no se puede armar con `str.format`."""
+    try:
+        return {nombre.split(".")[0].split("[")[0] for _, nombre, _, _ in string.Formatter().parse(texto)
+                if nombre is not None}
+    except ValueError:
+        raise ConfigError("Texto mal formado (llaves sueltas)") from None
+
+
+#: clave -> campos del texto genérico
+CAMPOS = {k: frozenset(campos(v)) for k, v in TEXTOS.items()}
+
+
+def validar(registrados):
+    """`ConfigError` si una clave no existe o si un texto trae otros campos que su genérico."""
+    for clave, texto in registrados.items():
+        if clave not in TEXTOS:
+            raise ConfigError(f"Clave de texto desconocida: {clave}")
+        if not isinstance(texto, str):
+            raise ConfigError(f"textos.{clave}: se espera str")
+        if campos(texto) != CAMPOS[clave]:
+            raise ConfigError(f"textos.{clave}: los campos tienen que ser {sorted(CAMPOS[clave])}")
+
+
+def t(clave, **valores):
+    """El texto de `clave` (el de la instalación o el genérico), armado con `valores`."""
+    if clave not in TEXTOS:
+        raise ConfigError(f"Clave de texto desconocida: {clave}")
+    texto = config.valor("textos").get(clave, TEXTOS[clave])
+    return texto.format(**valores)
