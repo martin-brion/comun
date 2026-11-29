@@ -127,6 +127,12 @@ class Sondeo:
                     self._avisado.add(tarea["clave"])
                     log.warning("scripts_kb.fondo: %s no corre: %s", tarea["clave"], exc)
                 return
+            if cambios is None:
+                # Corrió (puede haber escrito) pero el motor no pudo verificar qué cambió: no se publica nada de esta
+                # corrida ni se reintenta. La próxima corre a su intervalo (la última corrida ya quedó marcada).
+                self._avisar_owner(f"Tarea {tarea['clave']}: corrió, pero no se pudo verificar qué cambió; no se publica "
+                                   "nada de esa corrida ni se reintenta.")
+                return
             if not tareas.escrituras_permitidas(cambios, tarea["puede_escribir"]):
                 self._avisar_owner(f"Tarea {tarea['clave']}: modificó algo fuera de lo aprobado; no se publica nada "
                                    "de esa corrida.")
@@ -143,9 +149,10 @@ class Sondeo:
             except (ValueError, RecursionError, tareas.TareaError) as exc:
                 self._avisar_owner(f"Tarea {tarea['clave']}: resultado ilegible ({type(exc).__name__}).")
                 return
-            if commit := tareas.mensaje_commit(datos):
-                # La identidad de servicio no commitea ni sube nada: el pedido queda en el log, nunca se aplica.
-                log.info("scripts_kb.fondo: %s pidió un commit («%s»): no se aplica ni se publica", tarea["clave"], commit)
+            if tareas.mensaje_commit(datos):
+                # La identidad de servicio no commitea ni sube nada. Queda en el log solo que se pidió, sin el mensaje:
+                # el texto sale del script y podría traer un dato que no tiene que ir a un log.
+                log.info("scripts_kb.fondo: %s pidió un commit: no se aplica ni se publica", tarea["clave"])
         ahora = self._reloj()
         cupo = tarea["avisos_dia_max"] - estado.publicados_desde(tarea["clave"], ahora - 86400)
         if len(salen) > max(cupo, 0):

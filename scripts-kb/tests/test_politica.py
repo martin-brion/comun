@@ -437,6 +437,8 @@ class TareasTest(unittest.TestCase):
                       "kb/Envios/Pedidos/a/02_estado.md\napps/x.py", "", None, 7):
             self.assertFalse(t.escrituras_permitidas(ok + [extra], permitido), msg=repr(extra))
         self.assertFalse(t.escrituras_permitidas(ok, []))
+        for raro in (None, "kb/datos/a.md", {"kb/datos/a.md": 1}):     # None: corrió sin poder verificar qué cambió
+            self.assertFalse(t.escrituras_permitidas(raro, permitido), msg=repr(raro))
         # El motor (0.6.36) devuelve lo que la corrida tocó en una dependencia como «../<dep>/<ruta>»: nunca se publica.
         self.assertFalse(t.escrituras_permitidas(ok + ["../repo-a/kb/Envios/Pedidos/x/02_estado.md"], permitido))
         self.assertFalse(t.escrituras_permitidas(["kb/datos/sub/AGENTS.md"], ["kb/datos/*.md"]))
@@ -604,6 +606,10 @@ class SalaTest(unittest.TestCase):
                        {"cierre_min": 99999}, {"cierre_min": 1.5}, {"otra": 1}):
             with self.assertRaises(sala.SalaError, msg=cambio):
                 sala.leer({"lote": {"sala": {**self.BIEN, **cambio}}})
+        for mal_tipada in ({"lote": True}, {"lote": "sí"}, {"lote": []}, {"lote": {"sala": True}},
+                           {"lote": {"sala": ["habilitado"]}}, [], "x"):           # nunca un AttributeError
+            with self.assertRaises(sala.SalaError, msg=mal_tipada):
+                sala.leer(mal_tipada)
 
     def test_el_texto_al_turno_lleva_lo_que_dijo_la_persona_y_nada_leido_de_un_archivo(self):
         lote_ = {"lote_id": "L000042", "items": [

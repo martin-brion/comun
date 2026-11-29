@@ -57,8 +57,21 @@ def _texto(valor, tope, que):
 def leer(cfg):
     """La sala de lotes que pide la configuración entera de `scripts_kb.json`, normalizada, o None si está apagada.
     SalaError si está prendida y algo no vale. Puro."""
-    sala = ((cfg or {}).get("lote") or {}).get("sala")
-    if not isinstance(sala, dict) or sala.get("habilitado") is not True:
+    if cfg is None:
+        return None
+    if not isinstance(cfg, dict):
+        raise SalaError("scripts_kb.json: la configuración es un objeto JSON.")
+    lote = cfg.get("lote")
+    if lote is None:
+        return None
+    if not isinstance(lote, dict):
+        raise SalaError("lote: es un objeto JSON ({\"habilitado\": ..., \"sala\": {...}}).")
+    sala = lote.get("sala")
+    if sala is None:
+        return None
+    if not isinstance(sala, dict):
+        raise SalaError("lote.sala: es un objeto JSON.")
+    if sala.get("habilitado") is not True:
         return None
     if set(sala) - _CLAVES:
         raise SalaError(f"lote.sala: claves desconocidas ({', '.join(sorted(set(sala) - _CLAVES))}).")
@@ -134,6 +147,12 @@ def texto_cierre(lote):
     return texto + cabeza + "\n" + "\n".join(cuerpo)
 
 
+def _lote_habilitado(cfg):
+    """`lote.habilitado` (script_lote) de la configuración entera, sin suponer su forma."""
+    lote = cfg.get("lote") if isinstance(cfg, dict) else None
+    return isinstance(lote, dict) and lote.get("habilitado") is True
+
+
 def nota_cierre(cfg, lote_id):
     return NOTA_SALA.replace("{workflow}", cfg["workflow"]) + NOTA_CIERRE.format(lote_id=lote_id)
 
@@ -159,11 +178,43 @@ def activar():
     return cfg["tramite"]
 
 
+def autorizado(lote, tramite):
+    """La ÚNICA versión del lote que se usa al cerrarlo: la del almacén del motor, no la copia que llega como argumento.
+    Vale solo si es ese mismo lote, sigue cerrándose (estado `cerrando`: ni juntando, ni ya cerrado), es de este trámite,
+    no se descartó, tiene dueño y viene de la sala personal activa de ese dueño para este trámite; y si la copia del
+    argumento no dice otra cosa del dueño, la sala o el consumidor. None (y una línea en el log) si no."""
+    lote_id = str((lote or {}).get("lote_id") or "") if isinstance(lote, dict) else ""
+    try:
+        actual = motor.lote_ver(lote_id)
+    except motor.NoDisponible as exc:
+        log.warning("scripts_kb: el lote %s no se procesa: %s", lote_id, exc)
+        return None
+    if not isinstance(actual, dict) or actual.get("lote_id") != lote_id:
+        log.warning("scripts_kb: el lote %s no coincide con el del almacén; no se procesa", lote_id)
+        return None
+    if actual.get("estado") != "cerrando" or actual.get("consumidor") != tramite \
+            or (actual.get("extra") or {}).get("descartado"):
+        log.warning("scripts_kb: el lote %s no se está cerrando, es de otro trámite o se descartó; no se retoma", lote_id)
+        return None
+    if any(lote.get(k) != actual.get(k) for k in ("login", "chat_id", "consumidor")):
+        log.warning("scripts_kb: la copia del lote %s no coincide con el almacén (dueño, sala o trámite); no se procesa",
+                    lote_id)
+        return None
+    if not actual.get("login") or motor.sala_de(actual["login"], tramite) != actual.get("chat_id"):
+        log.warning("scripts_kb: el lote %s no viene de la sala de %s de su dueño; no se procesa", lote_id, tramite)
+        return None
+    return actual
+
+
 async def al_cerrar(canal, lote, *, tramite):
-    """`al_cerrar` del consumidor: mira el perfil y la configuración vigentes, las guardas del lote y, si todo vale, arranca
-    el turno del agente en la sala con el texto de datos. Lo que no vale deja el lote cerrado sin turno (como el motor
+    """`al_cerrar` del consumidor. Primero resuelve la versión autorizada del lote (`autorizado`) y usa solo esa para todo:
+    los avisos, la cuenta, lo que dijo la persona y el lote que entrega. Después mira el perfil y la configuración vigentes
+    y, si todo vale, arranca el turno del agente en la sala. Lo que no vale deja el lote cerrado sin turno (como el motor
     cuando no hay a quién entregarlo). EsperaPin / TurnoIncompleto del motor pasan tal cual: así retoma el lote."""
-    lote_id = str(lote.get("lote_id") or "")
+    lote = autorizado(lote, tramite)
+    if lote is None:
+        return
+    lote_id = lote["lote_id"]
     if not motor.perfil_habilita(GRUPO):
         log.warning("scripts_kb: el lote %s se cerró con el grupo fuera del perfil; no se procesa", lote_id)
         await motor.avisar_en_sala(canal, lote, motor.aviso_grupo_no_habilitado())
@@ -173,23 +224,13 @@ async def al_cerrar(canal, lote, *, tramite):
         cfg = leer(completa)
     except SalaError:
         completa, cfg = {}, None
-    if cfg is None or cfg["tramite"] != tramite or ((completa or {}).get("lote") or {}).get("habilitado") is not True:
+    if cfg is None or cfg["tramite"] != tramite or not _lote_habilitado(completa):
         log.warning("scripts_kb: el lote %s se cerró con la sala de lotes o script_lote apagados; no se procesa", lote_id)
         await motor.avisar_en_sala(canal, lote, APAGADO.format(lote_id=lote_id))
-        return
-    try:
-        actual = motor.lote_ver(lote_id)
-    except motor.NoDisponible as exc:
-        log.warning("scripts_kb: el lote %s no se procesa: %s", lote_id, exc)
-        return
-    if (actual.get("login") != lote.get("login") or actual.get("consumidor") != tramite
-            or (actual.get("extra") or {}).get("descartado")):
-        log.warning("scripts_kb: el lote %s es de otro, de otro trámite o se descartó; no se retoma", lote_id)
-        return
-    if not lote.get("login") or motor.sala_de(lote["login"], tramite) != lote.get("chat_id"):
-        log.warning("scripts_kb: el lote %s no viene de la sala de %s de su dueño; no se procesa", lote_id, tramite)
         return
     if contar(lote)[0] == 0:
         await motor.avisar_en_sala(canal, lote, SIN_ARCHIVOS.format(lote_id=lote_id))
         return
-    await motor.entregar_lote_a_turno(lote, texto_cierre(lote), nota_cierre(cfg, lote_id), canal)
+    # Como lo recibe un consumidor del motor: el material es definitivo (el almacén lo marca `cerrado` al terminar el turno).
+    entrega = {**lote, "estado": "cerrado"}
+    await motor.entregar_lote_a_turno(entrega, texto_cierre(entrega), nota_cierre(cfg, lote_id), canal)

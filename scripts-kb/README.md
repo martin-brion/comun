@@ -27,7 +27,7 @@ el fileserver, el archivo de correo, los generadores, el mail libre y guardar en
 3. Sumar al catálogo (`toolbelt.json`) las operaciones con sus claves (`ejemplo/toolbelt.json`).
 4. Los toolbelts que corran por el ejecutor llevan su `bot.json` (`ejemplo/bot.json`).
 
-Probado con el motor `v0.6.36` (candidata, punta de la rama, commit `1fd0808`) y `v0.6.35`. Las tareas de fondo piden la `v0.6.36`
+Probado con el motor `v0.6.36` (candidata, punta de la rama, commit `a9a20b1`) y `v0.6.35`. Las tareas de fondo piden la `v0.6.36`
 (identidad de servicio).
 
 **Un solo OK por flujo.** La tarjeta de cada escritura es el único OK: el agente no pide un «ok» en el chat antes

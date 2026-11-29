@@ -3,7 +3,7 @@
 Las herramientas genéricas con que un bot corre los workflows del KB sin un plugin por circuito. Cada regla de un
 circuito vive en el toolbelt y en el workflow de su repo; el bot solo necesita correr esos scripts con la identidad de la
 persona, llevarles material del chat, entregar lo que producen y avisar lo que dejan. Probado contra el motor
-`v0.6.36` (candidata, punta de la rama, commit `1fd0808`) y `v0.6.35` (§8); las tareas con la identidad de servicio piden la `v0.6.36`. Ejemplos exclusivamente inventados.
+`v0.6.36` (candidata, punta de la rama, commit `a9a20b1`) y `v0.6.35` (§8); las tareas con la identidad de servicio piden la `v0.6.36`. Ejemplos exclusivamente inventados.
 
 ## 1. Carga y registro
 
@@ -106,7 +106,7 @@ consumidor de lotes, con el mismo nombre, por la API pública del motor (`lotes.
 | `cierre_min` | minutos de inactividad para cerrar (1 a 1440; sin la clave, el del motor) |
 
 - Si otro plugin ya registró ese trámite, no se pisa: queda en el log y el plugin carga igual. Una configuración que no
-  vale, también.
+  vale (también mal tipada, como `{"lote": true}`), igual: nunca retira el resto del plugin.
 - Al cerrarse el lote, con el grupo `scripts_kb` en el perfil y `lote.habilitado` y `lote.sala` vigentes, el turno del
   agente en esa sala recibe primero un **texto de datos**: la identidad del lote y cuántos archivos, fotos, audios y
   notas trae. Después, **lo que dijo la persona en ese lote**: sus notas escritas y las transcripciones de sus audios que
@@ -115,6 +115,10 @@ consumidor de lotes, con el mismo nombre, por la API pública del motor (`lotes.
   quién pagó. Nada leído de un archivo (fotos, PDF, ni la descripción de una foto) y ninguna ruta. La nota de sistema le
   dice que los archivos los procese el script de lotes del catálogo con `script_lote` (la operación con
   `recibe_lote: true`) y que siga el workflow; la tarjeta de la operación de escritura es el único OK.
+- **Una sola versión del lote:** la del almacén del motor (`lotes.lote_ver`), no la copia que llega a `al_cerrar`. Con
+  ella se valida, se avisa, se cuenta, se redacta lo que dijo la persona y se entrega. Vale si sigue cerrándose
+  (`cerrando`), es de este trámite, no se descartó y viene de la sala personal activa de su dueño; una copia que dice
+  otro dueño, otra sala u otro trámite no se procesa.
 - Las mismas guardas que `script_lote`: el lote es de quien lo pide (la sala es la suya, del mismo trámite, y el motor
   exige su vínculo y su sesión) y uno descartado no se retoma. Lo que no pasa deja el lote cerrado sin turno; si es por
   el perfil o la configuración, la persona ve un aviso en la sala.
@@ -186,7 +190,7 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 ## 8. La costura con el motor
 
 Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por llamada. Probadas contra el motor `v0.6.36`
-(candidata, punta de la rama, commit `1fd0808`) y `v0.6.35` (`tests_motor/`, cargador real, sin `plugins.FALLOS`):
+(candidata, punta de la rama, commit `a9a20b1`) y `v0.6.35` (`tests_motor/`, cargador real, sin `plugins.FALLOS`):
 
 | Función | Del motor | Clase |
 |---|---|---|
@@ -258,7 +262,10 @@ corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su pro
   reservado (`--apply --aplicar --target --yes-prod --resultado-bot --estado-bot --huella`, ni abreviado, ni con `=`
   o «_»), una opción corta, `--` o un `@archivo` no corre, y el owner recibe una vez el motivo. Una tarea no tiene flag de aplicar: escribe solo
   dentro de lo aprobado. Sin `--target`, el script toma su destino de `ODOO_URL` / `ODOO_DB`.
-- Un `commit` en el resultado no se aplica ni se publica: queda en el log. El servicio no commitea ni sube nada.
+- Un `commit` en el resultado no se aplica ni se publica: el log dice solo que se pidió, sin el mensaje. El servicio no
+  commitea ni sube nada.
+- Si el motor devuelve `cambios = None` (corrió, pero no pudo verificar qué cambió), no se publica nada de esa corrida ni
+  se reintenta: el owner lo recibe y la próxima corre a su intervalo.
 - Con un motor sin `bot.servicio`, no corre ninguna: `tareas_declaradas` y `correr_como_servicio` rehúsan y el reloj
   lo deja en el log una vez.
 

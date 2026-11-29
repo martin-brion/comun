@@ -35,7 +35,12 @@ except ImportError:
 PLUGIN_DIR = Path(os.environ["SCRIPTS_KB_PLUGIN_DIR"])
 
 # ----------------------------------------------------------------------------------- la carga, una vez, por el cargador real
-with patch.object(config, "PLUGINS_INSTANCIA", True), patch.object(config, "PLUGINS_DIR", PLUGIN_DIR):
+# Con una sección `lote` mal tipada a propósito: la sala de lotes no se registra, queda en el log, y el resto del plugin
+# carga igual (el cargador transaccional retira el plugin entero ante una excepción en `activar`).
+_CONFIG_CARGA = tempfile.TemporaryDirectory()
+(Path(_CONFIG_CARGA.name) / "scripts_kb.json").write_text(json.dumps({"schema": 1, "lote": True}), encoding="utf-8")
+with patch.object(config, "PLUGINS_INSTANCIA", True), patch.object(config, "PLUGINS_DIR", PLUGIN_DIR), \
+        patch.object(config, "FUNCIONES_CONFIG_DIR", _CONFIG_CARGA.name):
     CARGADOS = plugins.cargar_instancia()
 FALLOS = list(plugins.FALLOS)
 DIAGNOSTICOS = extensiones.diagnosticos()
@@ -131,9 +136,13 @@ class CargaTest(unittest.TestCase):
     """El paquete carga por el cargador real, sin fallos, y registra lo que declara."""
 
     def test_carga_sin_fallos_ni_extensiones_huerfanas(self):
+        # También con `{"lote": true}` en scripts_kb.json al cargar: SalaError en el log, no un AttributeError que retire
+        # las herramientas de mail y operaciones junto con la sala.
         self.assertEqual(CARGADOS, ["scripts_kb"])
         self.assertEqual(FALLOS, [])
         self.assertEqual(DIAGNOSTICOS, [])
+        self.assertIn("scripts_kb", revision.PLUGINS)
+        self.assertNotIn("rendicion_prueba", salas_personales.TRAMITES)
 
     def test_registra_sus_tools_y_sus_marcas(self):
         for tool in TOOLS:
@@ -466,12 +475,18 @@ class SalaLotesRealTest(_Banco):
         lotes.store().agregar_item(pk, {"tipo": "foto", "ruta": str(material / "a.jpg"), "event_id": "$e1", "ts": "x",
                                         "sha256": "0" * 64})
         lotes.store().agregar_item(pk, {"tipo": "texto", "texto": "nota de la persona", "event_id": "$e2", "ts": "x"})
+        self.assertTrue(lotes.store().marcar_cerrando(pk))               # como lo deja el motor antes de al_cerrar
         ch = AsyncMock()
         ch.name = "matrix"
         al_cerrar = lotes.consumidor(tramite).al_cerrar
         with patch.object(turno_lote, "entregar_lote_a_turno", AsyncMock()) as entregar:
-            await al_cerrar(ch, {**lotes.store().por_pk(pk), "estado": "cerrado"})
+            # Una copia del mismo lote con otros ítems: se entrega la del almacén, no la del argumento.
+            copia = {**lotes.store().por_pk(pk), "estado": "cerrado",
+                     "items": [{"tipo": "texto", "texto": "palabras que nunca dijo", "event_id": "$x", "ts": "x"}]}
+            await al_cerrar(ch, copia)
             self.assertEqual(entregar.await_count, 1)
+            self.assertNotIn("nunca dijo", entregar.await_args.args[1])
+            self.assertEqual(entregar.await_args.args[0]["items"], lotes.store().por_pk(pk)["items"])
             lote, texto = entregar.await_args.args
             self.assertEqual(lote["lote_id"], lote_id)
             self.assertIn(f"LOTE CERRADO {lote_id}", texto)
@@ -487,6 +502,7 @@ class SalaLotesRealTest(_Banco):
             lotes.store().agregar_item(pk_otro, {"tipo": "foto", "ruta": str(material / "a.jpg"), "event_id": "$o1",
                                                  "ts": "x", "sha256": "0" * 64})
             lotes.store().agregar_item(pk_otro, {"tipo": "texto", "texto": "nota de otra", "event_id": "$o2", "ts": "x"})
+            lotes.store().marcar_cerrando(pk_otro)
             await al_cerrar(ch, {**lotes.store().por_pk(pk_otro), "estado": "cerrado"})
             lotes.store().set_extra(pk, {"descartado": True})
             await al_cerrar(ch, {**lotes.store().por_pk(pk), "estado": "cerrado"})

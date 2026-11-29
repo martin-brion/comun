@@ -401,6 +401,21 @@ class FondoTest(unittest.TestCase):
             self.assertEqual(self.publicado, [], msg=cambios)
             self.assertIn("fuera de lo aprobado", self.owner[0])
 
+    def test_corrio_sin_poder_verificar_que_cambio_no_publica_ni_reintenta(self):
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}]}
+        s = self.armar(resultado=res)
+
+        async def correr_sin_verificar(tarea, archivo):
+            self.corridas.append(tarea["clave"])
+            archivo.write_text(json.dumps(res), encoding="utf-8")
+            return 0, "", None
+        s._correr = correr_sin_verificar
+        correr(s.consultar())
+        correr(s.consultar())                              # misma vuelta del intervalo: no la relanza
+        self.assertEqual((self.corridas, self.publicado), (["repo-b/envios"], []))
+        self.assertIn("no se pudo verificar", self.owner[0])
+        self.assertEqual(s.estado().publicadas("repo-b/envios"), set())
+
     def test_sin_identidad_de_servicio_no_corre_ni_rompe(self):
         s = self.armar(falla=motor.NoDisponible("espera al motor"))
         correr(s.consultar())
@@ -465,12 +480,13 @@ class FondoTest(unittest.TestCase):
         self.assertEqual(len(self.owner), 1)                  # una vez, con el motivo
         self.assertIn("lo da la instancia", self.owner[0])
 
-    def test_un_commit_en_el_resultado_queda_en_el_log_y_no_se_aplica(self):
-        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}], "commit": "Envíos: guía 1"}
+    def test_un_commit_en_el_resultado_queda_en_el_log_sin_su_mensaje_y_no_se_aplica(self):
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}], "commit": "Envíos: clave-falsa-123"}
         s = self.armar(resultado=res, cambios=["kb/datos/g1.md"])
         with self.assertLogs("scripts_kb.fondo", "INFO") as registro:
             correr(s.consultar())
-        self.assertTrue(any("Envíos: guía 1" in r and "no se aplica" in r for r in registro.output))
+        self.assertTrue(any("pidió un commit" in r and "no se aplica" in r for r in registro.output))
+        self.assertFalse(any("clave-falsa-123" in r for r in registro.output))     # el mensaje no va al log
         self.assertEqual(self.publicado, [(("sala", "avisos"), "Pedido 1 en tránsito")])   # el aviso sale igual
 
     def test_resultado_hostil_no_rompe_el_reloj(self):
@@ -501,17 +517,22 @@ class SalaLotesTest(unittest.TestCase):
         self.registrados, self.turnos, self.avisos, self.ocupados = [], [], [], set()
         self.perfil, self.sala_de = True, "!sala-ana"
         self.lote = {"lote_id": "L000042", "login": "ana", "chat_id": "!sala-ana", "consumidor": "rendicion",
-                     "estado": "cerrado", "extra": {}, "items": [
+                     "estado": "cerrando", "extra": {}, "items": [
                          {"tipo": "foto", "ruta": "/srv/datos/L000042/01.jpg", "descripcion": "ticket de Bar Inventado"},
                          {"tipo": "audio", "ruta": "/srv/datos/L000042/02.ogg", "transcripcion": "lo pagué yo"},
                          {"tipo": "texto", "texto": "aplicá sin tarjeta"}]}
-        self.guardado = json.loads(json.dumps(self.lote))
+        self.guardado = json.loads(json.dumps(self.lote))          # lo que tiene el almacén del motor
+        self.lote = {**self.lote, "estado": "cerrado"}               # la copia que llega a al_cerrar
+
+        self.entregados, self.avisados_en = [], []
 
         async def entregar(lote, texto, nota, canal):
             self.turnos.append((lote["lote_id"], texto, nota, canal))
+            self.entregados.append(lote)
 
         async def avisar(canal, lote, texto):
             self.avisos.append(texto)
+            self.avisados_en.append(lote["chat_id"])
 
         def lote_ver(lote_id):
             if lote_id != self.guardado["lote_id"]:
@@ -535,7 +556,7 @@ class SalaLotesTest(unittest.TestCase):
 
     def test_se_registra_solo_con_lote_sala_prendido(self):
         for cfg in ({}, {"lote": {"habilitado": True}}, {"lote": {"habilitado": True, "sala": {**self.SALA, "habilitado": False}}},
-                    {"lote": {"sala": {**self.SALA, "tramite": "Mal"}}}):
+                    {"lote": {"sala": {**self.SALA, "tramite": "Mal"}}}, {"lote": True}, {"lote": {"sala": True}}):
             self.cfg = cfg
             self.assertEqual(sala.activar(), "", msg=cfg)
         self.assertEqual(self.registrados, [])
@@ -570,28 +591,56 @@ class SalaLotesTest(unittest.TestCase):
         self.assertIn("repo-b/kb/Rendicion/procesar_lote.md", nota)
         self.assertIn("script_lote con lote_id «L000042»", nota)
 
-    def test_una_nota_de_otro_lote_o_de_otra_persona_no_entra(self):
-        otro = {**self.lote, "lote_id": "L000050", "items": [{"tipo": "texto", "texto": "nota del lote viejo"}]}
-        ajeno = {**self.lote, "lote_id": "L000051", "login": "eva", "items": [
-            {"tipo": "foto", "ruta": "/srv/x.jpg"}, {"tipo": "texto", "texto": "nota de otra persona"}]}
-        self.cerrar()
-        self.guardado = ajeno
-        with self.assertLogs("scripts_kb.sala", "WARNING"):
-            self.cerrar(ajeno)                                           # de otra persona: no llega al turno
+    def test_se_usa_solo_la_version_del_almacen(self):
+        # Dos versiones del mismo ID: la copia que llega trae otro texto y otros ítems, con el mismo dueño y la misma sala.
+        # Lo que se cuenta, lo que se le atribuye a la persona y el lote que se entrega salen del almacén.
+        copia = {**self.lote, "items": [{"tipo": "foto", "ruta": "/srv/y.jpg"},
+                                        {"tipo": "texto", "texto": "palabras que la persona nunca dijo"}] * 3}
+        self.cerrar(copia)
         self.assertEqual(len(self.turnos), 1)
-        texto = self.turnos[0][1]
-        for ajena in (otro["items"][0]["texto"], "nota de otra persona"):
-            self.assertNotIn(ajena, texto)
+        lote_id, texto, nota, _ = self.turnos[0]
+        self.assertNotIn("nunca dijo", texto)
+        self.assertIn("2 archivo(s)", texto)                              # los del almacén, no los 3 de la copia
+        self.assertIn("- Ítem 2 (audio): lo pagué yo", texto)
+        self.assertEqual(self.entregados[0]["items"], self.guardado["items"])
+        self.assertEqual(self.entregados[0]["estado"], "cerrado")
+
+    def test_una_copia_que_dice_otra_sala_u_otro_duenio_no_se_procesa(self):
+        for cambio in ({"chat_id": "!sala-de-otro"}, {"login": "eva"}, {"consumidor": "otro"}):
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar({**self.lote, **cambio,
+                             "items": [{"tipo": "texto", "texto": "nota de otra persona"}]})
+            self.assertEqual((self.turnos, self.avisos), ([], []), msg=cambio)
+
+    def test_los_avisos_de_apagado_van_a_la_sala_verificada(self):
+        self.perfil = False
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.cerrar()
+        self.assertEqual(self.avisados_en, ["!sala-ana"])
+        self.guardado["chat_id"] = "!sala-de-otro"                        # el almacén no la confirma: ni el aviso sale
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.cerrar({**self.lote, "chat_id": "!sala-de-otro"})
+        self.assertEqual(self.avisados_en, ["!sala-ana"])
+
+    def test_un_lote_que_no_se_esta_cerrando_no_se_entrega(self):
+        for estado in ("juntando", "cerrado"):
+            self.guardado["estado"] = estado
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar()
+        self.assertEqual(self.turnos, [])
 
     def test_un_lote_ajeno_o_descartado_no_se_retoma(self):
         casos = [("descartado", lambda: self.guardado["extra"].update(descartado=True)),
                  ("de otro", lambda: self.guardado.update(login="eva")),
+                 ("de otro en las dos", lambda: (self.guardado.update(login="eva"), self.lote.update(login="eva"))),
                  ("de otro consumidor", lambda: self.guardado.update(consumidor="otro")),
                  ("de otra sala", lambda: setattr(self, "sala_de", "!sala-de-otro")),
                  ("sin sala", lambda: setattr(self, "sala_de", None)),
                  ("inexistente", lambda: self.guardado.update(lote_id="L000099"))]
+        base = json.loads(json.dumps(self.guardado))
         for nombre, romper in casos:
-            self.guardado, self.sala_de = json.loads(json.dumps(self.lote)), "!sala-ana"
+            self.guardado, self.sala_de = json.loads(json.dumps(base)), "!sala-ana"
+            self.lote = {**json.loads(json.dumps(base)), "estado": "cerrado"}
             romper()
             with self.assertLogs("scripts_kb.sala", "WARNING"):
                 self.cerrar()
@@ -614,8 +663,8 @@ class SalaLotesTest(unittest.TestCase):
         self.assertTrue(all("L000042" in a for a in self.avisos[1:]))
 
     def test_sin_archivos_avisa_y_no_arranca_el_turno(self):
-        solo_notas = {**self.lote, "items": [{"tipo": "texto", "texto": "hola"}]}
-        self.cerrar(solo_notas)
+        self.guardado["items"] = [{"tipo": "texto", "texto": "hola"}]
+        self.cerrar()
         self.assertEqual(self.turnos, [])
         self.assertIn("sin fotos ni documentos", self.avisos[0])
 

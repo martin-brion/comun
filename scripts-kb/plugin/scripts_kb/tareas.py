@@ -170,7 +170,11 @@ def escrituras_permitidas(cambios, puede_escribir):
     """True solo si TODO lo que la corrida modificó cae en las rutas aprobadas y nada bajo apps/.
 
     `cambios` son rutas sueltas relativas al repo (no líneas de `git status`: un renombre «a -> b» se rehúsa). Si da
-    False no se publica nada de esa corrida; que el commit no suba es responsabilidad de quien corre (el motor)."""
+    False no se publica nada de esa corrida; que el commit no suba es responsabilidad de quien corre (el motor).
+    `None` es «corrió, pero no se pudo verificar qué cambió» (bot.servicio, 0.6.36): False, como cualquier forma que no
+    sea una lista."""
+    if not isinstance(cambios, (list, tuple)):
+        return False
     for ruta in cambios:
         if not isinstance(ruta, str) or not ruta or " -> " in ruta or "\t" in ruta or "\n" in ruta:
             return False
