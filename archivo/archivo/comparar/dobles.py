@@ -255,7 +255,7 @@ class Clamd:
 def _conjunto(texto, maximo):
     """Un conjunto IMAP (`1:*`, `3,5:7`) → set de números, con `*` = `maximo`."""
     salida = set()
-    for parte in str(texto).split(","):
+    for parte in _texto(texto).split(","):
         parte = parte.strip()
         if not parte:
             continue
@@ -384,6 +384,16 @@ def _clase_imap():
 
         def shutdown(self):
             pass
+
+        def socket(self):
+            """El socket de la sesión (la herramienta le pone un tiempo de espera): uno de juguete que no hace nada."""
+            class _Socket:
+                def settimeout(self, _t):
+                    pass
+
+                def gettimeout(self):
+                    return None
+            return _Socket()
 
         def response(self, code):
             return code, self.untagged_responses.get(code.upper(), [None])
@@ -836,7 +846,9 @@ def equipo_correr(pc, script, *args, **kw):
     REGISTRO.anotar("equipo", "correr", pc=_texto(pc), script_nombre=nombre, script=texto,
                     params=[_texto(a) for a in args])
     r = DOBLES["equipo"].elegir("correr", nombre, texto)
-    return r.get("salida", ""), r.get("error", "")
+    if int(r.get("rc", 0)) != 0 or r.get("error"):
+        return None, r.get("error") or f"rc={r.get('rc')}"          # como el transporte real: (None, error)
+    return r.get("salida", ""), None                                    # o (salida, None)
 
 
 def equipo_pc_ok(pc, *a, **k):
@@ -1033,6 +1045,48 @@ class Ganchos:
         return spec
 
 
+
+# --------------------------------------------------------------------------------------- lo que se niega
+_DENEGAR = []
+_ORIGINALES = {}
+
+
+def _revisar(ruta, que):
+    """`PermissionError` si `ruta` (dentro del mundo) está en la lista de lo denegado."""
+    if isinstance(ruta, int):
+        return
+    absoluta = os.path.abspath(os.fspath(ruta))
+    rel = os.path.relpath(absoluta, _MUNDO).replace("\\", "/") if absoluta.startswith(_MUNDO) else absoluta
+    if any(fnmatch.fnmatchcase(rel, p) for p in _DENEGAR):
+        REGISTRO.anotar("os", que + "_denegado", ruta=rel)
+        raise PermissionError(13, "Permission denied", os.fspath(ruta))
+
+
+def denegar(patrones):
+    """Desde ahora, abrir (`os.open`, `open`) o listar (`os.scandir`) una ruta del mundo que coincide con alguno de
+    los `patrones` (relativos al mundo, con comodines) da `PermissionError`. Se pide en la configuración
+    (`"denegar"`: vale para todo el escenario) o desde el código de un paso (`dobles.denegar([...])`: vale desde ahí,
+    para negar solo lo que sigue de una cadena)."""
+    import builtins
+    _DENEGAR.extend(patrones or ())
+    if not _DENEGAR or _ORIGINALES:
+        return
+    import io
+    _ORIGINALES.update(open=os.open, builtin=builtins.open, scandir=os.scandir)
+
+    def os_open(ruta, flags, mode=0o777, *a, **k):
+        _revisar(ruta, "open")
+        return _ORIGINALES["open"](ruta, flags, mode, *a, **k)
+
+    def builtin_open(ruta, *a, **k):
+        _revisar(ruta, "open")
+        return _ORIGINALES["builtin"](ruta, *a, **k)
+
+    def os_scandir(ruta="."):
+        _revisar(ruta, "scandir")
+        return _ORIGINALES["scandir"](ruta)
+    os.open, builtins.open, io.open, os.scandir = os_open, builtin_open, builtin_open, os_scandir
+
 # ------------------------------------------------------------------------------------------------- instalar
 def instalar(cfg, mundo, senal=None, estado=None, ganchos=()):
     """Pone todos los dobles. `estado` es lo que dejó el paso anterior de una cadena (`estado()`)."""
@@ -1089,18 +1143,8 @@ def instalar(cfg, mundo, senal=None, estado=None, ganchos=()):
     permitir = {p.lower() for p in cfg.get("permitir") or ()}
     subprocess.Popen = _clase_popen(DOBLES["_reales"]["popen"], permitir, smb)
 
-    denegar = list(cfg.get("denegar") or ())
-    if denegar:
-        real_open = os.open
-
-        def os_open(ruta, flags, mode=0o777, *a, **k):
-            absoluta = os.path.abspath(os.fspath(ruta))
-            rel = os.path.relpath(absoluta, _MUNDO).replace("\\", "/") if absoluta.startswith(_MUNDO) else absoluta
-            if any(fnmatch.fnmatchcase(rel, p) for p in denegar):
-                REGISTRO.anotar("os", "open_denegado", ruta=rel)
-                raise PermissionError(13, "Permission denied", os.fspath(ruta))
-            return real_open(ruta, flags, mode, *a, **k)
-        os.open = os_open
+    _DENEGAR.clear()
+    denegar(cfg.get("denegar"))
 
     # imaplib y smtplib se cambian al importarse (importarlos acá le cuesta a cada hijo un tercio de segundo)
     lista = [{"modulo": "imaplib", "aplicar": poner_imap}, {"modulo": "smtplib", "aplicar": poner_smtp}]

@@ -147,7 +147,7 @@ class Mundo:
         for nombre, tipo, datos in adjuntos:
             principal, _, sub = tipo.partition("/")
             if principal == "message":
-                msg.make_mixed()
+                self._mixto(msg)
                 adj = email.message.EmailMessage(policy=email.policy.SMTP)
                 adj.set_content(email.message_from_bytes(datos, policy=email.policy.SMTP))
                 adj["Content-Disposition"] = f'attachment; filename="{nombre}"'
@@ -156,7 +156,7 @@ class Mundo:
                 msg.add_attachment(datos, maintype=principal, subtype=sub, filename=nombre)
         for tipo, datos, cab in partes_extra:
             principal, _, sub = tipo.partition("/")
-            msg.make_mixed()
+            self._mixto(msg)
             parte = email.message.EmailMessage(policy=email.policy.SMTP)
             if principal == "text":
                 parte.set_content(datos.decode("utf-8"), subtype=sub)
@@ -170,6 +170,11 @@ class Mundo:
             semilla = hashlib.sha256(msg.as_bytes()).hexdigest()[:16]
             msg["Message-ID"] = f"<{semilla}@{DOMINIO}>" if message_id is True else message_id
         return msg.as_bytes()
+
+    @staticmethod
+    def _mixto(msg):
+        if msg.get_content_type() != "multipart/mixed":
+            msg.make_mixed()
 
     def _fronteras(self, msg):
         if msg.is_multipart():

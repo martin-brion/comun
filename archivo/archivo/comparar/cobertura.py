@@ -27,6 +27,15 @@ def definiciones(ruta):
     return salida
 
 
+def motivos_incluidos():
+    """Los motivos de lo que ningún escenario toca (`escenarios/motivos.py`: `{clave: {función: motivo}}`)."""
+    import importlib
+    try:
+        return dict(importlib.import_module(__name__.rsplit(".", 1)[0] + ".escenarios.motivos").MOTIVOS)
+    except ModuleNotFoundError:
+        return {}
+
+
 class Cobertura:
     def __init__(self):
         self.lineas = {}
@@ -38,7 +47,7 @@ class Cobertura:
     def informe(self, archivos, motivos=None):
         """`archivos` = `{clave: (ruta absoluta, ruta relativa al ws)}`. Devuelve `{clave: {"lineas_ejecutadas",
         "funciones", "sin_tocar": [{"nombre", "motivo"}]}}`."""
-        motivos = motivos or {}
+        motivos = motivos if motivos is not None else motivos_incluidos()
         salida = {}
         for clave, (ruta, rel) in sorted(archivos.items()):
             if not ruta.endswith(".py") or not os.path.isfile(ruta):

@@ -181,6 +181,13 @@ def fijar(trabajo, registro):
             return self._azar
 
     tempfile._name_sequence = Nombres()
+
+    # El espacio libre que una herramienta imprime («libre en el share: 55.8 GB») es del disco de esta PC y cambia de una
+    # corrida a la otra: se fija, como la hora (400 GB libres de 500).
+    import collections
+    import shutil
+    uso = collections.namedtuple("usage", "total used free")
+    shutil.disk_usage = lambda _ruta: uso(500 * 10 ** 9, 100 * 10 ** 9, 400 * 10 ** 9)
     return reloj
 
 
@@ -268,7 +275,7 @@ def correr(trabajo):
     viejos = sys.stdout, sys.stderr, sys.stdin, list(sys.argv)
     salida, error, resultado, fallo = 0, None, None, None
     espacio = {"__name__": "__comparar__", "mundo": trabajo["mundo"], "ws": trabajo["ws"], "dobles": dobles,
-               "registro": registro}
+               "registro": registro, "modulos": modulos}
 
     def ejecutar():
         nonlocal resultado
