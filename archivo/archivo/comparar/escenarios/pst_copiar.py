@@ -72,7 +72,7 @@ try:
                          "--fecha-dispensa", "2026-01-15", "--evidencia", "estado=x"])
 except SystemExit:
     pass
-quien = re.search(r"choose from ([^)]*)\)", buf.getvalue()).group(1).split(",")[0].strip(chr(39) + chr(34) + " ")
+quien = re.search(r"choose from ([^)]*)[)]", buf.getvalue()).group(1).split(",")[0].strip(chr(39) + chr(34) + " ")
 argv = ["cerrar-automatico", "--lote-dir", os.path.join(mundo, "share", %(lote)r), "--dispensado-por", quien,
         "--motivo", "prueba del comparador", "--fecha-dispensa", "2026-01-15"]
 for rol in %(roles)r:

@@ -14,9 +14,10 @@ traza), `resultado`, `llamadas` (a los dobles; los scripts por tokens sin coment
 una cadena, los campos de cada paso llevan `paso<n>.` adelante. Línea por escenario: `igual`, `DISTINTO (<campos>)`,
 `FALLÓ (<motivo>)` o `FALLÓ (expectativa)`; sale 0 solo si todo es `igual` (lo salteado por «solo Windows» se lista).
 
-Se normalizan solo dos cosas (diseño §4.6): las rutas del componente y de `mail` (`<componente>`, `<mail>`), y la
-huella de `cuadre_verificado.json` de los escenarios que la declaran (`"cuadre"`), que se recalcula con el store de
-ese lado y se acepta solo si coincide.
+Se normalizan solo tres cosas: las rutas del componente y de `mail` (`<componente>`, `<mail>`, diseño §4.6); la huella
+de `cuadre_verificado.json` de los escenarios que la declaran (`"cuadre"`), que se recalcula con el store de ese lado y
+se acepta solo si coincide (diseño §4.6); y las líneas de marco de una traza de Python en stderr (`trazas.py`, diseño
+§7.6 D5): el encabezado, la cantidad de marcos y la línea final de la excepción se comparan.
 
 **Un escenario** es un diccionario:
 
@@ -53,7 +54,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import instantanea, lados, mundo as _mundo, ps1 as _ps1
+from . import instantanea, lados, mundo as _mundo, ps1 as _ps1, trazas
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 HIJO = os.path.join(AQUI, "hijo.py")
@@ -500,10 +501,13 @@ class Comparador:
             ra = va["pasos"][i] if i < len(va["pasos"]) else {}
             rn = vn["pasos"][i] if i < len(vn["pasos"]) else {}
             for campo in CAMPOS:
-                if ra.get(campo) != rn.get(campo):
+                va_, vn_ = ra.get(campo), rn.get(campo)
+                if campo == "stderr":
+                    va_, vn_ = trazas.sin_marcos(va_), trazas.sin_marcos(vn_)
+                if va_ != vn_:
                     nombre = f"paso{i + 1}.{campo}" if varios else campo
                     informe["campos"].append(nombre)
-                    informe["diferencias"].append({"campo": nombre, "diff": _diff(ra.get(campo), rn.get(campo))})
+                    informe["diferencias"].append({"campo": nombre, "diff": _diff(va_, vn_)})
         if instantanea.diferencias(va["mundo"], vn["mundo"]):
             informe["campos"].append("mundo")
             informe["diferencias"].append({"campo": "mundo", "diff": instantanea.diff_mundo(

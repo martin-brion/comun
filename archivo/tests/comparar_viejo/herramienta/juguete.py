@@ -22,6 +22,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import uuid
 from email.message import EmailMessage
 from pathlib import Path
@@ -234,6 +235,19 @@ def cmd_fallar(a):
     raise ValueError("el juguete falla a propósito")
 
 
+def _fondo(valor):
+    return int(valor)
+
+
+def cmd_trazar(a):
+    try:
+        _fondo("no es un numero")
+    except ValueError:
+        traceback.print_exc()
+        return 1
+    return 0
+
+
 def sumar(a, b):
     return {"suma": a + b, "conjunto": {"x", "y"}, "ahora": datetime.datetime.now()}
 
@@ -263,7 +277,7 @@ def main():
     s.add_argument("--plan", required=True)
     s = sub.add_parser("esperar")
     s.add_argument("--veces", type=int, default=2)
-    for nombre in ("conjunto", "bucle", "caer", "fallar"):
+    for nombre in ("conjunto", "bucle", "caer", "fallar", "trazar"):
         sub.add_parser(nombre)
     s = sub.add_parser("cuadre")
     s.add_argument("--store", required=True)

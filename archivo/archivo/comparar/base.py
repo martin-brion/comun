@@ -1,33 +1,121 @@
 """La base portada: la huella de cada definición de la herramienta en uso, tal como se portó (diseño §5).
 
-    {"_base": {"esquema": 1, "huella": "..."},
-     "ingerir.py": {"<imports y sentencias sueltas>": "<sha256>", "REINTENTOS_RED": "<sha256>", ...},
+    {"_base": {"esquema": 2, "huella": "..."},
+     "ingerir.py": {"<imports y sentencias sueltas>": "<huella>", "REINTENTOS_RED": "<huella>", ...},
      "comun/modelo.py": {...},
-     "acl-correo.ps1": {"<archivo>": "<sha256 del texto con fin de línea \\n>"}}
+     "acl-correo.ps1": {"<archivo>": "<huella del texto con fin de línea \\n>"}}
 
-- `.py`: `huellas_de_funciones`, la de `mail` sin cambios: un `def`, una `class` o una asignación a un solo nombre de
-  nivel superior dan una huella cada uno (`ast.dump` sin docstrings: no cuentan ni la prosa ni los comentarios); lo
-  demás va junto a `<imports y sentencias sueltas>`.
-- Lo demás (`.ps1`, `.conf`, `.prf`): SHA-256 del texto entero con los fines de línea pasados a `\\n`.
+- `.py`: `huellas_de_funciones`: un `def`, una `class` o una asignación a un solo nombre de nivel superior dan una
+  huella cada uno; lo demás va junto a `<imports y sentencias sueltas>`. La huella es el SHA-256 (en base32, ver `_huella`) del **texto fuente**
+  de la definición (con sus decoradores), no de `ast.dump`: el volcado del árbol cambia entre versiones de Python
+  (3.11 y 3.12 no dan lo mismo) y el texto no. Antes de calcularla, el texto pierde lo que no es código: los fines
+  de línea pasan a `\\n`, se quitan los docstrings y los comentarios, los espacios al final de cada línea y las
+  líneas en blanco (salvo las que son parte de un literal de varias líneas). Cambiar el código cambia la huella;
+  cambiar la prosa, no.
+- Lo demás (`.ps1`, `.conf`, `.prf`): la misma huella del texto entero con los fines de línea pasados a `\\n`.
 - La clave de un archivo es relativa a los módulos del lado, o `"<alias>:<rel>"` con un alias de la receta (`lados`).
 - Un nombre que la compuerta del repo rechaza se guarda como `"#<sha256(nombre)[:16]>"`, y se verifica igual.
 """
 import ast
+import base64
 import hashlib
+import io
 import json
 import os
+import tokenize
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.join(AQUI, "base_portada.json")
 SUELTAS = "<imports y sentencias sueltas>"
 ARCHIVO = "<archivo>"
-ESQUEMA = {"esquema": 1, "huella": "sha256(ast.dump) por definición de nivel superior, sin docstrings"}
+ESQUEMA = {"esquema": 2, "huella": "sha256 (base32) del texto fuente por definición de nivel superior, sin docstrings, "
+                                   "comentarios ni líneas en blanco, fines de línea \\n"}
+
+
+def _col(linea, desplazamiento):
+    """El desplazamiento en bytes UTF-8 de `ast` (`col_offset`) pasado a caracteres de `linea`."""
+    return len(linea.encode("utf-8")[:desplazamiento].decode("utf-8", "ignore"))
+
+
+def _es_docstring(nodo):
+    cuerpo = getattr(nodo, "body", None)
+    return (isinstance(cuerpo, list) and bool(cuerpo) and isinstance(cuerpo[0], ast.Expr)
+            and isinstance(getattr(cuerpo[0], "value", None), ast.Constant) and isinstance(cuerpo[0].value.value, str))
+
+
+class _Fuente:
+    """El texto fuente de un archivo sin comentarios ni docstrings, con las mismas líneas que el original (lo que se
+    quita deja la línea vacía, no la borra) para que las posiciones de `ast` sigan valiendo."""
+
+    def __init__(self, texto, arbol):
+        self.original = texto.split("\n")
+        self.lineas = list(self.original)
+        quitar = []          # (línea1, col1, línea2, col2), en caracteres, líneas desde 1
+        doc = set()
+        for n in ast.walk(arbol):
+            if _es_docstring(n):
+                e = n.body[0]
+                doc.add(id(e.value))
+                quitar.append((e.lineno, _col(self.original[e.lineno - 1], e.col_offset),
+                               e.end_lineno, _col(self.original[e.end_lineno - 1], e.end_col_offset)))
+        for tok in tokenize.generate_tokens(io.StringIO(texto).readline):
+            if tok.type == tokenize.COMMENT:
+                fila = tok.start[0]
+                linea = self.original[fila - 1]
+                col = len(linea) - len(tok.string) if linea.endswith(tok.string) else linea.rfind(tok.string)
+                quitar.append((fila, col, fila, len(linea)))
+        for l1, c1, l2, c2 in sorted(quitar, reverse=True):
+            self.lineas[l1 - 1] = self.lineas[l1 - 1][:c1] + self.lineas[l2 - 1][c2:]
+            for i in range(l1, l2):
+                self.lineas[i] = ""
+        # las líneas de adentro de un literal de varias líneas son datos: no se les quita nada
+        self.protegidas = set()
+        for n in ast.walk(arbol):
+            if isinstance(n, (ast.Constant, ast.JoinedStr)) and id(n) not in doc                     and (isinstance(n, ast.JoinedStr) or isinstance(n.value, (str, bytes)))                     and n.end_lineno > n.lineno:
+                self.protegidas.update(range(n.lineno, n.end_lineno))
+
+    def texto(self, nodo):
+        """El texto normalizado de `nodo` (con los decoradores, si los tiene)."""
+        decoradores = getattr(nodo, "decorator_list", None) or []
+        if decoradores:
+            inicio = (min(d.lineno for d in decoradores), 0)
+        else:
+            inicio = (nodo.lineno, _col(self.original[nodo.lineno - 1], nodo.col_offset))
+        fin = (nodo.end_lineno, _col(self.original[nodo.end_lineno - 1], nodo.end_col_offset))
+        salida = []
+        for fila in range(inicio[0], fin[0] + 1):
+            linea = self.lineas[fila - 1]
+            if fila == fin[0]:
+                linea = linea[:fin[1]]
+            if fila == inicio[0]:
+                linea = linea[inicio[1]:]
+            if fila not in self.protegidas:
+                linea = linea.rstrip()
+                if not linea:
+                    continue
+            salida.append(linea)
+        return "\n".join(salida)
+
+
+def _huella(datos):
+    """SHA-256 de `datos` en base32 en minúsculas, sin relleno (52 caracteres). No es hexadecimal a propósito: una
+    huella en hexadecimal puede traer, por azar, 11 dígitos seguidos con la forma de un CUIT válido, y la compuerta de
+    datos inventados del repo los rechaza; en base32 los dígitos son pocos (2 a 7) y eso no pasa."""
+    return base64.b32encode(hashlib.sha256(datos).digest()).decode("ascii").lower().rstrip("=")
+
+
+def _sha(texto):
+    """La huella del texto con el esquema por delante: una huella de otro esquema nunca coincide."""
+    return _huella(f"esquema {ESQUEMA['esquema']}\n{texto}".encode("utf-8"))
 
 
 def huellas_de_funciones(ruta):
-    """{nombre: sha256} de cada definición de nivel superior, sin docstrings: cambia si cambia el código, no la prosa."""
-    with open(ruta, encoding="utf-8") as fh:
-        arbol = ast.parse(fh.read())
+    """{nombre: sha256} de cada definición de nivel superior, del texto fuente sin prosa: cambia si cambia el código,
+    no los comentarios, los docstrings ni la versión de Python que la calcula."""
+    with open(ruta, "rb") as fh:
+        texto = fh.read().decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    arbol = ast.parse(texto)
+    fuente = _Fuente(texto, arbol)
     out, resto = {}, []
     for nodo in arbol.body:
         nombre = None
@@ -38,22 +126,17 @@ def huellas_de_funciones(ruta):
         if nombre is None:
             # imports y demás sentencias sueltas (sin el docstring del módulo): una sola huella entre todas
             if not (isinstance(nodo, ast.Expr) and isinstance(getattr(nodo, "value", None), ast.Constant)):
-                resto.append(ast.dump(nodo))
+                resto.append(fuente.texto(nodo))
             continue
-        for n in ast.walk(nodo):
-            cuerpo = getattr(n, "body", None)
-            if isinstance(cuerpo, list) and cuerpo and isinstance(cuerpo[0], ast.Expr) \
-                    and isinstance(getattr(cuerpo[0], "value", None), ast.Constant) and isinstance(cuerpo[0].value.value, str):
-                n.body = cuerpo[1:] or [ast.Pass()]
-        out[nombre] = hashlib.sha256(ast.dump(nodo).encode("utf-8")).hexdigest()
-    out[SUELTAS] = hashlib.sha256("\n".join(resto).encode("utf-8")).hexdigest()
+        out[nombre] = _sha(fuente.texto(nodo))
+    out[SUELTAS] = _sha("\n".join(resto))
     return out
 
 
 def huella_texto(ruta):
     with open(ruta, "rb") as fh:
         datos = fh.read()
-    return {ARCHIVO: hashlib.sha256(datos.replace(b"\r\n", b"\n").replace(b"\r", b"\n")).hexdigest()}
+    return {ARCHIVO: _huella(datos.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))}
 
 
 def huellas(ruta):
@@ -109,6 +192,8 @@ def nombres(base, clave):
 def comparar_con(base, ahora_de):
     """Lo que cambió: `ahora_de(clave)` da las huellas de hoy o None si el archivo no está."""
     cambios = []
+    if (base.get("_base") or {}).get("esquema") != ESQUEMA["esquema"]:
+        cambios.append("la base es de otro esquema de huellas: hay que generarla de nuevo con `base --generar`")
     for clave in sorted(k for k in base if not k.startswith("_")):
         ahora = ahora_de(clave)
         if ahora is None:

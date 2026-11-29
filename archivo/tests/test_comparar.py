@@ -14,8 +14,14 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RAIZ)
 
 from archivo import comparar  # noqa: E402
-from archivo.comparar import __main__ as cli, base, hijo, ps1  # noqa: E402
+from archivo.comparar import __main__ as cli, base, hijo, ps1, trazas  # noqa: E402
 
+VECTOR = {
+    "X": "4xbpn5xe77wmjepbdzn4orxverxydvmdp2dlvrp2uraayqgufgnq",
+    "f": "o7u727mvuukd7w6sgkozd5ermqrsgbv5d2nug3ztfx54oegvd5iq",
+    "C": "mtzdvg6orqiezoh33p3wz72ypksetbixfqhoqq3hq3ekobindxpq",
+    "<imports y sentencias sueltas>": "ht6l5ihfyxj5xzzzwjedjfllj237jksabxdqhcyhd4l5fnh7y2aq",
+}
 VIEJO = os.path.join(RAIZ, "tests", "comparar_viejo")
 ESCENARIOS = os.path.join(VIEJO, "escenarios.json")
 JUGUETE = os.path.join("herramienta", "juguete.py")
@@ -29,9 +35,12 @@ def escenarios(*ids):
 
 
 def correr(nueva, escs, anterior=VIEJO, **kw):
+    """Corre los escenarios. La herramienta de juguete no es la que describe la base portada del componente: sin
+    `base_portada` propia se pasa una que no existe, y no se verifica nada."""
     out = io.StringIO()
     with tempfile.TemporaryDirectory() as d:
         informe = os.path.join(d, "informe.json")
+        kw.setdefault("base_portada", os.path.join(d, "sin_base.json"))
         codigo = comparar.correr(anterior, nueva, escs, informe=informe, salida=out, **kw)
         with open(informe, encoding="utf-8") as fh:
             detalle = {r["escenario"]: r for r in json.load(fh)}
@@ -125,6 +134,42 @@ class CambiosInyectados(unittest.TestCase):
         self.assertIn("salida/registro.sqlite", diff)
         self.assertIn("INSERT INTO \"filas\"", diff)
         self.assertEqual(d["juguete.transporte"]["estado"], "igual", out)            # solo comentarios: igual
+
+
+class Trazas(unittest.TestCase):
+    """Normalización 3 (D5): los marcos de una traza en stderr no cuentan; el resto sí."""
+
+    def test_los_marcos_de_una_traza_no_cambian_lo_que_se_compara_y_la_linea_final_si(self):
+        cambios = {JUGUETE: [("def _fondo(valor):\n", "# tres lineas mas arriba\n# y mas\n\n\ndef _fondo_adentro(valor):\n"),
+                             ("_fondo(\"no es un numero\")", "_fondo_adentro(\"no es un numero\")")]}
+        with Copia(cambios) as copia:
+            codigo, out, d = correr(copia, escenarios("juguete.traza"))
+        self.assertEqual(codigo, 0, out)
+        anterior = d["juguete.traza"]["anterior"]["pasos"][0]["stderr"]
+        self.assertIn("Traceback (most recent call last)", anterior)
+        # lo crudo sí cambia: la normalización no toca el detalle del informe
+        self.assertNotEqual(anterior, d["juguete.traza"]["nueva"]["pasos"][0]["stderr"])
+        for cambio in (("return int(valor)", "return float(valor)"),              # la línea final: otro mensaje
+                       ("traceback.print_exc()", "print('Traceback (most recent call last):', file=sys.stderr)")):
+            with Copia({JUGUETE: [cambio]}) as copia:
+                codigo, out, d = correr(copia, escenarios("juguete.traza"))
+            self.assertEqual(codigo, 1, out)
+            self.assertEqual(d["juguete.traza"]["campos"], ["stderr"], out)
+
+    def test_sin_marcos(self):
+        a = ('Traceback (most recent call last):\n  File "/uno/a.py", line 3, in <module>\n    f()\n    ~^^\n'
+             '  File "/uno/b.py", line 9, in f\n    raise ValueError("x")\nValueError: x\n')
+        b = ('Traceback (most recent call last):\n  File "C:\\dos\\otro.py", line 70, in <module>\n    g()\n'
+             '  File "C:\\dos\\c.py", line 1, in g\n    raise ValueError("x")\n    ^^^^^^^^^^^^^^^^^^^^^^\nValueError: x\n')
+        self.assertEqual(trazas.sin_marcos(a), trazas.sin_marcos(b))
+        self.assertEqual(trazas.sin_marcos(a).count("<marco>"), 2)
+        self.assertNotEqual(trazas.sin_marcos(a), trazas.sin_marcos(b.replace("ValueError: x", "ValueError: y")))
+        self.assertNotEqual(trazas.sin_marcos(a), trazas.sin_marcos(a.replace("Traceback (most", "Otra cosa (most")))
+        # un marco de más o de menos es una diferencia
+        self.assertNotEqual(trazas.sin_marcos(a), trazas.sin_marcos(b.replace('  File "C:\\dos\\c.py", line 1, in g\n', "")))
+        # lo que no es una traza queda igual, también una línea que dice «File» sin la forma de un marco
+        for texto in ("", "nada\n", 'File "x", line 3\n', "  File sin comillas\n", None):
+            self.assertEqual(trazas.sin_marcos(texto), texto)
 
 
 class Fallas(unittest.TestCase):
@@ -260,6 +305,42 @@ class Base(unittest.TestCase):
         self.assertEqual(base.verificar(b, self.de), [])
         self.editar("juguete.py", "return \"nadie me llama\"", "return \"alguien\"")
         self.assertEqual(base.verificar(b, self.de), [f"juguete.py: {base.oculto('nunca_llamada')} cambió"])
+
+    def huellas(self, texto, fin=b"\n"):
+        ruta = os.path.join(self.d, "fuente.py")
+        with open(ruta, "wb") as fh:
+            fh.write(texto.encode("utf-8").replace(b"\n", fin))
+        return base.huellas_de_funciones(ruta)
+
+    FUENTE = ('"""Modulo."""\nimport os\nX = 1  # una constante\n\n\n@staticmethod\ndef f(a):\n    """Prosa."""\n    # un comentario\n'
+              '    return "\u00e1\u00e9" + str(a)  # otro\n\n\nclass C:\n    """Prosa."""\n    SQL = """\n\nselect 1  \n"""\n\n'
+              '    def m(self):\n        return os.sep\n')
+
+    def test_la_huella_es_del_texto_sin_prosa_y_no_depende_del_fin_de_linea(self):
+        h = self.huellas(self.FUENTE)
+        self.assertEqual(set(h), {base.SUELTAS, "X", "f", "C"})
+        self.assertEqual(self.huellas(self.FUENTE, b"\r\n"), h)
+        # prosa: docstrings, comentarios, espacios al final y líneas en blanco entre sentencias
+        prosa = (self.FUENTE.replace("Prosa.", "Otra prosa, mas larga.").replace("# un comentario\n", "# otro\n\n")
+                 .replace("# una constante", "").replace("def f(a):", "def f(a):  ").replace("\n\n\nclass", "\nclass"))
+        self.assertEqual(self.huellas(prosa), h)
+        # código: cada cambio mueve solo la huella de su definición
+        for viejo, nuevo, quien in (("str(a)", "repr(a)", "f"), ("X = 1", "X = 2", "X"), ("@staticmethod", "@classmethod", "f"),
+                                    ("os.sep", "os.pathsep", "C"), ("import os", "import os, sys", base.SUELTAS),
+                                    ("select 1  ", "select 1", "C"), ('SQL = """\n\n', 'SQL = """\n', "C")):
+            cambiada = self.huellas(self.FUENTE.replace(viejo, nuevo))
+            self.assertEqual([k for k in h if h[k] != cambiada[k]], [quien], (viejo, nuevo))
+
+    def test_la_huella_da_lo_mismo_en_toda_version_de_python(self):
+        # un vector fijo: si otra versión de Python (o su tokenizador) la mueve, esta prueba lo ve en esa versión
+        self.assertEqual(self.huellas(self.FUENTE), VECTOR)
+
+    def test_la_base_del_componente_es_del_esquema_vigente(self):
+        b = base.cargar()
+        self.assertEqual(b["_base"], base.ESQUEMA)
+        self.assertEqual(base.comparar_con(b, lambda clave: dict(b[clave])), [])
+        viejo = {"_base": {"esquema": 1}, "x.py": {}}
+        self.assertIn("otro esquema", base.comparar_con(viejo, lambda clave: {})[0])
 
     def test_la_compuerta_del_repo_esta_y_deja_pasar_un_nombre_comun(self):
         rechaza = base.compuerta_del_repo()

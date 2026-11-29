@@ -39,5 +39,7 @@
             {"clase": "codigo", "codigo": "import json, os\nresultado = json.load(open(os.path.join(mundo, 'salida', 'datos.json')))['generado']"}],
   "espera": {"salida": [0, 0], "efecto": [{"resultado": "2026-01-15T12:00:00+00:00"}]}},
  {"id": "juguete.fallar", "modulo": "juguete", "argv": ["fallar"],
-  "espera": {"salida": 1, "efecto": [{"error": "ValueError"}]}}
+  "espera": {"salida": 1, "efecto": [{"error": "ValueError"}]}},
+ {"id": "juguete.traza", "modulo": "juguete", "argv": ["trazar"],
+  "espera": {"salida": 1, "efecto": [{"linea": "ValueError: invalid literal for int()"}]}}
 ]
