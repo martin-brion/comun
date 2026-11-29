@@ -232,6 +232,8 @@ no se comprobó.
   (*named pipe*) con nombre al azar, un descriptor de seguridad que solo deja entrar a la cuenta de la sesión
   (`D:P(A;;GA;;;<SID>)`), sin clientes remotos y como primera instancia de ese nombre. Deja el nombre y una clave nueva
   en `sesion.json`, al lado suyo; las dos puntas se prueban la clave con un desafío HMAC-SHA256 en los dos sentidos.
+  La lectura y la escritura de `sesion.json` reintentan ante `PermissionError` (20 veces, 50 ms), y la escritura no
+  deja el `.tmp` si falla.
   Se eligió así, y no la autenticación de `multiprocessing.connection`, porque esa cambió de algoritmo entre versiones
   de Python y el puente y el núcleo pueden correr con Pythons distintos. Con Thunderbird cerrado no hay puente: el
   núcleo lo dice (`PuenteAusente`) y no lo abre solo.
