@@ -1,0 +1,53 @@
+# Dovecot 2.4 AISLADO para la regeneración de un archivo de datos de Outlook (plugin `outlook` del componente archivo).
+# Lo arma `imap_local.conf_local()` con la configuración de la instalación (marcadores de línea, CONTRATO §2.5),
+# lo instala `reconstruir imap levantar` en /etc/dovecot/<outlook.imap_efimero.nombre>.conf de la distro WSL
+# `outlook.imap_efimero.distro` si difiere (los comentarios y las líneas vacías no cuentan como diferencia) y lo
+# arranca con `dovecot -c <esa conf>`. No toca la instalación de Dovecot del sistema.
+#
+# Sin secretos a propósito: escucha SOLO en 127.0.0.1 (loopback del equipo, reenviado por WSL), sin SSL y con
+# passdb static `nopassword`: cualquier usuario/clave entra. La clave del perfil de Outlook es irrelevante: nada fuera
+# de este equipo llega al puerto. Un buzón único (maildir, layout fs, separador `/`); `vaciar` borra la raíz del
+# árbol regenerado al terminar: el correo no queda en el WSL.
+
+dovecot_config_version = 2.4.0
+dovecot_storage_version = 2.4.0
+
+protocols = imap
+listen = 127.0.0.1
+base_dir = /run/dovecot-{{l:outlook.imap_efimero.nombre}}
+state_dir = /var/lib/dovecot-{{l:outlook.imap_efimero.nombre}}
+log_path = /var/log/dovecot-{{l:outlook.imap_efimero.nombre}}.log
+info_log_path = /var/log/dovecot-{{l:outlook.imap_efimero.nombre}}.log
+
+ssl = no
+auth_allow_cleartext = yes
+auth_mechanisms = plain login
+
+default_internal_user = dovecot
+default_internal_group = dovecot
+default_login_user = dovenull
+
+mail_driver = maildir
+mail_home = {{l:outlook.imap_efimero.raiz}}/%{user}
+mail_path = ~/Maildir
+mailbox_list_layout = fs
+mail_uid = {{l:outlook.imap_efimero.usuario_sistema}}
+mail_gid = {{l:outlook.imap_efimero.usuario_sistema}}
+
+passdb static {
+  fields {
+    nopassword = yes
+  }
+}
+userdb static {
+  fields {
+    uid = {{l:outlook.imap_efimero.usuario_sistema}}
+    gid = {{l:outlook.imap_efimero.usuario_sistema}}
+    home = {{l:outlook.imap_efimero.raiz}}/%{user}
+  }
+}
+
+namespace inbox {
+  inbox = yes
+  separator = /
+}
