@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from mail import NoSoportado, huella_eml, politicas
-from mail.thunderbird import Adaptador, borrador as B
+from mail.thunderbird import Adaptador, adaptador as A, borrador as B
 from mail.thunderbird.adaptador import CarpetaInexistente
 
 from thunderbird_simulado import PERSONA, ErrorSimulado, ThunderbirdSimulado, _carpeta, eml
@@ -1200,10 +1200,11 @@ class TestImportar(ConArbolDeEml):
         self.assertEqual([c["niveles"] for c in r["carpetas"]],
                          [["Ofertas/2026"], ["Ofertas/2026", " borde."], ["Ofertas/2026", "100% listo"]])
         nombres = sorted(c["nombre"] for c in self.tb.carpetas if c["cuenta"] == "account1")
-        self.assertIn("Ofertas/2026", nombres)
+        self.assertIn("Ofertas∕2026", nombres)       # «/» → «∕»: con «/» Thunderbird no la encuentra después
+        self.assertNotIn("Ofertas/2026", nombres)
         self.assertIn("100% listo", nombres)
         self.assertIn(" borde.", nombres)
-        self.assertEqual(self.tb.pedidos("crear_carpeta")[0]["nombre"], "Ofertas/2026")
+        self.assertEqual(self.tb.pedidos("crear_carpeta")[0]["nombre"], "Ofertas∕2026")
         # Y se encuentran de nuevo por su nombre exacto, sin crearlas otra vez.
         self.tb.llamadas.clear()
         r = self.ad.importar(self.origen, aplicar=True)
@@ -1231,6 +1232,34 @@ class TestImportar(ConArbolDeEml):
         self.assertEqual((r["carpetas"][0]["ya_estan"], r["carpetas"][0]["importados"]), (3, 0))
         self.assertEqual(len(self.tb.pedidos("crudo")), 3)
         self.assertEqual(len([1 for m in self.tb.mensajes.values() if m["carpeta"] == "account1://Clientes"]), 3)
+
+    def test_sin_message_id_thunderbird_no_contesta_y_se_relee_la_carpeta(self):
+        self.mail("Clientes", "Sin id", sin_message_id=True)
+        esperas = []
+        llamar = self.tb.llamar
+
+        def con_espera(orden, args=None, espera=None):
+            if orden == "importar":
+                esperas.append(espera)
+            return llamar(orden, args, espera)
+
+        with mock.patch.object(self.tb, "llamar", con_espera):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(esperas, [A.ESPERA_SIN_MID])
+        self.assertEqual(r["carpetas"][0]["importados"], 1)
+
+    def test_sin_message_id_si_no_contesta_y_no_esta_es_un_error(self):
+        self.mail("Clientes", "Sin id", sin_message_id=True)
+
+        def se_pierde(carpeta, b64, propiedades=None):
+            from mail.thunderbird import puente
+            raise puente.ErrorComplemento("thunderbird: importar: no contestó", "Tiempo")
+
+        with mock.patch.object(self.tb, "o_importar", se_pierde):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("no está en la carpeta", " ".join(r["errores"]))
 
     def test_dos_sin_message_id_con_distinta_huella_no_se_confunden(self):
         self.mail("Clientes", "Sin id", sin_message_id=True, dias=1)

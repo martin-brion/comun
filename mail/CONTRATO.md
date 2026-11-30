@@ -126,11 +126,14 @@ por su propio camino).
   espacios). Un mail sin `Message-ID` se compara por la huella del asunto (`asunto_sha1`), la fecha UTC al segundo y el
   remitente; para eso se lee el crudo de lo que hay en esa carpeta, porque Thunderbird les inventa un `Message-ID` propio.
   El mismo `Message-ID` en otra carpeta no cuenta: entra.
-- **`--aplicar`.** Crea las carpetas que faltan, con el nombre exacto (también con `/` o `%`), importa lo que no está
+- **`--aplicar`.** Crea las carpetas que faltan, con el nombre exacto, salvo una `/` del nombre, que en Thunderbird
+  pasa a `∕` (U+2215, se ve igual): Thunderbird separa las carpetas de una ruta con `/`, y una carpeta con `/` en el
+  nombre se crea pero después no se puede usar. El `%` queda tal cual. Importa lo que no está
   (`messages.import`, marcado como leído: un archivo restaurado no enciende los no leídos) y relee el conteo de cada
   carpeta, unas veces con una pausa corta, porque Thunderbird tarda un instante en actualizarlo. Un mail que no se pudo
   importar no frena a los demás: queda en `errores`, con el nombre del archivo y nunca su contenido. Volver a
-  correrlo no duplica nada.
+  correrlo no duplica nada. Un mail sin `Message-ID` va con una espera corta: Thunderbird lo importa pero no contesta,
+  así que, vencida la espera, se relee la carpeta y se lo busca por su huella; si no está, es un error.
 - **Salida.** Texto por carpeta y un resumen; con `--json`, el informe: `cuenta`, `raiz`, `aplicar`, `ok`, `carpetas`
   (`ruta`, `niveles`, `existe`, `en_arbol`, `repetidos`, `ya_estan`, `entrarian`, `antes` y, con `--aplicar`, `creada`,
   `importados`, `despues`, `ok`, `errores`), `totales`, `sin_carpeta`, `ignorados` y `errores`.
@@ -405,7 +408,7 @@ no se comprobó.
   `antes_de_despachar` no corre: Thunderbird no envía.
 - **`arbol` y `huellas`** (§3.1). Recorren la casilla con `carpetas` (con conteo), `listar` (sin tope) y `crudo` (`messages.getRaw`, un mail por pedido) y calculan en Python con `mail.huella_eml`: no hay nada que mirar con COM. Solo lectura.
 - **`importar`** (§2.6). Por cada carpeta del árbol: `carpetas` (con conteo) y `listar` del destino, `crear_carpeta`
-  (`folders.create`, con el nombre exacto) y `importar` (`messages.import`, con `read`) por cada mail, y un `carpetas`
+  (`folders.create`, con el nombre de arriba) y `importar` (`messages.import`, con `read`) por cada mail, y un `carpetas`
   con conteo al final. Thunderbird rechaza importar un mail cuyo `Message-ID` ya está en la carpeta: por eso el
   adaptador lo cuenta antes y no lo manda. `test_thunderbird_esquemas` comprueba los dos contra el Thunderbird instalado.
 - **`abrir`** muestra el mail en una ventana de Thunderbird; un borrador se edita desde ahí con «Editar».

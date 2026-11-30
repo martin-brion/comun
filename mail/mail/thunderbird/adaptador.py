@@ -197,6 +197,15 @@ _TODO = 10 ** 9
 PROGRESO_CADA = 250        # items entre un aviso de progreso y el siguiente
 REINTENTOS_CONTEO = 5      # veces que se relee el conteo de una carpeta antes de dar la diferencia por cierta
 ESPERA_CONTEO = 0.5        # segundos entre una relectura y la siguiente
+ESPERA_SIN_MID = 15        # segundos que se espera a `importar` un mail sin Message-ID: Thunderbird lo importa pero
+                           # no contesta (compara el Message-ID que inventa con el vacío); después se relee la carpeta
+BARRA_EN_NOMBRE = "∕"  # «∕»: Thunderbird separa las carpetas de una ruta con «/», y una carpeta con «/» en el
+                           # nombre se crea pero después no se encuentra (medido en Thunderbird 161 real)
+
+
+def nombre_en_cliente(nombre):
+    """El nombre con que una carpeta del árbol queda en Thunderbird: igual, salvo «/» → «∕» (CONTRATO §2.6)."""
+    return nombre.replace("/", BARRA_EN_NOMBRE)
 
 
 def _recorrido(arbol, base):
@@ -1172,7 +1181,7 @@ class Adaptador(_Base):
     @staticmethod
     def _hijo(nodos, padre, nombre):
         """La carpeta hija de `padre` con ese nombre, sin mayúsculas ni blancos de borde (así las busca `_bajar`)."""
-        buscado = nombre.strip().casefold()
+        buscado = nombre_en_cliente(nombre).strip().casefold()
         return next((h for h in _hijos(nodos, padre["id"]) if (h["nombre"] or "").strip().casefold() == buscado),
                     None)
 
@@ -1250,6 +1259,21 @@ class Adaptador(_Base):
         informe["ok"] = not informe["errores"] and all(f.get("ok", True) for f in informe["carpetas"])
         return informe
 
+    def _importar_uno(self, carpeta_id, datos):
+        """Importa un mail. Uno sin `Message-ID` va con una espera corta: Thunderbird lo importa pero no contesta, así
+        que si se vence la espera se relee la carpeta y se lo busca por su huella (asunto, fecha y remitente)."""
+        clave = self._clave(datos)
+        sin_mid = clave[0] == "sin_mid"
+        try:
+            self._llamar("importar", espera=ESPERA_SIN_MID if sin_mid else None, carpeta=carpeta_id,
+                         propiedades={"read": True}, b64=base64.b64encode(datos).decode("ascii"))
+        except puente.ErrorComplemento as e:
+            if not (sin_mid and e.tipo == "Tiempo"):
+                raise
+            if clave not in self._claves_del_destino(carpeta_id, True):
+                raise RuntimeError(f"Thunderbird no contestó y el mail (sin Message-ID) no está en la carpeta "
+                                      f"al releerla") from None
+
     def _aplicar_importar(self, a, base, plan, informe, progreso):
         """Crea lo que falta, importa y relee el conteo (ver `importar`)."""
         nodos_por_niveles = {(): base}
@@ -1260,7 +1284,7 @@ class Adaptador(_Base):
             padre = nodos_por_niveles.get(niveles[:-1])
             if nodo is None and padre is not None:
                 try:
-                    nodo = self._llamar("crear_carpeta", padre=padre["id"], nombre=niveles[-1])
+                    nodo = self._llamar("crear_carpeta", padre=padre["id"], nombre=nombre_en_cliente(niveles[-1]))
                     fila["creada"] = True
                     self._arboles.clear()
                 except puente.PuenteAusente:
@@ -1275,8 +1299,7 @@ class Adaptador(_Base):
                 try:
                     with open(ruta, "rb") as fh:
                         datos = fh.read()
-                    self._llamar("importar", carpeta=nodo["id"], propiedades={"read": True},
-                                 b64=base64.b64encode(datos).decode("ascii"))
+                    self._importar_uno(nodo["id"], datos)
                     fila["importados"] += 1
                     hechos += 1
                 except puente.PuenteAusente:
