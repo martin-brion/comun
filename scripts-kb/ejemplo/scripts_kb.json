@@ -7,7 +7,14 @@
     "dependencias": []
   },
   "lote": {
-    "habilitado": false
+    "habilitado": false,
+    "sala": {
+      "habilitado": false,
+      "tramite": "lotes",
+      "nombre_sala": "",
+      "workflow": "repo-ejemplo/lotes/procesar_lote.md",
+      "pregunta": false
+    }
   },
   "pdf": {
     "habilitado": false

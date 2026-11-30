@@ -22,6 +22,7 @@ Ideas de capacidad, workflow o herramientas que todavía no se construyen. Lo de
 | 12 | Baja | mail: Outlook cerrado sale con código 4 en vez de abrirse | Con Outlook cerrado, el COM lo abre y la llamada puede no volver; la herramienta en uso se comporta así y por eso se mantuvo | S `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
 | 13 | Baja | mail: sustituir una función de texto desde `outlook_mail` llega al componente | `texto_a_html` y `_aviso_firma_a_mano` viven en `mail.texto`: un `patch.object(outlook_mail, …)` no cambia lo que el componente usa por dentro | S `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
 | 15 | Media | informe: el atlas en niveles para una persona, hasta llegar al markdown | El atlas muestra el markdown de la casa casi tal cual: duro, formal, centrado en la vigencia y el origen. A una persona le faltan uno o dos niveles entre el mapa y el archivo | M `[SUPUESTO]` | idea; una maqueta gustó, falta resolver cómo se llega al markdown | maqueta revisada por el dueño |
+| 16 | Media | archivo: la baja frena ante una raíz que no es el store | La baja de un mensaje llama a la validación de la raíz pero no mira su resultado: con una carpeta local que se llama como el store, trabaja ahí y dice que terminó | S `[SUPUESTO]` | aprobada | porte de la herramienta de archivo de correo (archivo 0.1.0-dev.1) |
 
 Estados: `idea → en evaluación → aprobada → en curso → hecha / descartada`.
 
@@ -152,3 +153,20 @@ Estados: `idea → en evaluación → aprobada → en curso → hecha / descarta
   a lo que el agente usa de verdad para hacer y para corregir. La duda de fondo: una sola estructura que sirva al agente y
   a la persona, o la del agente como fuente y una vista generada para personas, por niveles, que termine en el markdown.
 - **Maqueta:** fuera del repo, en la PC del dueño (código y una copia de una casa real; no entra acá).
+
+### 16 · archivo: la baja frena ante una raíz que no es el store
+- **Problema:** `validar_raiz` devuelve el motivo como texto en vez de cortar. La ingesta lo mira y frena; la baja lo
+  llama y lo ignora. Con `--aplicar` sobre una copia local del store, o sobre el punto de montaje vacío cuando el
+  montaje falló, la baja trabaja ahí. Con la carpeta vacía no encuentra nada y no toca nada; con una copia completa,
+  borra en la copia y parece que la baja quedó hecha.
+- **Por qué no va en 0.1.0-dev.1:** el porte hace exactamente lo mismo que la herramienta en uso, y el comparador lo
+  controla. El dueño aprobó corregirlo en la versión siguiente.
+- **Plan:** en `archivo` 0.1.0-dev.2, la baja sale con el mismo mensaje y el mismo código que la ingesta ante una raíz
+  inválida. Prueba con una carpeta local homónima. El cambio se anota en el pedido de la entrega (lo ve quien la usa).
+
+### 17 · compuerta: caracteres invisibles
+- **Problema:** la compuerta revisa nombres, pero no caracteres invisibles (de ancho cero o espacios fuera de lo
+  común). Pueden llegar con código copiado de otro lado y viajarían en cada entrega sin que nadie los vea.
+- **Propuesta:** `scripts/test.sh` los rechaza en todo el repo, sin excepciones, y una prueba planta uno y espera el
+  rechazo.
+- **Plan:** S. Lo dispara el dueño, antes de traer código de una copia que no sea la suya.

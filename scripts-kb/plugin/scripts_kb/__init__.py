@@ -6,6 +6,8 @@ KB que lo usa, en su workflow y en el catálogo de operaciones que aprueba quien
 - `script_ensayar` / `script_aplicar`: correr un script del KB por contrato (`bot.json`), con la identidad de la
   persona (ejecutor.py). El efecto, tras la tarjeta.
 - `script_lote`: llevar un lote de archivos del chat a una operación del catálogo (operaciones.py, lote.py).
+- sala personal de lotes (sala.py): si `lote.sala` lo pide, el trámite y su consumidor de lotes; al cerrarse el lote,
+  el turno del agente recibe su identidad y cuántos archivos trae, y el material lo procesa `script_lote`.
 - `script_pdf`: entregar en el chat privado el PDF que arma una operación del catálogo.
 - `script_mail`: el mail que arma una operación del catálogo, por el circuito de mail del motor (texto completo, OK de
   la persona a esa versión, despacho).
@@ -30,7 +32,7 @@ if _parent and _parent not in sys.modules:
     sys.modules[_parent] = _namespace
 
 from bot import plugins
-from . import catalogo, contrato, ejecutor, fondo, lote, motor, operaciones
+from . import catalogo, contrato, ejecutor, fondo, lote, motor, operaciones, sala
 
 log = logging.getLogger("scripts_kb")
 FUNCION = 'scripts_kb'
@@ -86,12 +88,13 @@ _ADAPTADOR = None
 
 
 def _activar():
-    """Dentro del cargador del motor: registra el plugin de correo (vuelve a cargarse por nombre tras un reinicio) y avisa
-    las operaciones del catálogo que estas herramientas rechazan."""
+    """Dentro del cargador del motor: registra el plugin de correo (vuelve a cargarse por nombre tras un reinicio), la sala
+    personal de lotes si la configuración la pide, y avisa las operaciones del catálogo que estas herramientas rechazan."""
     global _ADAPTADOR, PLUGIN_CORREO
     from bot.correo_motor import documento
     _ADAPTADOR = _adaptador()
     PLUGIN_CORREO = documento.registrar(_ADAPTADOR, __name__)
+    sala.activar()
     try:
         for nombre, motivo in catalogo.invalidas(motor.catalogo()):
             log.warning("scripts_kb: la operación %s del catálogo no corre por estas herramientas: %s", nombre, motivo)

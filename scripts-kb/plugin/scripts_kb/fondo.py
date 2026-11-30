@@ -2,9 +2,10 @@
 
 Es una tarea de fondo del plugin (`Plugin.servicios`, API del motor): cada `intervalo_s` mira el perfil y la
 configuración y, si corresponde, hace una vuelta de `Sondeo.consultar`. No conoce ninguna tarea: las lee de
-`apps/bot/tareas.json` de cada repo y de la aprobación del owner. Nace apagado, y aunque se prenda no corre nada hasta
-que el motor ofrezca una identidad de servicio: `motor.tareas_declaradas` y `motor.correr_como_servicio` rehúsan y el
-reloj lo deja en el log una vez.
+`apps/bot/tareas.json` de cada repo (del baseline, la vista del bot) y de la aprobación del owner. Nace apagado. Corre
+con la identidad de servicio del motor (`bot.servicio`, desde la 0.6.36); con un motor sin ella, `motor.tareas_declaradas`
+y `motor.correr_como_servicio` rehúsan y el reloj lo deja en el log una vez. Un `commit` en el resultado no se aplica
+ni se publica: queda en el log.
 
 Cuándo corrió cada tarea y qué avisos ya salieron se guardan en disco: un reinicio del bot no adelanta una corrida
 (el intervalo mínimo cuida un cupo ajeno) ni repite un aviso.
@@ -126,6 +127,12 @@ class Sondeo:
                     self._avisado.add(tarea["clave"])
                     log.warning("scripts_kb.fondo: %s no corre: %s", tarea["clave"], exc)
                 return
+            if cambios is None:
+                # Corrió (puede haber escrito) pero el motor no pudo verificar qué cambió: no se publica nada de esta
+                # corrida ni se reintenta. La próxima corre a su intervalo (la última corrida ya quedó marcada).
+                self._avisar_owner(f"Tarea {tarea['clave']}: corrió, pero no se pudo verificar qué cambió; no se publica "
+                                   "nada de esa corrida ni se reintenta.")
+                return
             if not tareas.escrituras_permitidas(cambios, tarea["puede_escribir"]):
                 self._avisar_owner(f"Tarea {tarea['clave']}: modificó algo fuera de lo aprobado; no se publica nada "
                                    "de esa corrida.")
@@ -137,11 +144,15 @@ class Sondeo:
                 self._avisar_owner(f"Tarea {tarea['clave']}: resultado desmedido; no se publica.")
                 return
             try:
-                salen = tareas.publicables(json.loads(archivo.read_text(encoding="utf-8")), tarea,
-                                           estado.publicadas(tarea["clave"]))
+                datos = json.loads(archivo.read_text(encoding="utf-8"))
+                salen = tareas.publicables(datos, tarea, estado.publicadas(tarea["clave"]))
             except (ValueError, RecursionError, tareas.TareaError) as exc:
                 self._avisar_owner(f"Tarea {tarea['clave']}: resultado ilegible ({type(exc).__name__}).")
                 return
+            if tareas.mensaje_commit(datos):
+                # La identidad de servicio no commitea ni sube nada. Queda en el log solo que se pidió, sin el mensaje:
+                # el texto sale del script y podría traer un dato que no tiene que ir a un log.
+                log.info("scripts_kb.fondo: %s pidió un commit: no se aplica ni se publica", tarea["clave"])
         ahora = self._reloj()
         cupo = tarea["avisos_dia_max"] - estado.publicados_desde(tarea["clave"], ahora - 86400)
         if len(salen) > max(cupo, 0):

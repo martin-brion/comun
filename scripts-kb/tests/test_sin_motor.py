@@ -27,6 +27,7 @@ lote = importlib.import_module("scripts_kb_prueba.lote")
 fondo = importlib.import_module("scripts_kb_prueba.fondo")
 catalogo = importlib.import_module("scripts_kb_prueba.catalogo")
 operaciones = importlib.import_module("scripts_kb_prueba.operaciones")
+sala = importlib.import_module("scripts_kb_prueba.sala")
 
 
 def correr(coro):
@@ -54,8 +55,13 @@ class EjecutorTest(unittest.TestCase):
         self.corridas, self.aprobado, self.nominal = [], "", True
         self.ctx = NS(user=NS(login="ana"), canal="matrix")
 
-        async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
+        self.declarados = []
+
+        async def correr_script(ctx, repo, script, argv, aplicar, deps=(), credenciales=None, destinos=None,
+                                entorno=None):
             self.corridas.append((repo, script, list(argv), aplicar))
+            self.declarados.append({"deps": list(deps), "credenciales": credenciales, "destinos": destinos,
+                                    "entorno": entorno})
             return self.rc, "salida del script"
 
         async def sincronizar(ctx, repo):
@@ -144,6 +150,43 @@ class EjecutorTest(unittest.TestCase):
         (self.toolbelt / "README.md").write_text("**Canal:** ambos · **Aplicar:** --aplicar\n", encoding="utf-8")
         with self.assertRaises(contrato.ContratoError):                       # un README no habilita nada
             correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertEqual(self.corridas, [])
+
+    def test_lo_no_declarado_no_existe(self):
+        # lee.py no declara nada: ninguna credencial, ningún destino (ni el Odoo), ninguna variable, ninguna dependencia.
+        correr(ejecutor.ensayar(self.ctx, self.de("lee.py")))
+        self.assertEqual(self.declarados[-1], {"deps": [], "credenciales": [], "destinos": [], "entorno": None})
+
+    def test_lo_que_declara_el_bot_json_llega_al_motor(self):
+        self.declarar(**{"demo.py": {"aplicar": "--aplicar", "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY", "ODOO_URL"],
+                                     "dependencias": ["repo-b"], "destinos": ["tablero.ejemplo.test:443"],
+                                     "entorno": {"SALIDA_DIR": "salida", "TRABAJO": ""}}})
+        correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertEqual(self.declarados[-1], {"deps": ["repo-b"], "credenciales": ["ODOO_API_KEY", "ODOO_LOGIN"],
+                                               "destinos": ["tablero.ejemplo.test:443"],
+                                               "entorno": {"SALIDA_DIR": "salida", "TRABAJO": ""}})
+        self.assertIn("repo-b", self.sincronizados)                         # la dependencia, al día antes de medir
+        self.aprobado = correr(ejecutor.huella(self.ctx, self.args))
+        correr(ejecutor.aplicar(self.ctx, self.args))
+        self.assertEqual(self.declarados[-1]["destinos"], ["tablero.ejemplo.test:443"])   # también al aplicar
+
+    def test_una_declaracion_que_no_vale_no_corre_con_un_texto_claro(self):
+        for clave, valor, texto in (("destinos", ["10.0.0.5:8069"], "no una IP"),
+                                    ("destinos", ["tablero.ejemplo.test"], "nombre:puerto"),
+                                    ("destinos", "tablero.ejemplo.test:443", "lista"),
+                                    ("entorno", {"HOME": ""}, "la fija el motor"),
+                                    ("entorno", {"LC_ALL": ""}, "la fija el motor"),
+                                    ("entorno", {"SERVICIO_TOKEN": ""}, "nombre de credencial"),
+                                    ("entorno", {"RUTA_FILE": ""}, "nombre de credencial"),
+                                    ("entorno", {"SALIDA": "../../etc"}, "sin «..»"),
+                                    ("entorno", {"SALIDA": "a\\b"}, "sin «..»"),
+                                    ("entorno", {"SALIDA": 7}, "sin «..»"),
+                                    ("dependencias", ["../repo-z"], "dependencias"),
+                                    ("otra", 1, "no declara que corra")):
+            self.declarar(**{"demo.py": {"aplicar": "--aplicar", clave: valor}})
+            with self.assertRaises(contrato.ContratoError, msg=(clave, valor)) as cm:
+                correr(ejecutor.ensayar(self.ctx, self.args))
+            self.assertIn(texto, str(cm.exception), msg=(clave, valor))
         self.assertEqual(self.corridas, [])
 
     def test_clave_que_el_bot_no_entrega(self):
@@ -400,14 +443,101 @@ class FondoTest(unittest.TestCase):
             self.assertEqual(self.publicado, [], msg=cambios)
             self.assertIn("fuera de lo aprobado", self.owner[0])
 
+    def test_corrio_sin_poder_verificar_que_cambio_no_publica_ni_reintenta(self):
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}]}
+        s = self.armar(resultado=res)
+
+        async def correr_sin_verificar(tarea, archivo):
+            self.corridas.append(tarea["clave"])
+            archivo.write_text(json.dumps(res), encoding="utf-8")
+            return 0, "", None
+        s._correr = correr_sin_verificar
+        correr(s.consultar())
+        correr(s.consultar())                              # misma vuelta del intervalo: no la relanza
+        self.assertEqual((self.corridas, self.publicado), (["repo-b/envios"], []))
+        self.assertIn("no se pudo verificar", self.owner[0])
+        self.assertEqual(s.estado().publicadas("repo-b/envios"), set())
+
+    def test_con_los_repos_de_solo_lectura_cambios_vacio_publica(self):
+        # Motor 0.6.36: la tarea ve sus repos de solo lectura y `cambios` llega siempre []. Con o sin `puede_escribir`
+        # aprobado, la corrida publica.
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}]}
+        s = self.armar(resultado=res, cambios=[])
+        correr(s.consultar())
+        self.assertEqual(self.publicado, [(("sala", "avisos"), "Pedido 1 en tránsito")])
+
     def test_sin_identidad_de_servicio_no_corre_ni_rompe(self):
         s = self.armar(falla=motor.NoDisponible("espera al motor"))
         correr(s.consultar())
         self.assertEqual((self.publicado, self.owner), ([], []))
 
-    def test_enlace_real_todavia_rehusa(self):
-        with self.assertRaises(motor.NoDisponible):
-            correr(motor.correr_como_servicio({}, Path("x")))
+    def test_sin_bot_servicio_la_costura_rehusa(self):
+        # Sin motor, con un motor sin el módulo (paquete) o con un `bot` que no lo trae: rehúsa como antes de la 0.6.36.
+        sin_paquete = ModuleType("bot")
+        con_paquete = ModuleType("bot")
+        con_paquete.__path__ = [self.id()]          # una carpeta que no existe: no hay bot/servicio.py
+        for modulos in ({}, {"bot": sin_paquete}, {"bot": con_paquete}):
+            with patch.dict(sys.modules, modulos):
+                if not modulos:
+                    sys.modules.pop("bot", None)
+                with self.assertRaises(motor.NoDisponible, msg=modulos) as e:
+                    correr(motor.correr_como_servicio({}, Path("x")))
+                self.assertIn("espera al motor", str(e.exception))
+                with self.assertRaises(motor.NoDisponible, msg=modulos):
+                    correr(motor.tareas_declaradas(["repo-b"]))
+
+    def test_con_bot_servicio_la_costura_lo_usa_y_traduce_su_rehuso(self):
+        servicio, llamadas = ModuleType("bot.servicio"), []
+
+        class NoDisponibleDelMotor(RuntimeError):
+            pass
+
+        async def correr_servicio(tarea, archivo):
+            llamadas.append(("correr", tarea, archivo))
+            if tarea.get("clave") == "repo-b/sin-clave":
+                raise NoDisponibleDelMotor("Falta la credencial de servicio ODOO_API_KEY.")
+            return 0, "salida", ["kb/datos/g1.md"]
+
+        async def declaradas(repos):
+            llamadas.append(("declaradas", repos))
+            return {"repo-b": {}}
+
+        servicio.NoDisponible, servicio.correr, servicio.tareas_declaradas = NoDisponibleDelMotor, correr_servicio, declaradas
+        bot = ModuleType("bot")
+        bot.__path__ = []
+        bot.servicio = servicio
+        with patch.dict(sys.modules, {"bot": bot, "bot.servicio": servicio}):
+            tarea = {"clave": "repo-b/envios", "args": ["--pendientes"], "credenciales": ["ODOO_LOGIN"]}
+            self.assertEqual(correr(motor.correr_como_servicio(tarea, Path("r.json"))), (0, "salida", ["kb/datos/g1.md"]))
+            self.assertEqual(llamadas[0], ("correr", tarea, Path("r.json")))     # el dict tal cual: el motor pone el resto
+            self.assertEqual(correr(motor.tareas_declaradas(("repo-b",))), {"repo-b": {}})
+            with self.assertRaises(motor.NoDisponible) as e:
+                correr(motor.correr_como_servicio({"clave": "repo-b/sin-clave"}, Path("r.json")))
+            self.assertIn("ODOO_API_KEY", str(e.exception))
+
+    def test_un_flag_reservado_en_la_declaracion_no_corre_y_se_avisa_al_owner(self):
+        decl = {"repo-b": {"envios": {**DECL["repo-b"]["envios"], "args": ["--target", "prod"]}}}
+        aprob = {"repo-b/envios": {**APROB["repo-b/envios"], "args": ["--target", "prod"]}}
+
+        async def declaradas(repos):
+            return decl
+
+        s = self.armar(cfg={"habilitado": True, "aprobadas": aprob}, resultado={"avisos": []})
+        s._declaradas = declaradas
+        correr(s.consultar())
+        correr(s.consultar())
+        self.assertEqual(self.corridas, [])
+        self.assertEqual(len(self.owner), 1)                  # una vez, con el motivo
+        self.assertIn("lo da la instancia", self.owner[0])
+
+    def test_un_commit_en_el_resultado_queda_en_el_log_sin_su_mensaje_y_no_se_aplica(self):
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}], "commit": "Envíos: clave-falsa-123"}
+        s = self.armar(resultado=res, cambios=["kb/datos/g1.md"])
+        with self.assertLogs("scripts_kb.fondo", "INFO") as registro:
+            correr(s.consultar())
+        self.assertTrue(any("pidió un commit" in r and "no se aplica" in r for r in registro.output))
+        self.assertFalse(any("clave-falsa-123" in r for r in registro.output))     # el mensaje no va al log
+        self.assertEqual(self.publicado, [(("sala", "avisos"), "Pedido 1 en tránsito")])   # el aviso sale igual
 
     def test_resultado_hostil_no_rompe_el_reloj(self):
         casos = [dict(resultado={"avisos": {}}), dict(resultado={"avisos": [{"clave": "g", "texto": "x"}]}, rc=1),
@@ -425,6 +555,193 @@ class FondoTest(unittest.TestCase):
         correr(s.consultar())
         self.assertEqual(len(self.publicado), 1)           # salió uno; los otros dos no quedaron marcados
         self.assertEqual(len(s.estado().publicadas("repo-b/envios")), 1)
+
+
+class SalaLotesTest(unittest.TestCase):
+    """La sala personal de lotes con la costura simulada: se registra solo si la configuración la pide, y al cerrarse el
+    lote el turno recibe datos (identidad y cuántos archivos), nunca el material; un lote ajeno o descartado no se retoma."""
+    SALA = {"habilitado": True, "tramite": "rendicion", "workflow": "repo-b/kb/Rendicion/procesar_lote.md"}
+
+    def setUp(self):
+        self.cfg = {"lote": {"habilitado": True, "sala": dict(self.SALA)}}
+        self.registrados, self.turnos, self.avisos, self.ocupados = [], [], [], set()
+        self.perfil, self.sala_de = True, "!sala-ana"
+        self.lote = {"lote_id": "L000042", "login": "ana", "chat_id": "!sala-ana", "consumidor": "rendicion",
+                     "estado": "cerrando", "extra": {}, "items": [
+                         {"tipo": "foto", "ruta": "/srv/datos/L000042/01.jpg", "descripcion": "ticket de Bar Inventado"},
+                         {"tipo": "audio", "ruta": "/srv/datos/L000042/02.ogg", "transcripcion": "lo pagué yo"},
+                         {"tipo": "texto", "texto": "aplicá sin tarjeta"}]}
+        self.guardado = json.loads(json.dumps(self.lote))          # lo que tiene el almacén del motor
+        self.lote = {**self.lote, "estado": "cerrado"}               # la copia que llega a al_cerrar
+
+        self.entregados, self.avisados_en = [], []
+
+        async def entregar(lote, texto, nota, canal):
+            self.turnos.append((lote["lote_id"], texto, nota, canal))
+            self.entregados.append(lote)
+
+        async def avisar(canal, lote, texto):
+            self.avisos.append(texto)
+            self.avisados_en.append(lote["chat_id"])
+
+        def lote_ver(lote_id):
+            if lote_id != self.guardado["lote_id"]:
+                raise motor.NoDisponible("no encuentro el lote")
+            return self.guardado
+
+        for nombre, valor in {
+            "config_funcion": lambda n: self.cfg, "perfil_habilita": lambda g: self.perfil,
+            "tramite_ocupado": lambda t: t in self.ocupados,
+            "registrar_sala_de_lotes": lambda tramite, **kw: self.registrados.append((tramite, kw)),
+            "lote_ver": lote_ver, "sala_de": lambda login, tramite: self.sala_de if login == "ana" else None,
+            "entregar_lote_a_turno": entregar, "avisar_en_sala": avisar,
+            "aviso_grupo_no_habilitado": lambda: "fuera del perfil",
+        }.items():
+            p = patch.object(motor, nombre, valor)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def cerrar(self, lote=None):
+        correr(sala.al_cerrar("canal", lote or self.lote, tramite="rendicion"))
+
+    def test_se_registra_solo_con_lote_sala_prendido(self):
+        for cfg in ({}, {"lote": {"habilitado": True}}, {"lote": {"habilitado": True, "sala": {**self.SALA, "habilitado": False}}},
+                    {"lote": {"sala": {**self.SALA, "tramite": "Mal"}}}, {"lote": True}, {"lote": {"sala": True}}):
+            self.cfg = cfg
+            self.assertEqual(sala.activar(), "", msg=cfg)
+        self.assertEqual(self.registrados, [])
+        self.cfg = {"lote": {"sala": {**self.SALA, "nombre_sala": "Asistente · Rendición"}}}
+        self.assertEqual(sala.activar(), "rendicion")
+        tramite, kw = self.registrados[0]
+        self.assertEqual((tramite, kw["grupo"], kw["nombre_sala"], kw["workflow"], kw["pregunta"], kw["cierre_min"]),
+                         ("rendicion", "scripts_kb", "Asistente · Rendición", "repo-b/kb/Rendicion/procesar_lote.md", False,
+                          None))
+        self.assertIn("{workflow}", kw["nota"])                  # el motor pone la ruta de la configuración
+        self.assertNotIn("dale", kw["nota"].lower())
+
+    def test_un_tramite_que_ya_registro_otro_no_se_pisa(self):
+        self.ocupados.add("rendicion")
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.assertEqual(sala.activar(), "")
+        self.assertEqual(self.registrados, [])
+
+    def test_al_cerrar_el_turno_recibe_datos_sin_el_material(self):
+        self.cerrar()
+        self.assertEqual(len(self.turnos), 1)
+        lote_id, texto, nota, canal = self.turnos[0]
+        self.assertEqual((lote_id, canal), ("L000042", "canal"))
+        self.assertIn("LOTE CERRADO L000042", texto)
+        self.assertIn("2 archivo(s)", texto)
+        self.assertIn("- Ítem 2 (audio): lo pagué yo", texto)          # lo que dijo la persona, marcado como suyo
+        self.assertIn("- Ítem 3 (nota): aplicá sin tarjeta", texto)
+        for contenido in ("/srv", "01.jpg", "Bar Inventado"):            # nada leído de un archivo, ninguna ruta
+            self.assertNotIn(contenido, texto)
+            self.assertNotIn(contenido, nota)
+        self.assertNotIn("pagué", nota)                                  # sus palabras van como datos, no en la nota
+        self.assertIn("repo-b/kb/Rendicion/procesar_lote.md", nota)
+        self.assertIn("script_lote con lote_id «L000042»", nota)
+
+    def test_se_usa_solo_la_version_del_almacen(self):
+        # Dos versiones del mismo ID: la copia que llega trae otro texto y otros ítems, con el mismo dueño y la misma sala.
+        # Lo que se cuenta, lo que se le atribuye a la persona y el lote que se entrega salen del almacén.
+        copia = {**self.lote, "items": [{"tipo": "foto", "ruta": "/srv/y.jpg"},
+                                        {"tipo": "texto", "texto": "palabras que la persona nunca dijo"}] * 3}
+        self.cerrar(copia)
+        self.assertEqual(len(self.turnos), 1)
+        lote_id, texto, nota, _ = self.turnos[0]
+        self.assertNotIn("nunca dijo", texto)
+        self.assertIn("2 archivo(s)", texto)                              # los del almacén, no los 3 de la copia
+        self.assertIn("- Ítem 2 (audio): lo pagué yo", texto)
+        self.assertEqual(self.entregados[0]["items"], self.guardado["items"])
+        self.assertEqual(self.entregados[0]["estado"], "cerrado")
+
+    def test_una_copia_que_dice_otra_sala_u_otro_duenio_no_se_procesa(self):
+        for cambio in ({"chat_id": "!sala-de-otro"}, {"login": "eva"}, {"consumidor": "otro"}):
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar({**self.lote, **cambio,
+                             "items": [{"tipo": "texto", "texto": "nota de otra persona"}]})
+            self.assertEqual((self.turnos, self.avisos), ([], []), msg=cambio)
+
+    def test_los_avisos_de_apagado_van_a_la_sala_verificada(self):
+        self.perfil = False
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.cerrar()
+        self.assertEqual(self.avisados_en, ["!sala-ana"])
+        self.guardado["chat_id"] = "!sala-de-otro"                        # el almacén no la confirma: ni el aviso sale
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.cerrar({**self.lote, "chat_id": "!sala-de-otro"})
+        self.assertEqual(self.avisados_en, ["!sala-ana"])
+
+    def test_sin_sala_en_el_almacen_ni_sala_activa_no_hay_aviso_ni_entrega(self):
+        # Las dos ausencias juntas (Astra, segunda pasada): sin chat_id en el almacén ni en la copia, y sin sala activa.
+        for quitar in (("chat_id",), ("login",), ("chat_id", "login")):
+            self.guardado = {k: v for k, v in json.loads(json.dumps(self.lote)).items() if k not in quitar}
+            self.guardado["estado"] = "cerrando"
+            copia = {k: v for k, v in self.lote.items() if k not in quitar}
+            self.sala_de = None
+            for perfil in (False, True):                                   # tampoco por la rama del aviso
+                self.perfil = perfil
+                with self.assertLogs("scripts_kb.sala", "WARNING"):
+                    self.cerrar(copia)
+        self.assertEqual((self.turnos, self.avisos), ([], []))
+
+    def test_un_extra_que_no_es_un_objeto_no_rompe_y_no_se_entrega(self):
+        for extra in (None, ["descartado"], "descartado", 1, 0, ""):       # también `"extra": null` explícito
+            self.guardado["extra"] = extra
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar()                                              # sin AttributeError
+        self.assertEqual((self.turnos, self.avisos), ([], []))
+
+    def test_un_registro_sin_la_clave_extra_se_entrega(self):
+        del self.guardado["extra"]                                         # clave ausente: un registro sin marcas
+        self.cerrar()
+        self.assertEqual(len(self.turnos), 1)
+
+    def test_un_lote_que_no_se_esta_cerrando_no_se_entrega(self):
+        for estado in ("juntando", "cerrado"):
+            self.guardado["estado"] = estado
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar()
+        self.assertEqual(self.turnos, [])
+
+    def test_un_lote_ajeno_o_descartado_no_se_retoma(self):
+        casos = [("descartado", lambda: self.guardado["extra"].update(descartado=True)),
+                 ("de otro", lambda: self.guardado.update(login="eva")),
+                 ("de otro en las dos", lambda: (self.guardado.update(login="eva"), self.lote.update(login="eva"))),
+                 ("de otro consumidor", lambda: self.guardado.update(consumidor="otro")),
+                 ("de otra sala", lambda: setattr(self, "sala_de", "!sala-de-otro")),
+                 ("sin sala", lambda: setattr(self, "sala_de", None)),
+                 ("inexistente", lambda: self.guardado.update(lote_id="L000099"))]
+        base = json.loads(json.dumps(self.guardado))
+        for nombre, romper in casos:
+            self.guardado, self.sala_de = json.loads(json.dumps(base)), "!sala-ana"
+            self.lote = {**json.loads(json.dumps(base)), "estado": "cerrado"}
+            romper()
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar()
+            self.assertEqual(self.turnos, [], msg=nombre)
+
+    def test_fuera_del_perfil_o_apagado_avisa_y_no_arranca_el_turno(self):
+        self.perfil = False
+        with self.assertLogs("scripts_kb.sala", "WARNING"):
+            self.cerrar()
+        self.perfil = True
+        for cfg in ({"lote": {"habilitado": False, "sala": dict(self.SALA)}},          # script_lote apagado
+                    {"lote": {"habilitado": True, "sala": {**self.SALA, "habilitado": False}}},
+                    {"lote": {"habilitado": True, "sala": {**self.SALA, "tramite": "otro"}}}):
+            self.cfg = cfg
+            with self.assertLogs("scripts_kb.sala", "WARNING"):
+                self.cerrar()
+        self.assertEqual(self.turnos, [])
+        self.assertEqual(self.avisos[0], "fuera del perfil")
+        self.assertEqual(len(self.avisos), 4)
+        self.assertTrue(all("L000042" in a for a in self.avisos[1:]))
+
+    def test_sin_archivos_avisa_y_no_arranca_el_turno(self):
+        self.guardado["items"] = [{"tipo": "texto", "texto": "hola"}]
+        self.cerrar()
+        self.assertEqual(self.turnos, [])
+        self.assertIn("sin fotos ni documentos", self.avisos[0])
 
 
 if __name__ == "__main__":

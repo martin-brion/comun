@@ -58,6 +58,24 @@ def _argv(op, args, propios):
     return contrato.validar_argv(args, list(op["reservados"]) + list(propios))
 
 
+def _entorno_odoo(ctx, op):
+    """El `env` de un script que el motor corre con credenciales por archivo (PDF, mail): las que declara la operación, o
+    el par de Odoo de la persona si no declara (como hoy). Sin credenciales declaradas, solo la configuración pública."""
+    pide = contrato.CREDENCIALES_DE_PERSONA if op["credenciales"] is None else op["credenciales"]
+    if not pide:
+        return motor.config_publica()
+    env = motor.credencial_odoo(ctx)
+    if env is None:
+        raise OperacionError("Falta tu acceso a Odoo en el bot: una operación del catálogo corre con tu credencial.")
+    return {k: v for k, v in env.items() if k in pide or k in contrato.CONFIG_PUBLICA}
+
+
+def _declarado(op):
+    """Lo que la operación del catálogo declara que recibe el script en el ejecutor aislado; None = como el catálogo del
+    motor (el par de Odoo de la persona, los destinos de la instancia, ninguna variable)."""
+    return {"credenciales": op["credenciales"], "destinos": op["destinos"], "entorno": op["entorno"]}
+
+
 # ------------------------------------------------------------------------------------------------------- resultado
 def _recortar(valor):
     """Achica a la mitad el texto `salida` más largo del resultado (arriba o en un paso). False si no queda qué achicar."""
@@ -99,7 +117,7 @@ async def lote_a_script(ctx, args):
     carpeta, filas = await lote.preparar_carpeta(ctx, args["lote_id"])
     rc, salida = await motor.correr_script(ctx, repo, script, catalogo.argv_base(op, argv)
                                            + ["--lote", args["lote_id"], "--carpeta", str(carpeta)], False,
-                                           op["dependencias"])
+                                           op["dependencias"], **_declarado(op))
     motor.auditar("script_lote", ctx, operacion=op["nombre"], lote=args["lote_id"], archivos=len(filas), rc=rc)
     return {"rc": rc, "salida": salida[-SALIDA_MAX:], "archivos": filas, "carpeta": str(carpeta),
             "nota": "Fue un ensayo del script de lotes. El efecto se aplica con la operación de escritura del catálogo y "
@@ -117,9 +135,7 @@ async def pdf(ctx, args):
     if op["entrega"] != "pdf":
         raise OperacionError(f"La operación «{op['nombre']}» no declara que entrega un PDF.")
     _sin_aplicar_en_fijos(op)
-    env = motor.credencial_odoo(ctx)
-    if env is None:
-        raise OperacionError("Falta tu acceso a Odoo en el bot: una operación del catálogo corre con tu credencial.")
+    env = _entorno_odoo(ctx, op)
     argv = _argv(op, args.get("args"), RESERVADOS_PDF)
     for dep in op["dependencias"]:
         await motor.sincronizar(ctx, dep)
@@ -128,7 +144,7 @@ async def pdf(ctx, args):
     contrato.confinar_rutas(base, raiz / op["repo"] / Path(op["script"]).parent,
                             [raiz, motor.carpeta_del_turno(ctx)])
     r = await motor.entregar_pdf(ctx, op["repo"], op["script"], lambda salida: base + ["--out", str(salida)], env,
-                                 que="el PDF")
+                                 que="el PDF", deps=op["dependencias"], destinos=op["destinos"], entorno=op["entorno"])
     motor.auditar("script_pdf", ctx, operacion=op["nombre"], bytes=r.get("bytes"))
     return {**r, "enviado": True, "nota": "El PDF ya está adjunto en este chat; no lo describas de nuevo."}
 
@@ -183,9 +199,12 @@ def armar_mail(ctx, args, marco, documento, casillas):
         asunto = _texto(args.get("asunto"), ASUNTO_MAX, "el asunto")
         cuerpo = _texto(args.get("cuerpo"), CUERPO_MAIL_MAX, "el cuerpo", lineas=True)
         argv = _argv(op, args.get("args"), RESERVADOS_MAIL)
-        env_odoo = motor.credencial_odoo(ctx)
-        if env_odoo is None:
-            raise OperacionError("Falta tu acceso a Odoo en el bot: una operación del catálogo corre con tu credencial.")
+        if op["destinos"] is not None or op["entorno"] is not None:
+            # El circuito de mail del motor arma el .eml en el ejecutor aislado, pero no recibe destinos ni entorno: correr
+            # con los de la instancia sería darle más de lo declarado.
+            raise OperacionError(f"La operación «{op['nombre']}» declara destinos o entorno, y el circuito de mail del motor "
+                                 "todavía no los recibe: no corre.")
+        env_odoo = _entorno_odoo(ctx, op)
         raiz = motor.raiz_clon(ctx)
         base = catalogo.argv_base(op, argv)
         contrato.confinar_rutas(base, raiz / op["repo"] / Path(op["script"]).parent,
@@ -346,10 +365,11 @@ async def aplicar_operacion(ctx, args):
         op = p["op"]
         try:
             if op["aplicar"] == "--apply":
-                rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"], True, op["dependencias"])
+                rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"], True, op["dependencias"],
+                                                       **_declarado(op))
             else:
                 rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"] + [op["aplicar"]], False,
-                                                       op["dependencias"])
+                                                       op["dependencias"], **_declarado(op))
         except motor.NoDisponible as exc:          # no llegó a correr: el motor dice por qué
             motor.auditar("script_operacion", ctx, operacion=op["nombre"], paso=n, de=len(pasos), rc=None,
                           huella=p["huella"][:16])

@@ -1,7 +1,9 @@
 {
   "schema": 1,
   "scripts": {
-    "seguimiento.py": {"aplicar": "--aplicar", "reservados": ["--enviar"], "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"]},
+    "seguimiento.py": {"aplicar": "--aplicar", "reservados": ["--enviar"], "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"],
+                       "dependencias": ["comun-kb"], "destinos": ["tablero.ejemplo.test:443"],
+                       "entorno": {"SALIDA_DIR": "salida"}},
     "consulta.py": {"aplicar": null},
     "publicar.py": {"aplicar": "siempre"}
   }
