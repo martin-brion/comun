@@ -689,12 +689,28 @@ class TestBorradorComoMailItem(unittest.TestCase):
         with self.assertRaises(B.PropiedadNoSoportada):
             pa.SetProperty("0x0037001F", "x")
 
-    def test_sin_hilo_en_un_mail_nuevo_y_en_un_reenvio(self):
-        for b in (B.Borrador({"type": "new"}, "crear"), _borrador("reenviar", type="forward")):
-            for prop in (IRT, REFS):
-                with self.assertRaises(B.PropiedadInexistente):
-                    b.PropertyAccessor.GetProperty(prop)
-            self.assertEqual(b.hilo_cambiado(), {})
+    def test_sin_hilo_en_un_mail_nuevo(self):
+        b = B.Borrador({"type": "new"}, "crear")
+        for prop in (IRT, REFS):
+            with self.assertRaises(B.PropiedadInexistente):
+                b.PropertyAccessor.GetProperty(prop)
+        self.assertEqual(b.hilo_cambiado(), {})
+
+    def test_un_reenvio_tiene_el_message_id_del_reenviado_en_las_dos(self):
+        b = _borrador("reenviar", type="forward")
+        self.assertEqual(b.PropertyAccessor.GetProperty(IRT), "<p1@cliente.test>")
+        self.assertEqual(b.PropertyAccessor.GetProperty(REFS), "<p1@cliente.test>")
+        self.assertEqual(b.hilo_cambiado(), {})
+        sin_tipo = B.hilo_de_la_redaccion({"relatedHeaders": {"messageId": "p@x.test"}}, "reenviar")
+        self.assertEqual(sin_tipo, {"In-Reply-To": "<p@x.test>", "References": "<p@x.test>"})
+        sin_mid = B.hilo_de_la_redaccion({"type": "forward", "relatedHeaders": {"messageId": ""}}, "reenviar")
+        self.assertEqual(sin_mid, {"In-Reply-To": None, "References": None})
+
+    def test_references_largas_van_enteras(self):
+        refs = " ".join(f"<r{i}@x.test>" for i in range(40))
+        h = B.hilo_de_la_redaccion({"type": "reply", "relatedHeaders": {"messageId": "<p@x.test>",
+                                                                        "references": refs}}, "responder")
+        self.assertEqual(len(h["References"].split()), 41)
 
     def test_el_hilo_de_una_respuesta_como_lo_arma_thunderbird(self):
         h = B.hilo_de_la_redaccion
@@ -800,7 +816,7 @@ class TestHiloEnThunderbird(Base):
         self.assertEqual(" ".join(str(msg["References"]).split()), f"{self.abuelo} {self.padre}")
         self.assertEqual(len(self.tb.en_carpeta("account1://Trash")), 1)          # el reescrito, a la Papelera
 
-    def test_reenvio_sin_hilo(self):
+    def test_reenvio_con_el_hilo_del_reenviado(self):
         vistos = []
 
         def mira(op, b, opc):
@@ -812,7 +828,10 @@ class TestHiloEnThunderbird(Base):
 
         politicas.registrar(types.SimpleNamespace(despues_de_armar=mira))
         self.ad.reenviar(self.id_de("Re: Cotización 77"), "dario@ejemplo.test", "Va.", draft=True)
-        self.assertEqual(vistos, [None, None])
+        self.assertEqual(vistos, [self.padre, self.padre])
+        (msg,) = self.borradores()                    # lo que guardó «Thunderbird» coincide: no se reescribe
+        self.assertEqual((str(msg["In-Reply-To"]), str(msg["References"])), (self.padre, self.padre))
+        self.assertEqual(self.tb.pedidos("importar"), [])
 
 
 class TestArbolYHuellas(Base):

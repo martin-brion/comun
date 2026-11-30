@@ -170,12 +170,19 @@ def hilo_de_la_redaccion(detalles, operacion):
 
     En una respuesta: In-Reply-To es el `Message-ID` del mensaje respondido, y References son las References del
     respondido (o su In-Reply-To, si no trae References: Thunderbird arma así el hilo de su base) más su `Message-ID`
-    (RFC 5322 §3.6.4). Un mail nuevo no tiene. Un reenvío tampoco, hasta que la prueba en un Thunderbird real diga
-    otra cosa (README, «Cómo se comprueba Thunderbird»). `relatedHeaders` lo trae el complemento (`redactar`)."""
+    (RFC 5322 §3.6.4). En un reenvío, las dos son el `Message-ID` del reenviado: así las guarda Thunderbird 161
+    (medido en real, README «Cómo se comprueba Thunderbird»). Un mail nuevo no tiene. Las References largas no se
+    recortan: Thunderbird las recorta al guardar según el largo de la cabecera. `relatedHeaders` lo trae el
+    complemento (`redactar`)."""
     hilo = {EN_RESPUESTA_A: None, REFERENCIAS: None}
     rel = detalles.get("relatedHeaders") or {}
-    es_respuesta = detalles.get("type") == "reply" if detalles.get("type") else operacion == "responder"
-    if not es_respuesta:
+    tipo = detalles.get("type") or {"responder": "reply", "reenviar": "forward"}.get(operacion)
+    if tipo == "forward":
+        mid = _con_angulos(rel.get("messageId"))
+        if mid:
+            hilo[EN_RESPUESTA_A] = hilo[REFERENCIAS] = mid
+        return hilo
+    if tipo != "reply":
         return hilo
     mid = _con_angulos(rel.get("messageId"))
     previas = _ids(rel.get("references")) or _ids(rel.get("inReplyTo"))[:1]

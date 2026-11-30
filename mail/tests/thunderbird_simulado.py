@@ -368,7 +368,12 @@ class ThunderbirdSimulado:
         m["Date"] = email.utils.format_datetime(datetime(2026, 11, 28, 12, 0).astimezone())
         if d.get("replyTo"):
             m["Reply-To"] = ", ".join(d["replyTo"])
-        if r["original"] and r["tipo"] != "reenviar":
+        if r["original"] and r["tipo"] == "reenviar":
+            # Como Thunderbird 161 (medido en real): un reenvío guarda el Message-ID del reenviado en las dos.
+            mid = self._hilo_original(r["original"]["id"])["messageId"].strip()
+            if mid:
+                m["In-Reply-To"] = m["References"] = mid
+        elif r["original"]:
             mid, refs = self._hilo_de_respuesta(r["original"]["id"])
             if mid:
                 m["In-Reply-To"] = mid

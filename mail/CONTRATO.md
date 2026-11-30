@@ -396,7 +396,9 @@ no se comprobó.
   - `PropertyAccessor`, solo para In-Reply-To (`…/proptag/0x1042001F`) y References (`…/proptag/0x1039001F`), con la
     URL entera o la `proptag` sola. Los valores son los del borrador, no los del mensaje respondido: en una respuesta,
     In-Reply-To es el `Message-ID` del respondido y References son las References del respondido (o su In-Reply-To, si
-    no trae) más su `Message-ID` (RFC 5322 §3.6.4). Un mail nuevo y un reenvío no tienen. `GetProperty` lanza
+    no trae) más su `Message-ID` (RFC 5322 §3.6.4). En un reenvío, las dos son el `Message-ID` del reenviado (así las
+    guarda Thunderbird). Un mail nuevo no tiene. Las References largas van enteras: Thunderbird las recorta al guardar
+    según el largo de la cabecera, así que el borrador guardado puede traer menos ids que `GetProperty`. `GetProperty` lanza
     `PropiedadInexistente` si no hay valor, como el `MailItem`; `SetProperty` y `DeleteProperty` cambian el valor, que
     se escribe en el borrador guardado (arriba). Otra `proptag` lanza `PropiedadNoSoportada`.
 
