@@ -551,6 +551,12 @@ Plugins `outlook` y `pst`.
 | `log` | str | — | El log de la corrida, del que salen las últimas líneas |
 | `estado` | str | — | El estado de la ingesta (`estado_ingesta.json`, §5.10) |
 
+#### [consulta]
+
+| Clave | Tipo | Defecto | Qué es |
+|---|---|---|---|
+| `raiz` | str | — | La raíz del archivo que consulta `consultar` si no se pasa `--raiz` (es `consulta.RAIZ_DEFAULT`). Puede diferir de `almacen.raiz`: la consulta corre en las PC, con la ruta UNC; el servicio, con el montaje |
+
 #### [textos]
 
 Los textos que una instalación ve distintos de los genéricos: ayudas de opciones, avisos, mensajes de error, partes

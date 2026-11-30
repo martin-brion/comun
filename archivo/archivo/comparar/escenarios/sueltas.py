@@ -70,7 +70,7 @@ resultado = r
 
 VARIAS = SALIDA + '''
 import email, email.policy, errno, os, sqlite3, stat, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__import__("ingerir").__file__)), "parser"))
+sys.path.insert(0, os.path.join(modulos, "parser"))
 import ingerir, pst_copiar, reemplazar, rtf_cuerpo, vistas, consulta
 r = {}
 r["err"] = [ingerir._err(OSError(errno.ENOENT, "x")), ingerir._err(OSError(9999, "y")), ingerir._err(PermissionError(errno.EACCES, "z"))]

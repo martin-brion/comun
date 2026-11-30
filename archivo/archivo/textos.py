@@ -35,12 +35,27 @@ TEXTOS = {
     "ingesta_viva.ayuda_produccion": "ACE colectiva y vistas de producción (default: piloto en sombra)",
     "ingesta_viva.ayuda_store_mantenimiento": "raíz del archivo (UNC en la PC, montaje en el servidor)",
     "ingesta_viva.aviso_huecos": "metadatos: {n} hueco(s) declarado(s) por quien escribe los metadatos",
+    "ingesta_viva.ayuda_clasificacion": "default: la de la configuración (clasificacion.ruta)",
     # vistas
     "vistas.ayuda_publicar": "raíz UNC del archivo donde copiar los shards nuevos",
     "vistas.ayuda_padron": "padron_correo.json (lo arma la instalación)",
+    # baja, verificar y reemplazar
+    "baja.ayuda_raiz": "raíz del store",
+    "baja.fuera_del_fileserver": ("== fuera del store (pendiente aparte): la casilla de captura, el lote .tar y la "
+                                  "bitácora del servicio"),
+    "verificar.ayuda_raiz": "raíz del store",
+    "verificar.sin_doble": ("verificar.py: {como!r} no tiene doble en el padrón -- no hay identidad de prueba con la "
+                            "que correr esto para esa persona"),
+    "reemplazar.ayuda_store": "raíz del store (UNC; local solo en ensayo con --permitir-store-local)",
     # captura
     "captura.sin_credenciales": "[{prefijo}] sin credenciales de {casilla} en el gestor de secretos",
     "captura.aviso_sin_metadatos": "¿está parado lo que escribe los metadatos?",
+    "captura.ayuda_casilla": "direccion de la casilla de archivo",
+    "captura.ayuda_bitacora": "ingesta.sqlite de la ingesta viva (nucleo/bitacora.py)",
+    "captura.ayuda_store": "raiz del archivo (UNC o montaje CIFS)",
+    "captura.ayuda_cred": "prefijo de los secretos (default: el que da el proveedor de captura)",
+    # consultar
+    "consultar.ayuda_raiz": "raíz del archivo (UNC o montaje)",
     # aviso
     "aviso.avisa_el_monitor": "la corrida falló; avisa el monitor en su próxima vuelta ({motivo})",
     "aviso.ya_aviso": "la corrida falló; el monitor no está mirando ({motivo}) y el aviso de hoy ya salió",
@@ -72,6 +87,11 @@ TEXTOS = {
                                            "sustituye la regeneración"),
     "pst_copiar.ayuda_cerrar_automatico": ("registra cierre automático con dispensa explícita de la regeneración "
                                            "(ensayo por defecto)"),
+    "pst_copiar.borrar_fuera_de_base": "solo se borran copias transitorias directamente bajo la carpeta de lotes",
+    "pst_copiar.gates_cierre": ("gates  : cierre automático con dispensa {estado} · regeneración y muestreo no "
+                                "repetidos"),
+    # foto_remota
+    "foto_remota.preparar_ensayo": "ENSAYO: nada escrito. Repetir con --aplicar (con el OK de quien aprueba).",
     # reconstruir
     "reconstruir.aprobar_ensayo": ("ENSAYO: no se escribió nada. Con el OK humano sobre el archivo regenerado: "
                                    "repetir con --aprobado-por <iniciales>."),

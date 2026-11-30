@@ -8,7 +8,7 @@ PREPARAR = r'''
 import base64, email, email.policy, hashlib, io, json, os, sys, tarfile
 import ingerir
 from comun import modelo
-AQUI = os.path.dirname(os.path.abspath(ingerir.__file__))
+AQUI = modulos
 sys.path.insert(0, os.path.join(AQUI, "parser"))
 import rtf_cuerpo
 
