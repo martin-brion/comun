@@ -163,3 +163,10 @@ Estados: `idea → en evaluación → aprobada → en curso → hecha / descarta
   controla. El dueño aprobó corregirlo en la versión siguiente.
 - **Plan:** en `archivo` 0.1.0-dev.2, la baja sale con el mismo mensaje y el mismo código que la ingesta ante una raíz
   inválida. Prueba con una carpeta local homónima. El cambio se anota en el pedido de la entrega (lo ve quien la usa).
+
+### 17 · compuerta: caracteres invisibles
+- **Problema:** la compuerta revisa nombres, pero no caracteres invisibles (de ancho cero o espacios fuera de lo
+  común). Pueden llegar con código copiado de otro lado y viajarían en cada entrega sin que nadie los vea.
+- **Propuesta:** `scripts/test.sh` los rechaza en todo el repo, sin excepciones, y una prueba planta uno y espera el
+  rechazo.
+- **Plan:** S. Lo dispara el dueño, antes de traer código de una copia que no sea la suya.
