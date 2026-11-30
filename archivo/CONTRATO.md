@@ -275,11 +275,14 @@ archivo de datos de otro equipo del dominio).
 | `restaurar` | `restaurar` | `(arbol, opciones, progreso=print) -> dict` | El registro del destino (para `outlook`, `pst.json`, §5.14) | Escribe solo en el destino de la restauración, con relectura y conteo por carpeta |
 | `huellas` | `huellas` | `(referencia, opciones, progreso=print) -> dict` | Las huellas del cliente (§5.15) | Solo lectura, sobre una copia si el cliente modifica lo que abre |
 | `limpiar` | `restaurar` | `(opciones) -> dict` | | Vacía lo efímero que usó la restauración |
-| `verbos` | — | `dict[str, (armar_parser, correr)]` | Verbos propios que el motor suma a `reconstruir` (`outlook`: `pst`, `imap`) | El motor tiene el orden de los subverbos escrito en código, con un lugar reservado para cada verbo de destino conocido: `arbol`, `pst`, `comparar`, `excepciones`, `esperado`, `aprobar`, `imap`. Un verbo de destino sin lugar reservado va al final. Así `--help` y `usage` salen en el mismo orden que hoy |
+| `verbos` | — | `dict[str, (armar_parser, correr)]` | Verbos propios que el motor suma a `reconstruir` (`outlook`: `pst`, `imap`; `thunderbird`: `thunderbird`) | El motor tiene el orden de los subverbos escrito en código, con un lugar reservado para cada verbo de destino conocido: `arbol`, `pst`, `comparar`, `excepciones`, `esperado`, `aprobar`, `imap`. Un verbo de destino sin lugar reservado va al final. Así `--help` y `usage` salen en el mismo orden que hoy |
 | `capacidades` | — | `frozenset[str]` | `{"restaurar", "huellas"}` o un subconjunto | |
 
 Plugins: `outlook` (un archivo de datos nuevo armado por un IMAP local efímero y un perfil aparte), `thunderbird`
-(`mail importar`; las huellas, `mail huellas`) y `eml` (el árbol solo: `capacidades` vacías, `verbos` vacío, `origen_huellas = ""`; sin `huellas`, no habilita
+(`reconstruir thunderbird` restaura con `mail importar` a una casilla del Thunderbird de quien lo corre, ensayo por
+defecto, y deja `thunderbird.json`, §5.14; las huellas son las de `mail huellas` de esa casilla, con las carpetas
+traducidas a los nombres del árbol; `origen_huellas = "thunderbird"`; en `comparar` y `aprobar`, `--pst` es el
+`thunderbird.json`) y `eml` (el árbol solo: `capacidades` vacías, `verbos` vacío, `origen_huellas = ""`; sin `huellas`, no habilita
 `aprobar`, que sale con `NoAplica`).
 
 #### `archivo.comparacion/1`: lo que difiere sin ser pérdida
@@ -295,7 +298,10 @@ Plugins: `outlook` (un archivo de datos nuevo armado por un IMAP local efímero 
 | `cuerpo_ratio`, `cuerpo_dif_min` | `float`, `int` | Cuándo dos largos de cuerpo son «muy distintos» | |
 
 Plugins: `outlook` (TNEF, convocatorias, avisos de entrega, lo que deja `readpst`, carpetas por defecto) y
-`thunderbird`.
+`thunderbird` (sin reglas propias: Thunderbird guarda el `.eml` tal cual y las dos huellas salen del mismo cálculo,
+así que toda diferencia en asunto, fecha, remitente, destinatarios, adjuntos o cuerpo es un desvío; enviado y sin
+enviar no se comparan, porque Thunderbird los deduce de la carpeta y no del mensaje; las carpetas por defecto las
+marca `mail huellas`).
 
 #### `archivo.aviso/1`: avisar que una corrida falló
 
@@ -794,12 +800,17 @@ Windows). `esperado.json` lleva por ítem la huella del `.eml`: `message_id`, `f
 `cuerpos_adjuntos` y, si hacen falta, `asunto_convocatoria_sha1`, `para_invalidas`, `organizadores_calendario`,
 `cuerpos_alternativos`, `fecha_offset_abreviado`.
 
-### 5.14 Registro del destino `outlook` (`pst.json`)
+### 5.14 Registros de los destinos (`pst.json`, `thunderbird.json`)
 
 El de la herramienta en uso: `ok`, `error`, `generado`, `arbol`, `pst {archivo, bytes, sha256, version}`,
 `imap {host, puerto, raiz, loopback, servidor}`, `sanear_destinatarios`, `sanear_convocatorias`, `imap_vaciado`,
 `subida`, `sync`, `acomodo`, `conteo`, `outlook {perfil, abierto_por_mi, perfil_previo, reabierto, dialogos_clave}`,
 `tiempos`.
+
+Del destino `thunderbird` (`thunderbird.json`, en la carpeta del árbol): `ok`, `aplicar`, `generado`, `arbol`,
+`cuenta`, `raiz` (los niveles bajo la raíz de la casilla) y `importar` (el informe de `mail importar --json`: por
+carpeta, sus `niveles` del árbol, `especial` y `destino`). `huellas` lo lee para traducir las carpetas de Thunderbird
+a las del árbol: `∕` vuelve a `/` y la carpeta especial a la que se fusionó una del árbol vuelve a su nombre.
 
 ### 5.15 Huellas, comparación, excepciones y aprobación
 
@@ -831,7 +842,7 @@ escribir se vuelve a leer y se compara.
 | `pst-copiar copiar` | Dice qué copiaría | Copia con hash en una pasada | Relee el destino; origen intacto |
 | `pst-copiar borrar` | Valida cuadre, aprobación y cierre | Borra la copia cruda | Relectura del borrado |
 | `foto-remota` | `ensayo` | `aplicar` / `preparar` / `terminar` | Hash y relectura |
-| `reconstruir` (destino) | `--ensayo` | Restaura al cliente | Conteo por carpeta; SHA-256 con el cliente cerrado |
+| `reconstruir` (destino) | `pst --ensayo`; `thunderbird` sin `--aplicar` | Restaura al cliente | Conteo por carpeta; SHA-256 con el cliente cerrado (`pst`); el conteo releído de `mail importar` (`thunderbird`) |
 | `reconstruir aprobar` | — | Escribe la aprobación | Rehúsa si cambió algo de lo atado |
 
 Un lote se ingiere bajo el lock. Una corrida cortada se reanuda desde su diario. La ACE de una carpeta nueva se pone
