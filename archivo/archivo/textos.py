@@ -96,6 +96,28 @@ TEXTOS = {
     "reconstruir.aprobar_ensayo": ("ENSAYO: no se escribió nada. Con el OK humano sobre el archivo regenerado: "
                                    "repetir con --aprobado-por <iniciales>."),
     "reconstruir.ayuda_pst": "árbol -> PST nuevo (IMAP local + Outlook perfil {perfil}) -> pst.json",
+    "reconstruir.ayuda_store": "raíz del archivo (UNC o local) para leer los .eml",
+    "reconstruir.ayuda_censo": "censo_outlook.json (mail arbol): uno en modo lote; opcional y repetible en --sam",
+    "reconstruir.ayuda_clasificacion": ("clasificacion.json (carpetas de Enviados; default: la de la configuración, "
+                                        "clasificacion.ruta)"),
+    "reconstruir.ayuda_huellas": "huellas ya tomadas (`mail huellas --json`) en vez de pedírselas al cliente: no aprueba",
+    "reconstruir.ayuda_excepciones": ("excepciones.json: desvíos que quien aprueba acepta uno por uno (solo cuentan "
+                                      "las filas con aprobado_por); `aprobar` ata su SHA-256"),
+    "reconstruir.huellas_sin_cuerpo": ("{n} ítem(s) de las huellas del PST sin huella del cuerpo (un cliente anterior): "
+                                       "volver a tomarlas"),
+    "reconstruir.nombre_imap": "IMAP local",
+    "reconstruir.ayuda_cred_imap": "prefijo de los secretos (PREFIJO_USER / PREFIJO_PASS) para otro IMAP",
+    "reconstruir.ayuda_imap": "el IMAP local efímero: levantar | estado | vaciar | detener",
+    # imap_local (plugin outlook)
+    "imap_local.el_servidor": "el IMAP local de la regeneración",
+    "imap_local.con_credencial": "(y --cred-imap con la credencial del gestor de secretos)",
+    "imap_local.remoto_sin_credencial": ("un IMAP que no es el local de la regeneración necesita --cred-imap PREFIJO "
+                                         "(secretos PREFIJO_USER / PREFIJO_PASS)"),
+    "imap_local.sin_credenciales": "[{cred}] sin credenciales en el gestor de secretos",
+    "imap_local.sin_usuario": "no pude crear el usuario/buzón de la regeneración: {error}",
+    # outlook_regen (plugin outlook)
+    "outlook_regen.importar_perfil": "`outlook.exe /importprf <el .prf armado>`",
+    "outlook_regen.perfil_importado": "(¿perfil {perfil} importado del .prf armado?)",
 }
 
 

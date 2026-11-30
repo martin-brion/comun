@@ -533,6 +533,9 @@ Plugins `outlook` y `pst`.
 | `proceso` | str | `"OUTLOOK"` | El nombre del proceso del cliente (`fuente.cliente_abierto`) |
 | `imap_efimero.distro` | str | — | La distribución de WSL del IMAP efímero |
 | `imap_efimero.raiz` | str | `"/srv/regenerado"` | La carpeta del IMAP efímero dentro de esa distribución |
+| `imap_efimero.nombre` | str | `"regenerado"` | El nombre de la instancia del IMAP efímero: su conf (`/etc/dovecot/<nombre>.conf`), su carpeta de ejecución, sus logs y sus keepalives |
+| `imap_efimero.usuario_sistema` | str | `"regenerado"` | El usuario de sistema dueño del buzón del IMAP efímero |
+| `nombre_cuenta` | str | `"Archivo regenerado"` | El nombre visible de la cuenta IMAP del perfil aparte (`AccountName`, `DisplayName` del `.prf`) |
 | `pc.carpeta_foto` | str | `"C:\\ProgramData\\archivo\\foto"` | Carpeta privada de la foto en el otro equipo |
 | `pc.tarea_carpeta` | str | `"\\archivo\\"` | La carpeta del programador de tareas |
 | `pc.tarea_prefijo` | str | `"archivo-foto-"` | El prefijo de la tarea de la foto |
