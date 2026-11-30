@@ -58,6 +58,12 @@ def _argv(op, args, propios):
     return contrato.validar_argv(args, list(op["reservados"]) + list(propios))
 
 
+def _declarado(op):
+    """Lo que la operación del catálogo declara que recibe el script en el ejecutor aislado; None = como el catálogo del
+    motor (el par de Odoo de la persona, los destinos de la instancia, ninguna variable)."""
+    return {"credenciales": op["credenciales"], "destinos": op["destinos"], "entorno": op["entorno"]}
+
+
 # ------------------------------------------------------------------------------------------------------- resultado
 def _recortar(valor):
     """Achica a la mitad el texto `salida` más largo del resultado (arriba o en un paso). False si no queda qué achicar."""
@@ -99,7 +105,7 @@ async def lote_a_script(ctx, args):
     carpeta, filas = await lote.preparar_carpeta(ctx, args["lote_id"])
     rc, salida = await motor.correr_script(ctx, repo, script, catalogo.argv_base(op, argv)
                                            + ["--lote", args["lote_id"], "--carpeta", str(carpeta)], False,
-                                           op["dependencias"])
+                                           op["dependencias"], **_declarado(op))
     motor.auditar("script_lote", ctx, operacion=op["nombre"], lote=args["lote_id"], archivos=len(filas), rc=rc)
     return {"rc": rc, "salida": salida[-SALIDA_MAX:], "archivos": filas, "carpeta": str(carpeta),
             "nota": "Fue un ensayo del script de lotes. El efecto se aplica con la operación de escritura del catálogo y "
@@ -346,10 +352,11 @@ async def aplicar_operacion(ctx, args):
         op = p["op"]
         try:
             if op["aplicar"] == "--apply":
-                rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"], True, op["dependencias"])
+                rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"], True, op["dependencias"],
+                                                       **_declarado(op))
             else:
                 rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"] + [op["aplicar"]], False,
-                                                       op["dependencias"])
+                                                       op["dependencias"], **_declarado(op))
         except motor.NoDisponible as exc:          # no llegó a correr: el motor dice por qué
             motor.auditar("script_operacion", ctx, operacion=op["nombre"], paso=n, de=len(pasos), rc=None,
                           huella=p["huella"][:16])

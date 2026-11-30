@@ -78,6 +78,7 @@ def valor(flag):
     return args[args.index(flag) + 1]
 print("argv=" + json.dumps(args))
 print("cred=" + secreto("ODOO_LOGIN"))
+print("salida_dir=" + os.environ.get("SALIDA_DIR", ""))
 if "--fallar" in args:
     print("se cortó a mitad"); sys.exit(3)
 if "--out" in args:
@@ -102,7 +103,9 @@ else:
     print(json.dumps({"corregir": ["--id", "7"]}))
 '''
 
-BOT_JSON = {"schema": 1, "scripts": {"registro.py": {"aplicar": "--aplicar", "reservados": ["--enviar"]},
+BOT_JSON = {"schema": 1, "scripts": {"registro.py": {"aplicar": "--aplicar", "reservados": ["--enviar"],
+                                                     "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"],
+                                                     "entorno": {"SALIDA_DIR": "salida"}},
                                      "otro.py": {"aplicar": "--apply"}}}
 RUTA = "apps/local/registro/registro.py"
 OPERACIONES = {
@@ -294,6 +297,37 @@ class EjecutorRealTest(_Banco):
         r = await self.tool("script_ensayar", {**self.ARGS, "args": ["--spec", "/etc/passwd"]})
         self.assertTrue(r.get("is_error"))
         self.assertIn("fuera de tu workspace", self.texto(r))               # (b) el motor confina las rutas
+
+    async def test_lo_no_declarado_no_existe_y_el_entorno_apunta_al_turno(self):
+        r = await self.tool("script_ensayar", {"repo": "repo-a", "script": "apps/local/registro/otro.py", "args": []})
+        self.assertFalse(r.get("is_error"), self.texto(r))
+        salida = json.loads(self.texto(r))["salida"]
+        self.assertIn("cred=\n", salida)                                    # otro.py no declara credenciales: ninguna
+        self.assertIn("salida_dir=\n", salida)                              # ni variables
+        r = await self.tool("script_ensayar", self.ARGS)
+        salida = json.loads(self.texto(r))["salida"]
+        self.assertIn("cred=ana.prueba", salida)
+        self.assertIn(f"salida_dir={Path(self.ctx.trabajo_tmp) / 'salida'}", salida)   # la carpeta del turno
+
+    def declarar(self, **extra):
+        repo = workspace.user_root(LOGIN) / "repo-a"
+        bot = json.loads(json.dumps(BOT_JSON))
+        bot["scripts"]["registro.py"].update(extra)
+        (repo / "apps/local/registro/bot.json").write_text(json.dumps(bot), encoding="utf-8")
+        _git(repo, "commit", "-q", "-am", "bot.json")
+
+    async def test_un_destino_que_la_instancia_no_permite_no_corre(self):
+        self.declarar(destinos=["tablero.ejemplo.test:443"])
+        r = await self.tool("script_ensayar", self.ARGS)                    # la instancia no permite ninguno
+        self.assertTrue(r.get("is_error"))
+        self.assertIn("tablero.ejemplo.test:443", self.texto(r))
+        with patch.object(config, "SCRIPTS_DESTINOS", ["tablero.ejemplo.test:443"]):
+            r = await self.tool("script_ensayar", self.ARGS)
+        self.assertFalse(r.get("is_error"), self.texto(r))
+        self.declarar(destinos=["10.0.0.5:443"])                            # mal escrito: lo rechaza el plugin
+        r = await self.tool("script_ensayar", self.ARGS)
+        self.assertTrue(r.get("is_error"))
+        self.assertIn("no una IP", self.texto(r))
 
     async def test_apagado_no_corre(self):
         self.config["ejecutor"]["habilitado"] = False
@@ -540,7 +574,25 @@ open(archivo, "w", encoding="utf-8").write(json.dumps({"avisos": [{"clave": "c1"
 
 
 class ServicioRealTest(_Banco):
-    """Las tareas de fondo con la identidad de servicio del motor (bot.servicio, 0.6.36). Con un motor sin ella, rehúsan."""
+    """Las tareas de fondo con la identidad de servicio del motor (bot.servicio, 0.6.36). Con un motor sin ella, rehúsan.
+    Sin el ejecutor aislado (SCRIPTS_SOCKET) el motor no las corre; acá corren como el bot, con TAREAS_SIN_AISLAR, que es
+    el OK expreso de quien opera una instancia de prueba (scripts_gateway/README.md)."""
+
+    def setUp(self):
+        super().setUp()
+        if hasattr(config, "TAREAS_SIN_AISLAR"):
+            p = patch.object(config, "TAREAS_SIN_AISLAR", True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    @unittest.skipUnless(hasattr(config, "TAREAS_SIN_AISLAR"), "el motor no trae el ejecutor aislado")
+    async def test_sin_ejecutor_aislado_ni_ok_expreso_no_corre(self):
+        self.baseline(["--pendientes"])
+        with patch.object(config, "TAREAS_SIN_AISLAR", False), patch.object(config, "SCRIPTS_SOCKET", ""):
+            with self.assertLogs("scripts_kb.fondo", "WARNING") as registro:
+                await self.sondeo(["--pendientes"]).consultar()
+        self.assertEqual(self.publicado, [])
+        self.assertTrue(any("ejecutor aislado" in r for r in registro.output), registro.output)
 
     @unittest.skipIf(TIENE_SERVICIO, "el motor trae bot.servicio")
     async def test_sin_identidad_de_servicio_rehusa(self):

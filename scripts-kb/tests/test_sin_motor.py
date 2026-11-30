@@ -55,8 +55,13 @@ class EjecutorTest(unittest.TestCase):
         self.corridas, self.aprobado, self.nominal = [], "", True
         self.ctx = NS(user=NS(login="ana"), canal="matrix")
 
-        async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
+        self.declarados = []
+
+        async def correr_script(ctx, repo, script, argv, aplicar, deps=(), credenciales=None, destinos=None,
+                                entorno=None):
             self.corridas.append((repo, script, list(argv), aplicar))
+            self.declarados.append({"deps": list(deps), "credenciales": credenciales, "destinos": destinos,
+                                    "entorno": entorno})
             return self.rc, "salida del script"
 
         async def sincronizar(ctx, repo):
@@ -145,6 +150,43 @@ class EjecutorTest(unittest.TestCase):
         (self.toolbelt / "README.md").write_text("**Canal:** ambos · **Aplicar:** --aplicar\n", encoding="utf-8")
         with self.assertRaises(contrato.ContratoError):                       # un README no habilita nada
             correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertEqual(self.corridas, [])
+
+    def test_lo_no_declarado_no_existe(self):
+        # lee.py no declara nada: ninguna credencial, ningún destino (ni el Odoo), ninguna variable, ninguna dependencia.
+        correr(ejecutor.ensayar(self.ctx, self.de("lee.py")))
+        self.assertEqual(self.declarados[-1], {"deps": [], "credenciales": [], "destinos": [], "entorno": None})
+
+    def test_lo_que_declara_el_bot_json_llega_al_motor(self):
+        self.declarar(**{"demo.py": {"aplicar": "--aplicar", "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY", "ODOO_URL"],
+                                     "dependencias": ["repo-b"], "destinos": ["tablero.ejemplo.test:443"],
+                                     "entorno": {"SALIDA_DIR": "salida", "TRABAJO": ""}}})
+        correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertEqual(self.declarados[-1], {"deps": ["repo-b"], "credenciales": ["ODOO_API_KEY", "ODOO_LOGIN"],
+                                               "destinos": ["tablero.ejemplo.test:443"],
+                                               "entorno": {"SALIDA_DIR": "salida", "TRABAJO": ""}})
+        self.assertIn("repo-b", self.sincronizados)                         # la dependencia, al día antes de medir
+        self.aprobado = correr(ejecutor.huella(self.ctx, self.args))
+        correr(ejecutor.aplicar(self.ctx, self.args))
+        self.assertEqual(self.declarados[-1]["destinos"], ["tablero.ejemplo.test:443"])   # también al aplicar
+
+    def test_una_declaracion_que_no_vale_no_corre_con_un_texto_claro(self):
+        for clave, valor, texto in (("destinos", ["10.0.0.5:8069"], "no una IP"),
+                                    ("destinos", ["tablero.ejemplo.test"], "nombre:puerto"),
+                                    ("destinos", "tablero.ejemplo.test:443", "lista"),
+                                    ("entorno", {"HOME": ""}, "la fija el motor"),
+                                    ("entorno", {"LC_ALL": ""}, "la fija el motor"),
+                                    ("entorno", {"SERVICIO_TOKEN": ""}, "nombre de credencial"),
+                                    ("entorno", {"RUTA_FILE": ""}, "nombre de credencial"),
+                                    ("entorno", {"SALIDA": "../../etc"}, "sin «..»"),
+                                    ("entorno", {"SALIDA": "a\\b"}, "sin «..»"),
+                                    ("entorno", {"SALIDA": 7}, "sin «..»"),
+                                    ("dependencias", ["../repo-z"], "dependencias"),
+                                    ("otra", 1, "no declara que corra")):
+            self.declarar(**{"demo.py": {"aplicar": "--aplicar", clave: valor}})
+            with self.assertRaises(contrato.ContratoError, msg=(clave, valor)) as cm:
+                correr(ejecutor.ensayar(self.ctx, self.args))
+            self.assertIn(texto, str(cm.exception), msg=(clave, valor))
         self.assertEqual(self.corridas, [])
 
     def test_clave_que_el_bot_no_entrega(self):

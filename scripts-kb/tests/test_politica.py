@@ -160,8 +160,10 @@ class ContratoTest(unittest.TestCase):
         texto = contrato_json(**{"x.py": {"aplicar": "--aplicar", "reservados": ["--send"], "credenciales": ["ODOO_LOGIN"]},
                                  "lee.py": {"aplicar": None}, "publica.py": {"aplicar": "siempre"}})
         self.assertEqual(c.leer_contrato(texto, "x.py"),
-                         {"aplicar": "--aplicar", "reservados": ["--send"], "credenciales": ["ODOO_LOGIN"]})
-        self.assertEqual(c.leer_contrato(texto, "lee.py"), {"aplicar": None, "reservados": [], "credenciales": []})
+                         {"aplicar": "--aplicar", "reservados": ["--send"], "credenciales": ["ODOO_LOGIN"],
+                          "dependencias": [], "destinos": [], "entorno": {}})
+        self.assertEqual(c.leer_contrato(texto, "lee.py"), {"aplicar": None, "reservados": [], "credenciales": [],
+                                                            "dependencias": [], "destinos": [], "entorno": {}})
         self.assertEqual(c.leer_contrato(texto, "publica.py")["aplicar"], "siempre")
 
     def test_un_script_no_listado_no_corre(self):
@@ -379,6 +381,23 @@ class TareasTest(unittest.TestCase):
         self.assertEqual((corren, rechazadas), ([], [("repo-b", "declaración ilegible")]))
         self.assertEqual(t.planificar({"repo-b": {}}, APROB, SALAS), ([], []))  # sin archivo: nada declarado
 
+    def test_la_aprobacion_da_destinos_y_entorno_y_van_en_la_tarea(self):
+        corren, _ = t.planificar(DECL, APROB, SALAS)
+        self.assertEqual((corren[0]["destinos"], corren[0]["entorno"]), ([], {}))          # lo no aprobado no existe
+        a = copia(APROB)
+        a["repo-b/seguimiento"].update(destinos=["tablero.ejemplo.test:443"], entorno={"SALIDA_DIR": "salida"})
+        corren, rechazadas = t.planificar(DECL, a, SALAS)
+        self.assertEqual(rechazadas, [])
+        self.assertEqual((corren[0]["destinos"], corren[0]["entorno"]),
+                         (["tablero.ejemplo.test:443"], {"SALIDA_DIR": "salida"}))
+        for campo, valor in (("destinos", ["10.0.0.5:443"]), ("destinos", "tablero.ejemplo.test:443"),
+                             ("entorno", {"PATH": ""}), ("entorno", {"X": "../y"}), ("entorno", ["X"])):
+            a = copia(APROB)
+            a["repo-b/seguimiento"][campo] = valor
+            corren, rechazadas = t.planificar(DECL, a, SALAS)
+            self.assertEqual(corren, [], msg=(campo, valor))
+            self.assertIn(campo, rechazadas[0][1], msg=(campo, valor))
+
     def test_el_kb_no_baja_del_intervalo_minimo(self):
         d = copia(DECL)
         d["repo-b"]["seguimiento"]["cada_min"] = 1
@@ -584,6 +603,8 @@ class EjemplosTest(unittest.TestCase):
         self.assertEqual(cat.operacion(cfg, "cargar")["corrige"]["deshacer"], "anular")
         texto = (BASE / "ejemplo" / "bot.json").read_text(encoding="utf-8")
         self.assertEqual(c.leer_contrato(texto, "publicar.py")["aplicar"], "siempre")
+        for nombre in json.loads(texto)["scripts"]:                    # cada script del ejemplo vale entero
+            c.leer_contrato(texto, nombre)
 
 
 class SalaTest(unittest.TestCase):

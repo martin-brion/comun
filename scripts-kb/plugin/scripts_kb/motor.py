@@ -11,6 +11,7 @@ Las importaciones del motor son diferidas para que el paquete cargue aunque falt
 al usarlo, no al importar. Las pruebas sin motor reemplazan estas funciones; las pruebas contra el motor real las usan.
 """
 import hashlib
+import inspect
 import mimetypes
 import os
 from pathlib import Path
@@ -58,11 +59,20 @@ def repos_de(ctx):
                   if p.is_dir() and not p.name.startswith(".") and (p / ".git").exists() and config.repo_conocido(p.name))
 
 
-async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
-    """Corre un script del KB desde el clon de la persona, con su credencial de Odoo. Devuelve (rc, salida).
+_DECLARA = ("credenciales", "destinos", "entorno")
 
-    PÚBLICA: `broker.ejecutar_toolbelt(ctx, repo, rel, argv, aplicar, deps=, al_correr=)` (bot/plugins.py la nombra
-    entre las funciones públicas de los motores). Probado contra el motor (CONTRATO.md §8):
+
+async def correr_script(ctx, repo, script, argv, aplicar, deps=(), credenciales=None, destinos=None, entorno=None):
+    """Corre un script del KB desde el clon de la persona. Devuelve (rc, salida).
+
+    PÚBLICA: `broker.ejecutar_toolbelt(ctx, repo, rel, argv, aplicar, deps=, al_correr=, credenciales=, destinos=,
+    entorno=)` (bot/plugins.py la nombra entre las funciones públicas de los motores; los tres últimos, desde la 0.6.36,
+    scripts_gateway/README.md). Con el ejecutor aislado del motor, el script ve su repo y sus `deps` de solo lectura, la
+    carpeta del turno y solo lo declarado: `credenciales` (None = el par de Odoo de la persona, como el catálogo del
+    núcleo; una lista = solo esas), `destinos` (None = los de la instancia; una lista = esos y el Odoo de la instancia si
+    lleva su credencial) y `entorno` ({NOMBRE: subcarpeta del turno}). HOME y TMPDIR son propios de cada corrida. Un motor
+    anterior a la 0.6.36 no acepta esas declaraciones: con alguna, NoDisponible (no corre sin lo que pidió).
+    Probado contra el motor (CONTRATO.md §8):
     (a) no exige que el script esté en el catálogo: corre cualquier ruta del clon; la política de qué corre es nuestra
         (contrato.py);
     (b) antes de correr sincroniza el repo y sus `deps` (árbol limpio o no corre), exige sesión de nivel 1, el servicio
@@ -78,8 +88,13 @@ async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
     def al_correr(rc, salida):
         corrida.update(rc=rc, salida=salida)
 
+    declarado = {k: v for k, v in (("credenciales", credenciales), ("destinos", destinos), ("entorno", entorno))
+                 if v is not None}
+    if declarado and not all(k in inspect.signature(broker.ejecutar_toolbelt).parameters for k in _DECLARA):
+        raise NoDisponible("Este script declara credenciales, destinos o entorno y este motor no los entiende: hace "
+                           "falta el motor 0.6.36 (ejecutor aislado).")
     respuesta = await broker.ejecutar_toolbelt(ctx, repo, script, list(argv), bool(aplicar), deps=tuple(deps),
-                                               al_correr=al_correr)
+                                               al_correr=al_correr, **declarado)
     if "rc" not in corrida:
         # No llegó a correr: el motor explica por qué (repo sin sincronizar, árbol sucio, sin credencial, ruta fuera).
         raise NoDisponible(broker.texto_de(respuesta)[:600])

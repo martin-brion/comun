@@ -94,6 +94,13 @@ def _aprobacion(clave, a):
             raise TareaError(f"{clave}: {campo} es una lista de textos.")
         listas[campo] = list(valor)
     _sin_reservados(clave, listas["args"], "la aprobación (scripts_kb.json)")
+    # Lo que la tarea ve en el ejecutor aislado, además de sus credenciales y dependencias: sus destinos de red y las
+    # variables que apuntan a la carpeta de la corrida. Lo no aprobado no existe.
+    try:
+        listas["destinos"] = contrato.validar_destinos(a.get("destinos", []), f"{clave}: la aprobación")
+        listas["entorno"] = contrato.validar_entorno(a.get("entorno", {}), f"{clave}: la aprobación")
+    except contrato.ContratoError as exc:
+        raise TareaError(str(exc)) from None
     if any(p.startswith(("apps/", "/", ".")) or ".." in p.split("/") for p in listas["puede_escribir"]):
         raise TareaError(f"{clave}: una tarea no escribe bajo apps/ ni fuera del repo.")
     if any(not DOMINIO.fullmatch(d) or "." not in d for d in listas["aviso_dominios"]):
@@ -151,7 +158,8 @@ def planificar(declaradas, aprobadas, salas_de_flujo=None):
                 continue
             corren.append({"clave": clave, "repo": repo, "script": d["script"], "args": d["args"], "sala": sala,
                            "cada_min": max(d["cada_min"], a["cada_min_minimo"]), **{k: a[k] for k in (
-                               "credenciales", "dependencias", "puede_escribir", "aviso_dominios", "avisos_dia_max", "identidad")}})
+                               "credenciales", "dependencias", "destinos", "entorno", "puede_escribir", "aviso_dominios",
+                               "avisos_dia_max", "identidad")}})
     return corren, rechazadas
 
 

@@ -10,6 +10,9 @@ otro catálogo; leen la misma entrada y unas pocas claves propias que el motor i
 - `reservados_extra`   flags propios de la operación que el pedido no puede escribir (además de los del catálogo).
 - `aplicar`            el flag con que `script_operacion` aplica la operación (`--aplicar` o `--apply`), tras la tarjeta.
                        Pide `escribe: true`.
+- `credenciales`, `dependencias`, `destinos`, `entorno`: lo que recibe el script en el ejecutor aislado del motor,
+                       con las mismas reglas que en un `bot.json` (contrato.py). Sin declararlas, como el catálogo del
+                       motor: el par de Odoo de la persona, los destinos de la instancia y ninguna variable.
 - `corrige: {...}`     cómo se corrige o se deshace la operación: `{"deshacer": "<operación>", "ventana_min": N}`. La
                        corrección es otra operación aplicable del catálogo y pasa por la misma tarjeta. Una operación que
                        entrega algo o recibe material no puede declararla: lo que sale de la casa no se deshace.
@@ -19,6 +22,8 @@ Lo que el motor ya define se respeta igual: `script` (o el de arriba), `verbo` (
 `dependencias` y `reservados` del catálogo.
 """
 import re
+
+from . import contrato
 
 NOMBRE = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
 FLAG = re.compile(r"--[a-z0-9][a-z0-9-]*")
@@ -76,8 +81,17 @@ def operacion(cfg, nombre):
         raise CatalogoError(f"La operación «{nombre}» declara mal con qué flag se aplica.")
     if "corrige" in op:
         _validar_corrige(cfg, nombre, op)
+    donde = f"La operación «{nombre}»"
+    try:
+        credenciales = contrato.validar_credenciales(op["credenciales"], donde) if "credenciales" in op else None
+        propias = contrato.validar_dependencias(op.get("dependencias", []), donde, script[0])
+        destinos = contrato.validar_destinos(op["destinos"], donde) if "destinos" in op else None
+        entorno = contrato.validar_entorno(op["entorno"], donde) if "entorno" in op else None
+    except contrato.ContratoError as exc:
+        raise CatalogoError(str(exc)) from None
     return {"nombre": nombre, "repo": script[0], "script": script[1], "verbo": verbo, "escribe": escribe,
-            "dependencias": [r for r in dependencias if r != script[0]],
+            "dependencias": list(dict.fromkeys(r for r in list(dependencias) + propias if r != script[0])),
+            "credenciales": credenciales, "destinos": destinos, "entorno": entorno,
             "reservados": sorted(set(reservados) | set(extra)), "fijos": list(fijos),
             "recibe_lote": recibe_lote, "entrega": entrega, "aplicar": aplicar,
             "corrige": dict(op["corrige"]) if "corrige" in op else None}
@@ -85,7 +99,8 @@ def operacion(cfg, nombre):
 
 FLAGS_APLICAR = ("--aplicar", "--apply")
 VENTANA_MAX_MIN = 24 * 60
-CLAVES = ("entrega", "recibe_lote", "fijos", "reservados_extra", "aplicar", "corrige")
+CLAVES = ("entrega", "recibe_lote", "fijos", "reservados_extra", "aplicar", "corrige", "credenciales", "dependencias",
+          "destinos", "entorno")
 
 
 def _validar_corrige(cfg, nombre, op):

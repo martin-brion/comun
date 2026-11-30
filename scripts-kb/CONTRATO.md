@@ -3,7 +3,8 @@
 Las herramientas genéricas con que un bot corre los workflows del KB sin un plugin por circuito. Cada regla de un
 circuito vive en el toolbelt y en el workflow de su repo; el bot solo necesita correr esos scripts con la identidad de la
 persona, llevarles material del chat, entregar lo que producen y avisar lo que dejan. Probado contra el motor
-`v0.6.36` (candidata, commit `05e91a132de307f916084e6cde88eaf110f830f3`, corrida del 261129: `tests/` 118 en verde, `tests_motor/` 26 en verde y 1 salteada) y `v0.6.35` (§8); las tareas con la identidad de servicio piden la `v0.6.36`. Ejemplos exclusivamente inventados.
+`v0.6.36` (candidata, commit `59305a9b4c137990c8e29c9f3310b3a2fc037b6e`, corrida del 261129: `tests/` 125 en verde, `tests_motor/` 29 en verde y 1
+salteada) (§8). Pide la `v0.6.36`: el ejecutor aislado y la identidad de servicio. Ejemplos exclusivamente inventados.
 
 ## 1. Carga y registro
 
@@ -28,7 +29,22 @@ de su misma carpeta (ejemplo: `ejemplo/bot.json`). Lo escriben los mantenedores 
 
 - `aplicar`: `"--aplicar"` o `"--apply"` (el flag con que escribe), `null` (no escribe nunca) o `"siempre"` (escribe sin
   flag: no tiene ensayo y solo corre con tarjeta). `reservados`: todo otro flag con efecto o que elige destino.
-  `credenciales`: las claves que pide; si el bot no entrega alguna, no corre (hoy entrega solo las de Odoo de la persona).
+- **Lo que ve el script, declarado por script** (motor 0.6.36, ejecutor aislado). Lo no declarado no existe:
+
+  | Clave | Qué es | Sin declararla |
+  |---|---|---|
+  | `credenciales` | las claves que pide. Hoy el bot entrega `ODOO_LOGIN` y `ODOO_API_KEY` de la persona, por archivo (`<NOMBRE>_FILE`); `ODOO_URL`, `ODOO_DB` y `ODOO_LANG` son de la instancia y llegan siempre. Una que el bot no entrega: no corre | ninguna (el script no ve Odoo) |
+  | `dependencias` | repos hermanos de los que importa: se sincronizan y se montan de solo lectura junto a su repo | ninguna (más las de `ejecutor.dependencias` de la instancia) |
+  | `destinos` | «nombre:puerto» a los que sale por red (un nombre en minúsculas, no una IP), dentro de los que permite la instancia (`SCRIPTS_DESTINOS`); con una credencial de Odoo, el Odoo de la instancia va solo | ninguno (salvo ese Odoo) |
+  | `entorno` | `{NOMBRE: "" \| "<subcarpeta>"}`: variables que apuntan a la carpeta del turno o a una subcarpeta suya. Nunca un valor libre, ni una variable que fija el motor (`PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_*`, `PYTHON*`, `ODOO_*`…) o con nombre de credencial | ninguna |
+
+  Una declaración mal escrita (tipo, forma, una IP, `..`, una variable protegida) no corre, con un texto que dice qué
+  clave del `bot.json` está mal. Que un destino esté entre los de la instancia lo verifica el motor.
+- **Qué ve y qué no.** En el ejecutor aislado, el script ve el último commit de su repo y de sus dependencias, de solo
+  lectura y como carpetas hermanas (en la misma ruta que en el bot); la carpeta del turno, escribible (lo que deja ahí
+  vuelve); sus credenciales declaradas, una por archivo; y un entorno explícito con `HOME` y `TMPDIR` propios y
+  descartables de cada corrida. No ve `DATA_DIR`, la bóveda, los secretos del bot ni el workspace de nadie, y no sale a
+  la red salvo a sus destinos. Lo que haga en esos destinos (en Odoo) lo limitan los permisos del usuario con que corre.
 - No se habilitan, ni listados: intérpretes y lanzadores (`*shell*`, `*_run`, `run_*`, `exec*`, `*console*`), pruebas,
   `setup`, `conftest`, `__*__` y lo que vive en carpetas de archivo o de pruebas. Una subcarpeta no hereda el contrato.
 - El modelo no escribe ningún flag reservado, ni abreviado, ni con `=`, ni opciones cortas (con cualquier letra, también
@@ -48,7 +64,9 @@ de su misma carpeta (ejemplo: `ejemplo/bot.json`). Lo escriben los mantenedores 
 
 **Nace apagado y no se prende en producción sin el aislamiento de procesos de los scripts en el motor o un OK expreso
 de quien opera el bot.** El ejecutor no limita lo que hace el código de un script declarado: lo limitan quién escribe
-`apps/` y el aislamiento del proceso.
+`apps/` y el aislamiento del proceso. Ese aislamiento es el ejecutor aislado del motor 0.6.36, cuando la instancia lo
+tiene configurado (`SCRIPTS_SOCKET`); sin él, el motor corre los scripts de una persona dentro del bot, como antes, y lo
+dice en el log.
 
 ## 3. Configuración (`scripts_kb.json`)
 
@@ -60,7 +78,7 @@ Leída en cada uso. Todo apagado en `ejemplo/scripts_kb.json`. La excepción es 
 | `ejecutor` | `habilitado`, `repos` (vacío = todos los clones conocidos), `reservados`, `dependencias` | §2 |
 | `lote` | `habilitado`; `sala`: `habilitado`, `tramite`, `workflow`, `nombre_sala`, `pregunta` (false), `cierre_min` | §4 |
 | `pdf` · `mail` · `operacion` | `habilitado` | §5 · §6 · §7 |
-| `tareas` | `habilitado`, `intervalo_s` (60; mínimo 30), `aprobadas` | §10 |
+| `tareas` | `habilitado`, `intervalo_s` (60; mínimo 30), `aprobadas` (con `credenciales`, `dependencias`, `destinos` y `entorno` de cada tarea) | §10 |
 
 ## 4. Claves del catálogo (`toolbelt.json`)
 
@@ -77,6 +95,9 @@ motor ignora. Ejemplo: `ejemplo/toolbelt.json`.
 | `reservados_extra: [...]` | flags de la operación que el pedido no escribe |
 | `aplicar: "--aplicar" \| "--apply"` | `script_operacion` la aplica con ese flag, tras la tarjeta (§7); pide `escribe: true` |
 | `corrige: {...}` | cómo se corrige o se deshace, con su ventana (§7) |
+| `credenciales`, `dependencias`, `destinos`, `entorno` | lo que ve el script en el ejecutor aislado, con las mismas reglas que en un `bot.json` (§2). Sin declararlas, como el catálogo del motor: el par de Odoo de la persona, los destinos de la instancia y ninguna variable. `dependencias` se suma a las del catálogo. Las usan `script_lote` y `script_operacion`; `script_pdf` y `script_mail`, todavía no (el motor está pasando el PDF y el mail al ejecutor) |
+
+Un script de lotes que no usa Odoo declara `"credenciales": []`: así corre también para quien no tiene acceso a Odoo.
 
 Una operación con una de estas claves mal escrita no corre por ninguna de estas herramientas; al cargar, el plugin deja
 en el log cuáles son.
@@ -191,11 +212,12 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 ## 8. La costura con el motor
 
 Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por llamada. Probadas contra el motor `v0.6.36`
-(candidata, commit `05e91a132de307f916084e6cde88eaf110f830f3`, corrida del 261129: `tests/` 118 en verde, `tests_motor/` 26 en verde y 1 salteada) y `v0.6.35` (`tests_motor/`, cargador real, sin `plugins.FALLOS`):
+(candidata, commit `59305a9b4c137990c8e29c9f3310b3a2fc037b6e`, corrida del 261129: `tests/` 125 en verde, `tests_motor/` 29 en verde y 1 salteada;
+`tests_motor/` corre con el cargador real, sin `plugins.FALLOS` y sin el servicio del host del ejecutor aislado):
 
 | Función | Del motor | Clase |
 |---|---|---|
-| `correr_script` | `broker.ejecutar_toolbelt(..., deps=, al_correr=)` | PÚBLICA |
+| `correr_script` | `broker.ejecutar_toolbelt(..., deps=, al_correr=, credenciales=, destinos=, entorno=)` (los tres últimos desde la 0.6.36; con un motor anterior, una corrida que declara alguno no corre) | PÚBLICA |
 | `lote_de` | `lotes.lote_ver` | PÚBLICA |
 | `entregar_pdf` | `documentos.entregar_pdf` | PÚBLICA |
 | mail | `correo_motor.documento` (`Adaptador`, `registrar`, `preparar`) | PÚBLICA |
@@ -215,12 +237,13 @@ Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por ll
 | `publicar` (persona) | — | ESPERA AL MOTOR: aviso fijo al chat privado |
 
 Lo que se verificó del ejecutor del motor: no exige que el script esté en el catálogo; sincroniza el repo y sus
-dependencias (árbol limpio o no corre); exige nivel 1, el servicio Odoo y la credencial de Odoo de la persona aunque el
-script no use Odoo; confina las rutas de los argumentos al workspace o a la carpeta del turno; reserva solo `--apply`
+dependencias (árbol limpio o no corre); exige nivel 1, y el servicio Odoo y la credencial de Odoo de la persona solo si la
+corrida los declara (sin declarar `credenciales`, el par de Odoo, como el catálogo del núcleo); un destino que la instancia
+no permite no corre; `entorno` apunta a la carpeta del turno; confina las rutas de los argumentos al workspace o a la carpeta del turno; reserva solo `--apply`
 (lo agrega con `aplicar=True` y descarta en silencio uno que llegue en argv); un `--aplicar` llega tal cual al script.
 
-Pedidos al motor (borradores en el informe de la cosecha): aviso fijo al chat privado de una persona; aislamiento de procesos de los scripts; que el runner devuelva o fije el commit que corrió;
-leer los adjuntos del chat privado que no entraron a un lote; credenciales por operación; declarar públicas las funciones VISTA; si alguna vez reserva `--aplicar`, que lo agregue
+Pedidos al motor (borradores en el informe de la cosecha): aviso fijo al chat privado de una persona; el PDF y el mail de una operación en el ejecutor aislado (en curso); que el runner devuelva o fije el commit que corrió;
+leer los adjuntos del chat privado que no entraron a un lote; declarar públicas las funciones VISTA; si alguna vez reserva `--aplicar`, que lo agregue
 con `aplicar=True` y rechace (no descarte en silencio) el que llegue en argv; y que su prompt y `toolbelt_write`
 sigan la regla de un solo OK por flujo (hoy el prompt pide mostrar el ensayo antes y «una sola acción por
 confirmación»).
@@ -236,7 +259,9 @@ rechazados; estado del reloj en disco y tope diario; glob por tramos y renombres
 avisos plano; nombres de archivo del lote fijados por la herramienta; `--` rechazado (el flag de aplicar exacto queda
 como condición del contrato, §2).
 
-Lo que sigue abierto: el ejecutor no limita lo que hace un script declarado (aislamiento de procesos); la herramienta
+Lo que sigue abierto: sin el ejecutor aislado configurado, el ejecutor no limita lo que hace un script declarado; con
+él, no limita lo que hace en sus destinos (lo limitan los permisos del usuario); el PDF y el mail de una operación corren
+todavía dentro del bot; la herramienta
 sincroniza y valida, y el motor vuelve a sincronizar antes de correr, así que un commit que entra en ese instante corre
 (pedido de commit fijado); un script de lotes recibe las fotos sin normalizar y las decodifica en su propio proceso; un `bot.json` que declara mal sus flags reabre el efecto sin tarjeta, y se revisa al aprobarlo como una entrada
 del catálogo.
@@ -245,8 +270,10 @@ del catálogo.
 
 Un script que el bot corre solo, por reloj. Se declara en el KB (`<repo>/apps/bot/tareas.json`: script, argumentos,
 cada cuánto, sala) y se aprueba en `tareas.aprobadas` (`"<repo>/<nombre>"`: script exacto, argumentos exactos,
-credenciales, dependencias, rutas que puede modificar, salas, dominios de mail, intervalo mínimo de 5 minutos o más,
-tope diario de avisos). Lo que no coincide no corre y se avisa una vez. El script deja `{"avisos": [{"clave", "texto",
+credenciales, dependencias, destinos de red, entorno, rutas que puede modificar, salas, dominios de mail, intervalo
+mínimo de 5 minutos o más, tope diario de avisos). `destinos` y `entorno` siguen las reglas del §2 (`entorno` apunta a la
+carpeta de la corrida) y van en el dict de la tarea a `bot.servicio.correr`; sin aprobarlos, ninguno: solo el Odoo de la
+instancia si la tarea lleva su credencial. Lo que no coincide no corre y se avisa una vez. El script deja `{"avisos": [{"clave", "texto",
 "para"}], "commit"}` con `--resultado-bot`; cada aviso sale una vez por clave, como texto plano, solo a la sala aprobada
 (una sala activa de un flujo habilitado, de la misma carpeta) o a un mail de un dominio aprobado.
 
@@ -255,6 +282,10 @@ corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su pro
 
 - Las declaraciones se leen del baseline (la vista del bot), no del clon de nadie. Un repo aprobado que no está ahí se
   le informa al owner.
+- La tarea corre en el ejecutor aislado, como un script de una persona: ve la copia de su repo y de sus dependencias
+  (escribible y descartable), una carpeta propia de la corrida y solo lo aprobado, con `HOME` y `TMPDIR` propios. Sin el
+  ejecutor aislado (`SCRIPTS_SOCKET`), el motor no la corre; en una instancia de prueba, quien la opera puede dejarla
+  correr como el bot con `TAREAS_SIN_AISLAR=1`.
 - El motor corre el script en una copia propia del servicio, le agrega `--resultado-bot`, le da solo las credenciales
   que nombra la aprobación (de la bóveda de servicios, con el prefijo `SERVICIO_`: `SERVICIO_ODOO_LOGIN` llega como
   `ODOO_LOGIN`, por archivo) y el destino de la instancia (`ODOO_URL`, `ODOO_DB`; sin ellos, una credencial `ODOO_*`

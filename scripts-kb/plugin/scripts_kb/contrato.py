@@ -15,19 +15,30 @@ Qué garantiza (cada punto tiene su prueba negativa en tests/test_politica.py):
   su huella ata persona, repo, script, argumentos, el contenido del script y de su contrato, el commit de los repos de
   los que depende y el contenido de cada archivo que se pasa por argumento.
 
-No limita lo que hace el código de un script declarado: eso lo limitan quién escribe `apps/` y el aislamiento del
-proceso. Por eso el ejecutor nace apagado (CONTRATO.md §2).
+- **Lo no declarado no existe.** El `bot.json` dice también qué recibe el script en el ejecutor aislado del motor
+  (0.6.36): sus credenciales, los repos hermanos de los que importa (de solo lectura), los destinos de red y las
+  variables que apuntan a la carpeta del turno. Sin declararlas, no tiene ninguna; un destino o una variable mal escritos,
+  o una credencial que el bot no entrega, y no corre.
+
+No limita lo que hace el código de un script declarado dentro de lo que ve: eso lo limitan quién escribe `apps/` y el
+ejecutor aislado del motor. Por eso el ejecutor nace apagado (CONTRATO.md §2).
 
 Forma de `bot.json` (lo escriben los mantenedores del toolbelt, junto a los scripts):
 
     {"schema": 1,
      "scripts": {
-       "seguimiento.py": {"aplicar": "--aplicar", "reservados": ["--enviar"], "credenciales": ["SERVICIO_CLAVE"]},
+       "seguimiento.py": {"aplicar": "--aplicar", "reservados": ["--enviar"],
+                          "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"], "dependencias": ["repo-comun"],
+                          "destinos": ["tablero.ejemplo.test:443"], "entorno": {"SALIDA_DIR": "salida"}},
        "consulta.py":    {"aplicar": null},
        "publicar.py":    {"aplicar": "siempre"}}}
 
 `aplicar`: el flag con que el script escribe (`--aplicar` o `--apply`), `null` si no escribe nunca, o `"siempre"` si
-escribe sin flag. `reservados`: otros flags con efecto o que eligen destino. `credenciales`: nombres de clave que pide.
+escribe sin flag. `reservados`: otros flags con efecto o que eligen destino. `credenciales`: las claves que pide (hoy el
+bot entrega `ODOO_LOGIN` y `ODOO_API_KEY` de la persona; `ODOO_URL`, `ODOO_DB` y `ODOO_LANG` son de la instancia y
+llegan siempre). `dependencias`: repos hermanos de los que importa. `destinos`: «nombre:puerto» a los que sale por red,
+dentro de lo que permite la instancia (con una credencial de Odoo, el Odoo de la instancia va solo). `entorno`:
+`{NOMBRE: "" | "<subcarpeta>"}`, variables que apuntan a la carpeta del turno o a una subcarpeta suya.
 """
 import hashlib
 import json
@@ -54,6 +65,21 @@ CONTRATO_MAX = 65536
 RESERVADOS_BASE = ("--apply", "--aplicar", "--target", "--yes-prod", "--resultado-bot", "--estado-bot", "--huella")
 FLAGS_APLICAR = ("--apply", "--aplicar")
 SIEMPRE = "siempre"
+# Lo que el bot entrega hoy a un script de una persona, y lo que es configuración pública de la instancia (llega siempre).
+CREDENCIALES_DE_PERSONA = ("ODOO_LOGIN", "ODOO_API_KEY")
+CONFIG_PUBLICA = ("ODOO_URL", "ODOO_DB", "ODOO_LANG")
+DEPENDENCIAS_MAX, DESTINOS_MAX, ENTORNO_MAX = 10, 16, 16
+# Las mismas formas que valida el motor 0.6.36 (config.destino_de_script_invalido, config.variable_de_script): acá se
+# rechazan antes, con un texto para quien escribió el contrato; el motor vuelve a validar y mira la lista de la instancia.
+DESTINO = re.compile(r"(?=.{1,253}:)[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?)*"
+                     r":(\d{1,5})")
+VARIABLE = re.compile(r"[A-Z][A-Z0-9_]{0,62}")
+_VARIABLES_DEL_MOTOR = frozenset({"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "TZ", "LANG", "SHELL", "USER", "LOGNAME", "PWD",
+                                  "EJECUTOR_AISLADO", "ODOO_URL", "ODOO_DB", "ODOO_LANG", "ODOO_LOGIN", "ODOO_API_KEY",
+                                  "MAIL_PREFIJOS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+                                  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"})
+_PREFIJOS_DEL_MOTOR = re.compile(r"^(LC_|PYTHON|LD_|GIT_|VAULT_|GITHUB_|FORGE_|MOTOR_|MATRIX_|ANTHROPIC|CLAUDE|KIMI|OPENAI)")
+_NOMBRE_DE_SECRETO = re.compile(r"(?:^|_)(?:API_?KEY|KEY|TOKEN|PASS|PASSWORD|SECRET|CLAVE|CREDENCIAL|CREDENCIALES)$|_FILE$")
 # Carpetas cuyos scripts no corren por contrato: descartes y pruebas.
 CARPETAS_EXCLUIDAS = re.compile(r"(_archivo|_archive|archivo|tests?|__pycache__)", re.I)
 # Scripts que corren código o lanzan otro script: no se habilitan ni listándolos.
@@ -191,10 +217,84 @@ def contrato_de(archivo_script):
     return contrato
 
 
-def leer_contrato(texto, nombre_script):
-    """{'aplicar', 'reservados', 'credenciales'} de ese script según el contrato; ContratoError si no lo habilita.
+def validar_credenciales(valor, donde):
+    """Las credenciales que se le piden al bot (solo las que entrega a una persona), o ContratoError. `valor` es la lista
+    declarada: los nombres de la configuración pública de la instancia se aceptan y se omiten (llegan siempre)."""
+    if not isinstance(valor, list) or len(valor) > 20 or any(not isinstance(c, str) or not NOMBRE_CLAVE.fullmatch(c)
+                                                             for c in valor):
+        raise ContratoError(f"{donde}: `credenciales` es una lista de nombres de clave (MAYÚSCULAS).")
+    faltan = sorted(set(valor) - set(CREDENCIALES_DE_PERSONA) - set(CONFIG_PUBLICA))
+    if faltan:
+        raise ContratoError(f"{donde} usa una clave que el bot todavía no entrega a un script ({', '.join(faltan)}): "
+                            "no corre. Corrélo desde la PC.")
+    return [c for c in dict.fromkeys(valor) if c in CREDENCIALES_DE_PERSONA]
 
-    Falla cerrado: JSON inválido, claves de más, un script no listado o un valor fuera de lo previsto, y no corre.
+
+def validar_dependencias(valor, donde, repo=""):
+    """Los repos hermanos de los que importa el script (de solo lectura en el ejecutor), o ContratoError."""
+    if not isinstance(valor, list) or len(valor) > DEPENDENCIAS_MAX or any(not repo_valido(r) for r in valor):
+        raise ContratoError(f"{donde}: `dependencias` es una lista de hasta {DEPENDENCIAS_MAX} nombres de repo.")
+    return [r for r in dict.fromkeys(valor) if r != repo]
+
+
+def destino_invalido(texto):
+    """"" si `texto` es un destino «nombre:puerto» bien formado (un nombre en minúsculas, no una IP; puerto 1 a 65535)."""
+    m = DESTINO.fullmatch(texto) if isinstance(texto, str) else None
+    if not m or not 1 <= int(m.group(1)) <= 65535:
+        return f"«{str(texto)[:80]}» no es un destino nombre:puerto (en minúsculas)"
+    if re.fullmatch(r"[0-9.]+", texto.rsplit(":", 1)[0]):
+        return f"«{texto}»: un destino es un nombre, no una IP"
+    return ""
+
+
+def validar_destinos(valor, donde):
+    """Los destinos de red «nombre:puerto» que pide el script, o ContratoError. Que estén entre los que permite la instancia
+    lo mira el motor (SCRIPTS_DESTINOS)."""
+    if not isinstance(valor, list) or len(valor) > DESTINOS_MAX:
+        raise ContratoError(f"{donde}: `destinos` es una lista de hasta {DESTINOS_MAX} «nombre:puerto».")
+    for d in valor:
+        if (motivo := destino_invalido(d)):
+            raise ContratoError(f"{donde}: destinos: {motivo}.")
+    return list(dict.fromkeys(valor))
+
+
+def variable_invalida(nombre):
+    """"" si `nombre` es una variable que el script puede pedir por `entorno`; si no, el motivo."""
+    if not isinstance(nombre, str) or not VARIABLE.fullmatch(nombre):
+        return f"«{str(nombre)[:40]}» no es un nombre de variable (MAYÚSCULAS, dígitos y «_»)"
+    if nombre in _VARIABLES_DEL_MOTOR or _PREFIJOS_DEL_MOTOR.match(nombre):
+        return f"{nombre} la fija el motor o el ejecutor"
+    if _NOMBRE_DE_SECRETO.search(nombre):
+        return f"{nombre} tiene nombre de credencial: una credencial se declara en `credenciales` y llega por archivo"
+    return ""
+
+
+def validar_entorno(valor, donde):
+    """{NOMBRE: subcarpeta} de las variables que apuntan a la carpeta del turno ("" = la carpeta misma), o ContratoError.
+    Nunca un valor libre: una ruta relativa, sin «..», sin barra invertida ni caracteres de control."""
+    if not isinstance(valor, dict) or len(valor) > ENTORNO_MAX:
+        raise ContratoError(f"{donde}: `entorno` es un objeto {{NOMBRE: subcarpeta de la carpeta del turno}} "
+                            f"(hasta {ENTORNO_MAX}).")
+    salida = {}
+    for nombre, sub in valor.items():
+        if (motivo := variable_invalida(nombre)):
+            raise ContratoError(f"{donde}: entorno: {motivo}.")
+        if (not isinstance(sub, str) or len(sub) > 200 or "\\" in sub or sub.startswith("/")
+                or any(p == ".." for p in sub.split("/"))
+                or any(unicodedata.category(c) in _CATEGORIAS_PROHIBIDAS for c in sub)):
+            raise ContratoError(f"{donde}: entorno: {nombre} apunta a la carpeta del turno o a una subcarpeta suya "
+                                "(ruta relativa, sin «..»).")
+        salida[nombre] = sub
+    return salida
+
+
+def leer_contrato(texto, nombre_script):
+    """{'aplicar', 'reservados', 'credenciales', 'dependencias', 'destinos', 'entorno'} de ese script según el contrato;
+    ContratoError si no lo habilita.
+
+    Falla cerrado: JSON inválido, claves de más, un script no listado o un valor fuera de lo previsto, y no corre. Lo que
+    no declara no existe: sin `credenciales`, ninguna; sin `destinos`, ninguno (salvo el Odoo de la instancia si pide su
+    credencial); sin `entorno`, ninguna variable.
     """
     sin = "El toolbelt de ese script no declara que corra desde el chat (falta o no vale su bot.json)."
     if not isinstance(texto, str) or not texto.strip() or len(texto) > CONTRATO_MAX:
@@ -209,7 +309,8 @@ def leer_contrato(texto, nombre_script):
     entrada = data["scripts"].get(nombre_script)
     if entrada is None:
         raise ContratoError("Ese script no figura en el contrato de su toolbelt: no corre desde el chat.")
-    if not isinstance(entrada, dict) or set(entrada) - {"aplicar", "reservados", "credenciales"} or "aplicar" not in entrada:
+    if (not isinstance(entrada, dict) or "aplicar" not in entrada
+            or set(entrada) - {"aplicar", "reservados", "credenciales", "dependencias", "destinos", "entorno"}):
         raise ContratoError(sin)
     aplicar = entrada["aplicar"]
     if aplicar is not None and aplicar not in FLAGS_APLICAR + (SIEMPRE,):
@@ -218,11 +319,15 @@ def leer_contrato(texto, nombre_script):
     if (not isinstance(reservados, list) or len(reservados) > 40
             or any(not isinstance(r, str) or not FLAG.fullmatch(r) for r in reservados)):
         raise ContratoError(sin)
+    donde = f"El bot.json de {nombre_script}"
     credenciales = entrada.get("credenciales", [])
     if (not isinstance(credenciales, list) or len(credenciales) > 20
             or any(not isinstance(c, str) or not NOMBRE_CLAVE.fullmatch(c) for c in credenciales)):
         raise ContratoError(sin)
-    return {"aplicar": aplicar, "reservados": sorted(set(reservados)), "credenciales": sorted(set(credenciales))}
+    return {"aplicar": aplicar, "reservados": sorted(set(reservados)), "credenciales": sorted(set(credenciales)),
+            "dependencias": validar_dependencias(entrada.get("dependencias", []), donde),
+            "destinos": validar_destinos(entrada.get("destinos", []), donde),
+            "entorno": validar_entorno(entrada.get("entorno", {}), donde)}
 
 
 def credenciales_faltantes(declaradas, concedidas):

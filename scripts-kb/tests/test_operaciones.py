@@ -66,8 +66,13 @@ class OperacionesTest(unittest.TestCase):
         self.salida = "Cargué el registro 7.\n" + json.dumps({"corregir": ["--id", "7"]})
         self.ctx = NS(user=NS(login="ana"), canal="matrix", trabajo_tmp=str(self.turno))
 
-        async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
+        self.declarados = []
+
+        async def correr_script(ctx, repo, script, argv, aplicar, deps=(), credenciales=None, destinos=None,
+                                entorno=None):
             self.corridas.append((repo, script, list(argv), aplicar))
+            self.declarados.append({"deps": list(deps), "credenciales": credenciales, "destinos": destinos,
+                                    "entorno": entorno})
             return 0, self.salida
 
         async def lote_de(ctx, lote_id):
@@ -94,6 +99,38 @@ class OperacionesTest(unittest.TestCase):
             p = patch.object(motor, nombre, valor)
             p.start()
             self.addCleanup(p.stop)
+
+    # ------------------------------------------------------------------------------------- lo que declara la operación
+    def test_sin_declarar_nada_corre_como_el_catalogo_del_motor(self):
+        correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": []}))
+        self.assertEqual(self.declarados[-1], {"deps": [], "credenciales": None, "destinos": None, "entorno": None})
+
+    def test_lo_que_declara_la_operacion_llega_al_motor_en_el_lote_y_en_cada_paso(self):
+        decl = {"credenciales": [], "dependencias": ["repo-comun"], "destinos": ["tablero.ejemplo.test:443"],
+                "entorno": {"SALIDA_DIR": "salida"}}
+        self.catalogo["operaciones"]["procesar"].update(decl)
+        self.catalogo["operaciones"]["anotar"].update(decl, credenciales=["ODOO_LOGIN", "ODOO_API_KEY", "ODOO_URL"])
+        correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": []}))
+        esperado = {"deps": ["repo-comun"], "credenciales": [], "destinos": ["tablero.ejemplo.test:443"],
+                    "entorno": {"SALIDA_DIR": "salida"}}
+        self.assertEqual(self.declarados[-1], esperado)
+        pasos = {"pasos": [{"operacion": "anotar", "args": []}]}
+        self.aprobado = correr(operaciones.huella_operacion(self.ctx, pasos))
+        correr(operaciones.aplicar_operacion(self.ctx, pasos))
+        self.assertEqual(self.declarados[-1], {**esperado, "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"]})
+
+    def test_una_declaracion_que_no_vale_no_corre(self):
+        for clave, valor in (("credenciales", ["SERVICIO_CLAVE"]), ("credenciales", "ODOO_LOGIN"),
+                             ("destinos", ["10.0.0.5:8069"]), ("destinos", ["Tablero.ejemplo.test:443"]),
+                             ("destinos", ["tablero.ejemplo.test"]), ("destinos", ["tablero.ejemplo.test:0"]),
+                             ("destinos", "tablero.ejemplo.test:443"), ("entorno", {"HOME": ""}),
+                             ("entorno", {"API_TOKEN": ""}), ("entorno", {"SALIDA": "../afuera"}),
+                             ("entorno", {"SALIDA": "/tmp"}), ("entorno", {"salida": ""}), ("entorno", ["SALIDA"]),
+                             ("dependencias", ["../otro"]), ("dependencias", "repo-comun")):
+            self.catalogo["operaciones"]["procesar"] = {"script": SCRIPT_OP, "recibe_lote": True, clave: valor}
+            with self.assertRaises(operaciones.OperacionError, msg=(clave, valor)):
+                correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": []}))
+        self.assertEqual(self.corridas, [])
 
     # ------------------------------------------------------------------------------------------------ lote
     def test_lote_pasa_los_archivos_tal_cual_y_la_identidad_del_lote(self):
@@ -271,13 +308,13 @@ class OperacionesTest(unittest.TestCase):
         self.aprobado = correr(operaciones.huella_operacion(self.ctx, args))
         llamadas = []
 
-        async def no_sincroniza_el_segundo(ctx, repo, script, argv, aplicar, deps=()):
+        async def no_sincroniza_el_segundo(ctx, repo, script, argv, aplicar, deps=(), **declarado):
             llamadas.append(argv[0])
             if len(llamadas) == 2:
                 raise motor.NoDisponible("repo con cambios sin guardar")
             return 0, "ok"
 
-        async def se_corta(ctx, repo, script, argv, aplicar, deps=()):
+        async def se_corta(ctx, repo, script, argv, aplicar, deps=(), **declarado):
             if argv[0] == "anotar":
                 raise TimeoutError()
             return 0, "ok"

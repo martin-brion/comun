@@ -6,7 +6,7 @@ componente las trae, como un plugin de instancia del motor. Mecanismo, sin negoc
 
 | Herramienta | Qué hace | Interruptor | Estado |
 |---|---|---|---|
-| `script_ensayar` · `script_aplicar` | Corre un script del KB declarado en su `bot.json`, con la identidad de la persona; el efecto, tras la tarjeta | `ejecutor` | Probada contra el motor. **No se prende en producción** sin aislamiento de procesos en el motor o un OK expreso |
+| `script_ensayar` · `script_aplicar` | Corre un script del KB declarado en su `bot.json`, con la identidad de la persona; el efecto, tras la tarjeta. El script ve solo lo que declara: credenciales, dependencias, destinos de red y variables hacia la carpeta del turno | `ejecutor` | Probada contra el motor. **No se prende en producción** sin aislamiento de procesos en el motor (el ejecutor aislado de la 0.6.36, configurado) o un OK expreso |
 | `script_lote` | Pasa tal cual los archivos del lote del bot (y su identidad `L000000`) al script de lotes del KB que declare el catálogo; el script arma, agrega, quita y cierra | `lote` | Probada contra el motor |
 | sala personal de lotes | El trámite y su consumidor de lotes, con el nombre, la sala y el workflow de la configuración: al cerrar el lote, el turno recibe su identidad, cuántos archivos trae y lo que la persona dijo en él (notas y audios transcriptos), y los archivos los procesa `script_lote`. Reemplaza el consumo del lote de un plugin por circuito | `lote.sala` | Probada contra el motor |
 | `script_pdf` | Adjunta en el chat privado el PDF que arma una operación con `entrega: "pdf"` | `pdf` | Probada contra el motor |
@@ -27,8 +27,14 @@ el fileserver, el archivo de correo, los generadores, el mail libre y guardar en
 3. Sumar al catálogo (`toolbelt.json`) las operaciones con sus claves (`ejemplo/toolbelt.json`).
 4. Los toolbelts que corran por el ejecutor llevan su `bot.json` (`ejemplo/bot.json`).
 
-Probado con el motor `v0.6.36` (candidata, commit `05e91a132de307f916084e6cde88eaf110f830f3`, corrida del 261129: `tests/` 118 en verde, `tests_motor/` 26 en verde y 1 salteada) y `v0.6.35`. Las tareas de fondo piden la `v0.6.36`
-(identidad de servicio).
+Probado con el motor `v0.6.36` (candidata, commit `59305a9b4c137990c8e29c9f3310b3a2fc037b6e`, corrida del 261129: `tests/` 125 en verde,
+`tests_motor/` 29 en verde y 1 salteada). Pide la `v0.6.36`.
+
+**Qué ve un script.** Con el ejecutor aislado del motor (`SCRIPTS_SOCKET`), un script del KB ve su repo y sus
+dependencias de solo lectura, la carpeta del turno y solo lo que declara su `bot.json` (o la operación del catálogo, o la
+aprobación de una tarea): `credenciales`, `dependencias`, `destinos` y `entorno` (CONTRATO.md §2). `HOME` y `TMPDIR`
+son propios de cada corrida. No ve los secretos del bot ni el workspace de nadie, ni sale a la red salvo a sus destinos.
+Lo que haga en Odoo lo limitan los permisos del usuario con que corre.
 
 **Un solo OK por flujo.** La tarjeta de cada escritura es el único OK: el agente no pide un «ok» en el chat antes
 de llamar la herramienta (lo dicen sus descripciones). Varios actos de un pedido van en una sola llamada a
