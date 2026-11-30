@@ -45,6 +45,8 @@ def _print_importar(r):
                       + (" (carpeta creada)" if f["creada"] else "") + ("" if f["ok"] else " | FALLA"))
         else:
             linea += f" | entrarían {f['entrarian']:5}" + ("" if f["existe"] else " | carpeta nueva")
+        if f.get("especial") and f.get("destino"):
+            linea += f" | va a «{f['destino']}» ({f['especial']})"
         print(linea)
     for e in r["errores"]:
         print(f"  !! {e}", file=sys.stderr)

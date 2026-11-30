@@ -197,6 +197,15 @@ _TODO = 10 ** 9
 PROGRESO_CADA = 250        # items entre un aviso de progreso y el siguiente
 REINTENTOS_CONTEO = 5      # veces que se relee el conteo de una carpeta antes de dar la diferencia por cierta
 ESPERA_CONTEO = 0.5        # segundos entre una relectura y la siguiente
+ESPERA_SIN_MID = 15        # segundos que se espera a `importar` un mail sin Message-ID: Thunderbird lo importa pero
+                           # no contesta (compara el Message-ID que inventa con el vacío); después se relee la carpeta
+BARRA_EN_NOMBRE = "∕"  # «∕»: Thunderbird separa las carpetas de una ruta con «/», y una carpeta con «/» en el
+                           # nombre se crea pero después no se encuentra (medido en Thunderbird 161 real)
+
+
+def nombre_en_cliente(nombre):
+    """El nombre con que una carpeta del árbol queda en Thunderbird: igual, salvo «/» → «∕» (CONTRATO §2.6)."""
+    return nombre.replace("/", BARRA_EN_NOMBRE)
 
 
 def _recorrido(arbol, base):
@@ -1172,7 +1181,7 @@ class Adaptador(_Base):
     @staticmethod
     def _hijo(nodos, padre, nombre):
         """La carpeta hija de `padre` con ese nombre, sin mayúsculas ni blancos de borde (así las busca `_bajar`)."""
-        buscado = nombre.strip().casefold()
+        buscado = nombre_en_cliente(nombre).strip().casefold()
         return next((h for h in _hijos(nodos, padre["id"]) if (h["nombre"] or "").strip().casefold() == buscado),
                     None)
 
@@ -1194,19 +1203,31 @@ class Adaptador(_Base):
         base = self._carpeta(raiz or "raiz", a, conteo=True)
         informe = {"cuenta": self._smtp(a) or a["nombre"], "raiz": raiz or "raiz", "aplicar": bool(aplicar),
                    "ok": True, "carpetas": [], "sin_carpeta": len(arbol["sueltos"]),
-                   "ignorados": arbol["ignorados"], "errores": []}
+                   "ignorados": arbol["ignorados"], "errores": list(arbol["errores"])}
         if arbol["sueltos"]:
             informe["errores"].append(f"{len(arbol['sueltos'])} .eml cuelgan directo del origen, sin carpeta: no "
                                       f"se importan")
-        # El plan: de cada carpeta del árbol, dónde va (si existe) y qué claves trae.
+        # El plan: de cada carpeta del árbol, dónde va (si existe) y qué claves trae. Una carpeta del primer nivel
+        # que la casa fusiona va a la carpeta especial del cliente (CONTRATO §2.6).
+        fusionar = politicas.carpetas_especiales()
         por_niveles = {(): base}
         plan = []
+        # Dos carpetas del árbol pueden ir al mismo destino (las que se fusionan en una especial): comparten lo que el
+        # destino ya tiene y las claves vistas, para que un mail que está en las dos entre una sola vez.
+        ya_por_destino, vistas_por_destino = {}, {}
         for c in arbol["carpetas"]:
             niveles = tuple(c["niveles"])
             padre = por_niveles.get(niveles[:-1])
-            nodo = self._hijo(nodos, padre, niveles[-1]) if padre is not None else None
-            por_niveles[niveles] = nodo
             claves, errores = [], []
+            uso = fusionar.get(niveles[0].strip().casefold()) if len(niveles) == 1 else None
+            if uso:
+                nodo = _especial(nodos, uso)
+                if nodo is None:
+                    errores.append(f"la casilla todavía no tiene su carpeta especial «{uso}»: creala en Thunderbird "
+                                   f"(o usala una vez) y repetí")
+            else:
+                nodo = self._hijo(nodos, padre, niveles[-1]) if padre is not None else None
+            por_niveles[niveles] = nodo
             for ruta in c["archivos"]:
                 try:
                     with open(ruta, "rb") as fh:
@@ -1218,10 +1239,15 @@ class Adaptador(_Base):
                 errores.append("la Bandeja de salida no se importa (CONTRATO §4.7)")
                 ya = set()
             elif nodo is not None:
-                ya = self._claves_del_destino(nodo["id"], any(k and k[0] == "sin_mid" for k in claves))
+                sin_mid = any(k and k[0] == "sin_mid" for k in claves)
+                previo = ya_por_destino.get(nodo["id"])
+                if previo is None or (sin_mid and not previo[0]):
+                    previo = ya_por_destino[nodo["id"]] = (sin_mid, self._claves_del_destino(nodo["id"], sin_mid))
+                ya = previo[1]
             else:
                 ya = set()
-            vistas, pendientes, repetidos, ya_estan = set(), [], 0, 0
+            vistas = vistas_por_destino.setdefault(nodo["id"], set()) if nodo is not None else set()
+            pendientes, repetidos, ya_estan = [], 0, 0
             for ruta, k in zip(c["archivos"], claves):
                 if k is None:
                     continue
@@ -1234,6 +1260,7 @@ class Adaptador(_Base):
                     vistas.add(k)
                     pendientes.append(ruta)
             fila = {"ruta": "/".join(niveles), "niveles": list(niveles), "existe": nodo is not None,
+                    "especial": uso, "destino": (nodo or {}).get("nombre"),
                     "en_arbol": len(c["archivos"]), "repetidos": repetidos, "ya_estan": ya_estan,
                     "entrarian": len(pendientes), "antes": (nodo.get("total") or 0) if nodo is not None else 0,
                     "errores": errores}
@@ -1250,6 +1277,21 @@ class Adaptador(_Base):
         informe["ok"] = not informe["errores"] and all(f.get("ok", True) for f in informe["carpetas"])
         return informe
 
+    def _importar_uno(self, carpeta_id, datos):
+        """Importa un mail. Uno sin `Message-ID` va con una espera corta: Thunderbird lo importa pero no contesta, así
+        que si se vence la espera se relee la carpeta y se lo busca por su huella (asunto, fecha y remitente)."""
+        clave = self._clave(datos)
+        sin_mid = clave[0] == "sin_mid"
+        try:
+            self._llamar("importar", espera=ESPERA_SIN_MID if sin_mid else None, carpeta=carpeta_id,
+                         propiedades={"read": True}, b64=base64.b64encode(datos).decode("ascii"))
+        except puente.ErrorComplemento as e:
+            if not (sin_mid and e.tipo == "Tiempo"):
+                raise
+            if clave not in self._claves_del_destino(carpeta_id, True):
+                raise RuntimeError(f"Thunderbird no contestó y el mail (sin Message-ID) no está en la carpeta "
+                                      f"al releerla") from None
+
     def _aplicar_importar(self, a, base, plan, informe, progreso):
         """Crea lo que falta, importa y relee el conteo (ver `importar`)."""
         nodos_por_niveles = {(): base}
@@ -1258,9 +1300,9 @@ class Adaptador(_Base):
             niveles = tuple(fila["niveles"])
             fila.update({"creada": False, "importados": 0})
             padre = nodos_por_niveles.get(niveles[:-1])
-            if nodo is None and padre is not None:
+            if nodo is None and padre is not None and not fila["especial"]:
                 try:
-                    nodo = self._llamar("crear_carpeta", padre=padre["id"], nombre=niveles[-1])
+                    nodo = self._llamar("crear_carpeta", padre=padre["id"], nombre=nombre_en_cliente(niveles[-1]))
                     fila["creada"] = True
                     self._arboles.clear()
                 except puente.PuenteAusente:
@@ -1275,8 +1317,7 @@ class Adaptador(_Base):
                 try:
                     with open(ruta, "rb") as fh:
                         datos = fh.read()
-                    self._llamar("importar", carpeta=nodo["id"], propiedades={"read": True},
-                                 b64=base64.b64encode(datos).decode("ascii"))
+                    self._importar_uno(nodo["id"], datos)
                     fila["importados"] += 1
                     hechos += 1
                 except puente.PuenteAusente:
@@ -1287,17 +1328,24 @@ class Adaptador(_Base):
                     progreso(hechos)
         # La relectura: el conteo de cada carpeta tiene que ser lo que tenía más lo importado. Thunderbird tarda un
         # instante en actualizarlo: se vuelve a mirar unas veces antes de dar la diferencia por cierta.
+        # Las filas que van al mismo destino se verifican juntas: lo que tenía más lo que importaron todas.
+        esperado_por_id = {}
+        for f in informe["carpetas"]:
+            if "_id" in f:
+                antes, suma = esperado_por_id.get(f["_id"], (f["antes"], 0))
+                esperado_por_id[f["_id"]] = (antes, suma + f["importados"])
+        esperado_por_id = {k: antes + suma for k, (antes, suma) in esperado_por_id.items()}
         conteo = {}
         for intento in range(REINTENTOS_CONTEO):
             conteo = self._contar(a["id"])
-            if all(conteo.get(f["_id"]) == f["antes"] + f["importados"] for f in informe["carpetas"] if "_id" in f):
+            if all(conteo.get(k) == v for k, v in esperado_por_id.items()):
                 break
             if intento < REINTENTOS_CONTEO - 1:
                 time.sleep(ESPERA_CONTEO)
         for f in informe["carpetas"]:
             nid = f.pop("_id", None)
             f["despues"] = conteo.get(nid) if nid is not None else None
-            esperado = f["antes"] + f["importados"]
+            esperado = esperado_por_id.get(nid)
             if nid is not None and f["despues"] != esperado:
                 f["errores"].append(f"el conteo da {f['despues']} y tendría que dar {esperado}")
             f["ok"] = nid is not None and not f["errores"]

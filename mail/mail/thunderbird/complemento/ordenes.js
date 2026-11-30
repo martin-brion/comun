@@ -185,12 +185,16 @@ function crearOrdenes(messenger) {
   }
 
   // Las cabeceras del hilo del mensaje respondido o reenviado: con ellas Python arma In-Reply-To y References del
-  // borrador (la API de redacción no las devuelve ni deja escribirlas).
+  // borrador (la API de redacción no las devuelve ni deja escribirlas). Si no se pueden leer, levanta: unas cabeceras
+  // vacías dirían «sin hilo» cuando Thunderbird sí lo puso en el borrador.
   async function cabecerasDelRelacionado(d) {
     if (!d.relatedMessageId || (d.type !== "reply" && d.type !== "forward")) {
       return null;
     }
-    const cab = await cabeceras(d.relatedMessageId);
+    const cab = {};
+    for (const [k, v] of Object.entries((await messenger.messages.getHeaders(d.relatedMessageId)) || {})) {
+      cab[k.toLowerCase()] = Array.isArray(v) ? v : [v];
+    }
     const primero = k => (cab[k] && cab[k].length ? cab[k][0] : "");
     return { messageId: primero("message-id"), inReplyTo: primero("in-reply-to"), references: primero("references") };
   }
@@ -403,7 +407,12 @@ function crearOrdenes(messenger) {
       }
       const d = await messenger.compose.getComposeDetails(tab.id);
       const planos = detallesPlanos(d);
-      planos.relatedHeaders = await cabecerasDelRelacionado(d);
+      try {
+        planos.relatedHeaders = await cabecerasDelRelacionado(d);
+      } catch (e) {
+        await cerrarRedaccion(tab.id);
+        throw new Error(`no se pudieron leer las cabeceras del mensaje ${d.type === "forward" ? "reenviado" : "respondido"}: ${e.message || e}`);
+      }
       return { pestana: tab.id, ventana: tab.windowId, detalles: planos };
     },
 

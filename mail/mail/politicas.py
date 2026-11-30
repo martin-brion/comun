@@ -60,6 +60,26 @@ def prioridad(tipo, pais):
     return f(tipo, pais) if f else 0
 
 
+#: Las carpetas especiales a las que `importar` puede fusionar una carpeta del árbol (CONTRATO §2.6). La Bandeja de
+#: salida no está: no se importa.
+USOS_ESPECIALES = ("inbox", "sent", "drafts", "trash", "junk", "archives", "templates")
+
+
+def carpetas_especiales():
+    """`{nombre de una carpeta del primer nivel del árbol: carpeta especial del cliente}` para `importar`, sin
+    mayúsculas ni blancos de borde. Sin política, vacío: cada carpeta va por su nombre."""
+    f = _punto("carpetas_especiales")
+    if not f:
+        return {}
+    out = {}
+    for nombre, uso in dict(f() or {}).items():
+        if uso not in USOS_ESPECIALES:
+            raise ValueError(f"carpetas_especiales: «{nombre}» va a «{uso}», que no es una carpeta especial "
+                             f"({', '.join(USOS_ESPECIALES)})")
+        out[str(nombre).strip().casefold()] = uso
+    return out
+
+
 def cuenta_por_defecto(opciones):
     """Casilla de salida de un mail nuevo cuando no se pidió una, o None (la del perfil)."""
     f = _punto("cuenta_por_defecto")

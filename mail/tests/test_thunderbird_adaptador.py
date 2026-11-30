@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from mail import NoSoportado, huella_eml, politicas
-from mail.thunderbird import Adaptador, borrador as B
+from mail.thunderbird import Adaptador, adaptador as A, borrador as B
 from mail.thunderbird.adaptador import CarpetaInexistente
 
 from thunderbird_simulado import PERSONA, ErrorSimulado, ThunderbirdSimulado, _carpeta, eml
@@ -689,12 +689,28 @@ class TestBorradorComoMailItem(unittest.TestCase):
         with self.assertRaises(B.PropiedadNoSoportada):
             pa.SetProperty("0x0037001F", "x")
 
-    def test_sin_hilo_en_un_mail_nuevo_y_en_un_reenvio(self):
-        for b in (B.Borrador({"type": "new"}, "crear"), _borrador("reenviar", type="forward")):
-            for prop in (IRT, REFS):
-                with self.assertRaises(B.PropiedadInexistente):
-                    b.PropertyAccessor.GetProperty(prop)
-            self.assertEqual(b.hilo_cambiado(), {})
+    def test_sin_hilo_en_un_mail_nuevo(self):
+        b = B.Borrador({"type": "new"}, "crear")
+        for prop in (IRT, REFS):
+            with self.assertRaises(B.PropiedadInexistente):
+                b.PropertyAccessor.GetProperty(prop)
+        self.assertEqual(b.hilo_cambiado(), {})
+
+    def test_un_reenvio_tiene_el_message_id_del_reenviado_en_las_dos(self):
+        b = _borrador("reenviar", type="forward")
+        self.assertEqual(b.PropertyAccessor.GetProperty(IRT), "<p1@cliente.test>")
+        self.assertEqual(b.PropertyAccessor.GetProperty(REFS), "<p1@cliente.test>")
+        self.assertEqual(b.hilo_cambiado(), {})
+        sin_tipo = B.hilo_de_la_redaccion({"relatedHeaders": {"messageId": "p@x.test"}}, "reenviar")
+        self.assertEqual(sin_tipo, {"In-Reply-To": "<p@x.test>", "References": "<p@x.test>"})
+        sin_mid = B.hilo_de_la_redaccion({"type": "forward", "relatedHeaders": {"messageId": ""}}, "reenviar")
+        self.assertEqual(sin_mid, {"In-Reply-To": None, "References": None})
+
+    def test_references_largas_van_enteras(self):
+        refs = " ".join(f"<r{i}@x.test>" for i in range(40))
+        h = B.hilo_de_la_redaccion({"type": "reply", "relatedHeaders": {"messageId": "<p@x.test>",
+                                                                        "references": refs}}, "responder")
+        self.assertEqual(len(h["References"].split()), 41)
 
     def test_el_hilo_de_una_respuesta_como_lo_arma_thunderbird(self):
         h = B.hilo_de_la_redaccion
@@ -800,7 +816,7 @@ class TestHiloEnThunderbird(Base):
         self.assertEqual(" ".join(str(msg["References"]).split()), f"{self.abuelo} {self.padre}")
         self.assertEqual(len(self.tb.en_carpeta("account1://Trash")), 1)          # el reescrito, a la Papelera
 
-    def test_reenvio_sin_hilo(self):
+    def test_reenvio_con_el_hilo_del_reenviado(self):
         vistos = []
 
         def mira(op, b, opc):
@@ -812,7 +828,10 @@ class TestHiloEnThunderbird(Base):
 
         politicas.registrar(types.SimpleNamespace(despues_de_armar=mira))
         self.ad.reenviar(self.id_de("Re: Cotización 77"), "dario@ejemplo.test", "Va.", draft=True)
-        self.assertEqual(vistos, [None, None])
+        self.assertEqual(vistos, [self.padre, self.padre])
+        (msg,) = self.borradores()                    # lo que guardó «Thunderbird» coincide: no se reescribe
+        self.assertEqual((str(msg["In-Reply-To"]), str(msg["References"])), (self.padre, self.padre))
+        self.assertEqual(self.tb.pedidos("importar"), [])
 
 
 class TestArbolYHuellas(Base):
@@ -1181,10 +1200,11 @@ class TestImportar(ConArbolDeEml):
         self.assertEqual([c["niveles"] for c in r["carpetas"]],
                          [["Ofertas/2026"], ["Ofertas/2026", " borde."], ["Ofertas/2026", "100% listo"]])
         nombres = sorted(c["nombre"] for c in self.tb.carpetas if c["cuenta"] == "account1")
-        self.assertIn("Ofertas/2026", nombres)
+        self.assertIn("Ofertas∕2026", nombres)       # «/» → «∕»: con «/» Thunderbird no la encuentra después
+        self.assertNotIn("Ofertas/2026", nombres)
         self.assertIn("100% listo", nombres)
         self.assertIn(" borde.", nombres)
-        self.assertEqual(self.tb.pedidos("crear_carpeta")[0]["nombre"], "Ofertas/2026")
+        self.assertEqual(self.tb.pedidos("crear_carpeta")[0]["nombre"], "Ofertas∕2026")
         # Y se encuentran de nuevo por su nombre exacto, sin crearlas otra vez.
         self.tb.llamadas.clear()
         r = self.ad.importar(self.origen, aplicar=True)
@@ -1213,11 +1233,110 @@ class TestImportar(ConArbolDeEml):
         self.assertEqual(len(self.tb.pedidos("crudo")), 3)
         self.assertEqual(len([1 for m in self.tb.mensajes.values() if m["carpeta"] == "account1://Clientes"]), 3)
 
+    def test_sin_message_id_thunderbird_no_contesta_y_se_relee_la_carpeta(self):
+        self.mail("Clientes", "Sin id", sin_message_id=True)
+        esperas = []
+        llamar = self.tb.llamar
+
+        def con_espera(orden, args=None, espera=None):
+            if orden == "importar":
+                esperas.append(espera)
+            return llamar(orden, args, espera)
+
+        with mock.patch.object(self.tb, "llamar", con_espera):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(esperas, [A.ESPERA_SIN_MID])
+        self.assertEqual(r["carpetas"][0]["importados"], 1)
+
+    def test_sin_message_id_si_no_contesta_y_no_esta_es_un_error(self):
+        self.mail("Clientes", "Sin id", sin_message_id=True)
+
+        def se_pierde(carpeta, b64, propiedades=None):
+            from mail.thunderbird import puente
+            raise puente.ErrorComplemento("thunderbird: importar: no contestó", "Tiempo")
+
+        with mock.patch.object(self.tb, "o_importar", se_pierde):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("no está en la carpeta", " ".join(r["errores"]))
+
     def test_dos_sin_message_id_con_distinta_huella_no_se_confunden(self):
         self.mail("Clientes", "Sin id", sin_message_id=True, dias=1)
         self.tb.agregar("account1://Clientes", eml("Sin id", sin_message_id=True, dias=2))
         r = self.ad.importar(self.origen)
         self.assertEqual((r["carpetas"][0]["ya_estan"], r["carpetas"][0]["entrarian"]), (0, 1))
+
+    def test_las_carpetas_especiales_se_fusionan_con_la_politica_de_la_casa(self):
+        politicas.cargar_archivo(EJEMPLO)
+        self.mail("Elementos enviados", "Enviado viejo")
+        self.mail("Elementos enviados/Obras", "Enviado de obra")
+        self.mail("Elementos eliminados", "Borrado viejo")
+        self.mail("Proyectos", "Otro")
+        r = self.ad.importar(self.origen)                                # el ensayo dice a dónde va
+        f = self.por_ruta(r)
+        self.assertEqual((f["Elementos enviados"]["especial"], f["Elementos enviados"]["destino"],
+                          f["Elementos enviados"]["existe"]), ("sent", "Enviados", True))
+        self.assertEqual((f["Elementos eliminados"]["especial"], f["Elementos eliminados"]["destino"]),
+                         ("trash", "Papelera"))
+        self.assertIsNone(f["Proyectos"]["especial"])
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(self.en("account1://Sent"), ["Enviado viejo"])
+        self.assertEqual(self.en("account1://Trash"), ["Borrado viejo"])
+        sub = next(c for c in self.tb.carpetas if c["nombre"] == "Obras")
+        self.assertEqual(sub["padre"], "account1://Sent")             # lo de abajo cuelga de la especial
+        nombres = [c["nombre"] for c in self.tb.carpetas if c["cuenta"] == "account1"]
+        self.assertNotIn("Elementos enviados", nombres)
+        self.assertNotIn("Elementos eliminados", nombres)
+
+    def test_dos_carpetas_fusionadas_en_el_mismo_destino_se_verifican_juntas(self):
+        politicas.registrar(types.SimpleNamespace(
+            carpetas_especiales=lambda: {"Elementos enviados": "sent", "Enviados viejos": "sent"}))
+        self.mail("Elementos enviados", "Uno")
+        self.mail("Elementos enviados", "En las dos", message_id="<doble@ejemplo.test>")
+        self.mail("Enviados viejos", "Dos")
+        self.mail("Enviados viejos", "En las dos", message_id="<doble@ejemplo.test>")
+        antes = len(self.en("account1://Sent"))
+        r = self.ad.importar(self.origen)
+        self.assertEqual(r["totales"]["entrarian"], 3, r["carpetas"])     # el que está en las dos entra una vez
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(r["totales"]["importados"], 3)
+        self.assertEqual(len(self.en("account1://Sent")), antes + 3)
+        self.assertEqual([f["despues"] for f in r["carpetas"]], [antes + 3, antes + 3])
+
+    def test_una_carpeta_que_no_se_puede_recorrer_es_un_error(self):
+        self.mail("Clientes", "Uno")
+        self.mail("Clientes/Cerrada", "Dos")
+        walk = os.walk
+
+        def sin_permiso(top, onerror=None, **kw):
+            for ruta, dirs, archivos in walk(top, onerror=onerror, **kw):
+                if os.path.basename(ruta) == "Cerrada":
+                    onerror(PermissionError(13, "Permiso denegado", ruta))
+                    continue
+                yield ruta, [d for d in dirs], archivos
+
+        with mock.patch("mail.adaptador.os.walk", sin_permiso):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("no se pudo recorrer «Clientes", " ".join(r["errores"]))
+        self.assertIn("PermissionError", " ".join(r["errores"]))
+
+    def test_sin_la_carpeta_especial_no_se_inventa(self):
+        politicas.registrar(types.SimpleNamespace(carpetas_especiales=lambda: {"Correo no deseado": "junk"}))
+        self.mail("Correo no deseado", "Spam viejo")
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("todavía no tiene su carpeta especial «junk»", " ".join(r["errores"]))
+        self.assertEqual(self.tb.pedidos("crear_carpeta"), [])
+
+    def test_una_carpeta_especial_que_no_existe_es_un_error_de_la_politica(self):
+        politicas.registrar(types.SimpleNamespace(carpetas_especiales=lambda: {"Salida": "outbox"}))
+        self.mail("Salida", "Uno")
+        with self.assertRaisesRegex(ValueError, "no es una carpeta especial"):
+            self.ad.importar(self.origen)
 
     def test_raiz_elige_donde_cuelga_el_arbol(self):
         self.mail("Obra", "Una")

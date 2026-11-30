@@ -114,11 +114,19 @@ por su propio camino).
   el de la carpeta con el saneo del archivo **revertido**: `%XX` (un byte ASCII) vuelve a su carácter, así que `%2F` es
   `/`, `%25` es `%`, `%20` y `%2E` son el espacio y el punto del borde y `%43ON` es `CON`. Un `%XX` de 0x80 o más no lo
   escribió el saneo y queda como está. Los demás archivos del árbol (`manifiesto.json`, los censos) se ignoran y se
-  cuentan. Un `.eml` que cuelga directo del origen no tiene carpeta: no se importa y cuenta como error.
+  cuentan. Un `.eml` que cuelga directo del origen no tiene carpeta: no se importa y cuenta como error. Una carpeta del
+  árbol que no se puede recorrer (sin permiso, por ejemplo) también es un error, con su ruta: lo que tiene adentro no
+  se ve y el resultado no puede dar `ok`.
 - **Dónde va.** Bajo `--raiz` (alias o ruta de una carpeta que existe; por defecto, la raíz de la casilla) y en la
   casilla de `--cuenta` (por defecto, la principal). Las carpetas se buscan por nombre sin mayúsculas ni blancos de
-  borde, nivel por nivel, y no por alias: la carpeta «Elementos enviados» de un árbol de Outlook no es el «Enviados» de
-  Thunderbird, y el ensayo la muestra como carpeta nueva. La Bandeja de salida no se importa.
+  borde, nivel por nivel, y no por alias. Una carpeta del primer nivel del árbol que la política
+  `carpetas_especiales()` de la casa (§5) nombra va a esa carpeta especial del cliente, encontrada por su uso y no por
+  su nombre (así «Elementos enviados» de un árbol de Outlook se fusiona con el «Enviados» de Thunderbird), y lo que
+  cuelga de ella va debajo. El ensayo lo dice (`especial`, `destino`). Si la casilla todavía no tiene esa carpeta
+  especial, es un error y no se crea otra. Dos carpetas del árbol que van a la misma especial comparten el destino: un
+  mail que está en las dos entra una vez (cuenta como `repetido` en la segunda) y el conteo final se verifica para las
+  dos juntas, `antes` más lo que importaron entre ambas. Sin la política, cada carpeta va por su nombre. La Bandeja de
+  salida no se importa.
 - **Ensayo por defecto.** No toca nada. Por carpeta: cuántos mails hay en el árbol (`en_arbol`), cuántos ya están en la
   carpeta de destino (`ya_estan`), cuántos son repetidos dentro del mismo árbol y carpeta (`repetidos`) y cuántos
   entrarían (`entrarian` = `en_arbol` − `ya_estan` − `repetidos`), y si la carpeta es nueva.
@@ -126,15 +134,19 @@ por su propio camino).
   espacios). Un mail sin `Message-ID` se compara por la huella del asunto (`asunto_sha1`), la fecha UTC al segundo y el
   remitente; para eso se lee el crudo de lo que hay en esa carpeta, porque Thunderbird les inventa un `Message-ID` propio.
   El mismo `Message-ID` en otra carpeta no cuenta: entra.
-- **`--aplicar`.** Crea las carpetas que faltan, con el nombre exacto (también con `/` o `%`), importa lo que no está
+- **`--aplicar`.** Crea las carpetas que faltan, con el nombre exacto, salvo una `/` del nombre, que en Thunderbird
+  pasa a `∕` (U+2215, se ve igual): Thunderbird separa las carpetas de una ruta con `/`, y una carpeta con `/` en el
+  nombre se crea pero después no se puede usar. El `%` queda tal cual. Importa lo que no está
   (`messages.import`, marcado como leído: un archivo restaurado no enciende los no leídos) y relee el conteo de cada
   carpeta, unas veces con una pausa corta, porque Thunderbird tarda un instante en actualizarlo. Un mail que no se pudo
   importar no frena a los demás: queda en `errores`, con el nombre del archivo y nunca su contenido. Volver a
-  correrlo no duplica nada.
+  correrlo no duplica nada. Un mail sin `Message-ID` va con una espera corta: Thunderbird lo importa pero no contesta,
+  así que, vencida la espera, se relee la carpeta y se lo busca por su huella; si no está, es un error.
 - **Salida.** Texto por carpeta y un resumen; con `--json`, el informe: `cuenta`, `raiz`, `aplicar`, `ok`, `carpetas`
-  (`ruta`, `niveles`, `existe`, `en_arbol`, `repetidos`, `ya_estan`, `entrarian`, `antes` y, con `--aplicar`, `creada`,
+  (`ruta`, `niveles`, `existe`, `especial`, `destino`, `en_arbol`, `repetidos`, `ya_estan`, `entrarian`, `antes` y, con `--aplicar`, `creada`,
   `importados`, `despues`, `ok`, `errores`), `totales`, `sin_carpeta`, `ignorados` y `errores`.
-- **Código de salida.** 0 si no hubo errores y, con `--aplicar`, el conteo de cada carpeta dio `antes + importados`;
+- **Código de salida.** 0 si no hubo errores y, con `--aplicar`, el conteo de cada carpeta dio `antes + importados`
+  (de todas las filas que van a ella);
   1 si no (el ensayo también sale con 1 si ya sabe que hay un error, como un `.eml` suelto o la Bandeja de salida); 3 si
   el cliente no importa; 4 si Thunderbird no está.
 
@@ -273,6 +285,7 @@ o por la configuración (§6). Cada punto es opcional; el que falta usa el compo
 | `opciones(comando)` | al armar la línea de comandos de `nuevo`, `responder` y `reenviar` | sumar opciones propias: `[(nombres, kwargs de argparse)]` |
 | `casilla(smtp)` | al listar las casillas | devolver `(tipo, pais)` de una casilla; ordena `cuentas` y `--todas` |
 | `prioridad(tipo, pais)` | al ordenar las casillas | devolver un número: la menor encabeza |
+| `carpetas_especiales()` | al armar el plan de `importar` (§2.6) | devolver `{nombre de una carpeta del primer nivel del árbol: inbox, sent, drafts, trash, junk, archives o templates}`; otro valor es un error |
 | `cuenta_por_defecto(opciones)` | al crear un mail nuevo sin `--cuenta` | devolver la casilla de salida, o `None` |
 | `antes_de_armar(operacion, datos, opciones)` | antes de tocar el cliente | frenar con `ValueError` y un motivo; avisar por stderr |
 | `cuerpo_html(texto, opciones)` | al pasar un cuerpo de texto a HTML | devolver el HTML; sin política, el del núcleo |
@@ -366,7 +379,9 @@ no se comprobó.
 - **El asunto.** Thunderbird guarda el de una respuesta sin el «Re: »: el adaptador lee el asunto entero de las
   cabeceras para `listar`, `buscar` y `leer`, y `buscar --asunto "Re: X"` busca «X».
 - **Borradores.** `nuevo`, `responder` y `reenviar` abren la ventana de redacción de Thunderbird, que pone la firma de
-  la identidad y, en una respuesta o un reenvío, la cita y las cabeceras del hilo (`In-Reply-To`, `References`). El
+  la identidad y, en una respuesta o un reenvío, la cita y las cabeceras del hilo (`In-Reply-To`, `References`). Si
+  Thunderbird no deja leer las cabeceras del mensaje respondido o reenviado, la ventana se cierra y el comando falla:
+  sin ellas no se sabe qué hilo quedó en el borrador, y una política del hilo (§5) no puede decidir. El
   texto propio va arriba de todo y el borrador se guarda en Borradores (`compose.saveMessage`); con `--draft` la
   ventana se cierra al guardar (se ve un instante). Se probó también armar la respuesta como `.eml` en Python e
   importarla a Borradores: deja el hilo igual de bien, pero sin la cita ni la firma de Thunderbird, así que queda la
@@ -396,14 +411,16 @@ no se comprobó.
   - `PropertyAccessor`, solo para In-Reply-To (`…/proptag/0x1042001F`) y References (`…/proptag/0x1039001F`), con la
     URL entera o la `proptag` sola. Los valores son los del borrador, no los del mensaje respondido: en una respuesta,
     In-Reply-To es el `Message-ID` del respondido y References son las References del respondido (o su In-Reply-To, si
-    no trae) más su `Message-ID` (RFC 5322 §3.6.4). Un mail nuevo y un reenvío no tienen. `GetProperty` lanza
+    no trae) más su `Message-ID` (RFC 5322 §3.6.4). En un reenvío, las dos son el `Message-ID` del reenviado (así las
+    guarda Thunderbird). Un mail nuevo no tiene. Las References largas van enteras: Thunderbird las recorta al guardar
+    según el largo de la cabecera, así que el borrador guardado puede traer menos ids que `GetProperty`. `GetProperty` lanza
     `PropiedadInexistente` si no hay valor, como el `MailItem`; `SetProperty` y `DeleteProperty` cambian el valor, que
     se escribe en el borrador guardado (arriba). Otra `proptag` lanza `PropiedadNoSoportada`.
 
   `antes_de_despachar` no corre: Thunderbird no envía.
 - **`arbol` y `huellas`** (§3.1). Recorren la casilla con `carpetas` (con conteo), `listar` (sin tope) y `crudo` (`messages.getRaw`, un mail por pedido) y calculan en Python con `mail.huella_eml`: no hay nada que mirar con COM. Solo lectura.
 - **`importar`** (§2.6). Por cada carpeta del árbol: `carpetas` (con conteo) y `listar` del destino, `crear_carpeta`
-  (`folders.create`, con el nombre exacto) y `importar` (`messages.import`, con `read`) por cada mail, y un `carpetas`
+  (`folders.create`, con el nombre de arriba) y `importar` (`messages.import`, con `read`) por cada mail, y un `carpetas`
   con conteo al final. Thunderbird rechaza importar un mail cuyo `Message-ID` ya está en la carpeta: por eso el
   adaptador lo cuenta antes y no lo manda. `test_thunderbird_esquemas` comprueba los dos contra el Thunderbird instalado.
 - **`abrir`** muestra el mail en una ventana de Thunderbird; un borrador se edita desde ahí con «Editar».
@@ -477,3 +494,6 @@ Solo mails, casillas y personas inventados. Sin red.
 3. `mail-0.1.0-dev.1` con los dos: revisión independiente, tag y entrega con su pedido de migración.
 4. Del lado que recibe: fachadas y políticas, el comparador contra su herramienta, la vuelta en el Outlook real y recién
    entonces el cambio.
+5. `mail-0.1.0-dev.2`: lo que pide el archivo de correo (`importar`, `arbol` y `huellas` en Thunderbird, con la fusión
+   de carpetas especiales) y el borrador de Thunderbird como `MailItem` para las políticas del hilo. Revisión
+   independiente, prueba en un Thunderbird real, tag y entrega con su pedido.

@@ -345,7 +345,9 @@ def mensajes_adjuntos(msg):
 
 def _es_adjunto(parte):
     """(nombre, es_adjunto) de una parte hoja: toda parte con nombre de archivo, o `Content-Disposition: attachment`
-    sin nombre, o de un tipo cifrado. El cuerpo (`text/plain` o `text/html` sin nombre) nunca es un adjunto."""
+    sin nombre, o de un tipo cifrado. El cuerpo (`text/plain` o `text/html` sin nombre) nunca es un adjunto, aunque
+    venga como `attachment`: es la regla del archivo de correo, y `adjuntos` tiene que dar lo mismo que en el archivo
+    (la prueba de paridad del componente `archivo`). No se cambia sin cambiar las dos."""
     nombre = _nombre_archivo(parte)
     tipo = (parte.get_content_type() or "").lower()
     disposicion = valor_header(parte, "Content-Disposition").lower()
@@ -380,7 +382,9 @@ def _adjuntos_planos(msg):
 
 def n_adjuntos(msg):
     """Aproximación de `Attachments.Count` de Outlook: toda parte hoja que no sea la primera `text/plain` ni la primera
-    `text/html` (el cuerpo). Lo que derivó el archivo de correo del RTF (`MARCA_CUERPO`) no cuenta."""
+    `text/html` (el cuerpo). Lo que derivó el archivo de correo del RTF (`MARCA_CUERPO`) no cuenta. Las partes de un
+    mensaje adjunto también cuentan (Outlook cuenta el mensaje como uno): es la cuenta con que el archivo de correo arma
+    la clave de un mail sin `Message-ID`, así que cambiarla cambia la clave de lo ya archivado."""
     n = 0
     vistos = {"text/plain": False, "text/html": False}
     for parte in msg.walk():
@@ -459,18 +463,35 @@ def _metodo_calendario(parte):
     return ""
 
 
+def _partes_propias(msg):
+    """Las partes de `msg` (él incluido) sin bajar a un mensaje adjunto: lo de adentro de un `message/rfc822` es de
+    ese otro mensaje."""
+    yield msg
+    if msg.get_content_type() == "message/rfc822":
+        return
+    if msg.is_multipart():
+        for parte in msg.get_payload() or ():
+            if isinstance(parte, Message):
+                if parte.get_content_type() == "message/rfc822":
+                    yield parte
+                else:
+                    yield from _partes_propias(parte)
+
+
 def clase(msg):
     """La clase de mensaje (`MessageClass` de Outlook): `REPORT.IPM.Note.NDR` (aviso de no entrega o demora),
     `REPORT.IPM.Note.DR` (aviso de entrega) o `REPORT.IPM.Note.IPNRN` (acuse de lectura) si es un aviso;
-    `IPM.Schedule.Meeting.Request` si trae un `text/calendar` con `METHOD:REQUEST`; si no, `IPM.Note`."""
-    tipos = [p.get_content_type() for p in msg.walk()]
+    `IPM.Schedule.Meeting.Request` si trae un `text/calendar` con `METHOD:REQUEST`; si no, `IPM.Note`. Mira solo las
+    partes del propio mensaje: un aviso o una convocatoria adjuntos no cambian la clase del que los adjunta."""
+    propias = list(_partes_propias(msg))
+    tipos = [p.get_content_type() for p in propias]
     if msg.get_content_type() == "multipart/report" or "message/delivery-status" in tipos \
             or "message/disposition-notification" in tipos:
         reporte = str(msg.get_param("report-type") or "").lower()
         if reporte == "disposition-notification" or "message/disposition-notification" in tipos:
             return "REPORT.IPM.Note.IPNRN"
         acciones = set()
-        for p in msg.walk():
+        for p in propias:
             if p.get_content_type() == "message/delivery-status":
                 for bloque in p.get_payload() or ():
                     try:
@@ -481,7 +502,7 @@ def clase(msg):
                         pass
         entregado = acciones and acciones <= {"delivered", "relayed", "expanded"}
         return "REPORT.IPM.Note.DR" if entregado else "REPORT.IPM.Note.NDR"
-    for p in msg.walk():
+    for p in propias:
         if p.get_content_type() == "text/calendar" and p.get(MARCA_CUERPO) is None \
                 and _metodo_calendario(p) == "REQUEST":
             return "IPM.Schedule.Meeting.Request"

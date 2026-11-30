@@ -87,6 +87,12 @@ def desvincular(borrador):
                 acceso.DeleteProperty(prop)
 
 
+def carpetas_especiales():
+    """Las carpetas de un árbol restaurado de Outlook en castellano que van a la carpeta especial de Thunderbird."""
+    return {"Bandeja de entrada": "inbox", "Elementos enviados": "sent", "Borradores": "drafts",
+            "Elementos eliminados": "trash", "Correo electrónico no deseado": "junk"}
+
+
 def casilla(smtp):
     local, _, dominio = (smtp or "").lower().partition("@")
     return ("general" if local in GENERALES else "personal"), dominio.rsplit(".", 1)[-1].upper()[:2]

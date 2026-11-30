@@ -30,6 +30,7 @@ sys.path.insert(0, RAIZ_MAIL)
 
 from mail.thunderbird import instalar as inst      # noqa: E402
 from mail.thunderbird import puente                # noqa: E402
+from mail.thunderbird.adaptador import nombre_en_cliente  # noqa: E402
 
 THUNDERBIRD = os.environ.get("MAIL_E2E_THUNDERBIRD", r"C:\Program Files\Mozilla Thunderbird\thunderbird.exe")
 PERSONA = "persona@ejemplo.test"
@@ -527,7 +528,7 @@ def _eml_libre(cabeceras, texto, adjunto=None):
 
 
 # Tres carpetas y 20 mails inventados. El nombre del directorio va saneado como lo deja el archivo (`%XX`): la tercera
-# carpeta se llama «Obras/Norte 50%».
+# carpeta se llama «Obras/Norte 50%», y en Thunderbird queda «Obras∕Norte 50%» (`nombre_en_cliente`, CONTRATO §2.6).
 ARBOL = [("Archivo 2025", ["Archivo 2025"], 8), ("Archivo 2025/Facturas", ["Archivo 2025", "Facturas"], 6),
          ("Obras%2FNorte 50%25", ["Obras/Norte 50%"], 6)]
 
@@ -618,7 +619,7 @@ def escenarios_dev2(k, ad, base):
         # getFolderInfo enseguida, de otro proceso: el conteo ya es el nuevo
         nodos = ad._llamar("carpetas", cuenta=cuenta["id"], conteo=True)
         por_nombre = {n["nombre"]: n.get("total") for n in nodos}
-        inmediato = [por_nombre.get(x) for x in ("Archivo 2025", "Facturas", "Obras/Norte 50%")]
+        inmediato = [por_nombre.get(nombre_en_cliente(x)) for x in ("Archivo 2025", "Facturas", "Obras/Norte 50%")]
         assert inmediato == [8, 6, 6], inmediato
         return {"carpetas": filas, "getFolderInfo_inmediato": inmediato}
     k.paso("importar --aplicar (crea con '/' y '%', importa 20, relee el conteo)", aplicar)
@@ -638,9 +639,11 @@ def escenarios_dev2(k, ad, base):
         k.cli("huellas", "--store", PERSONA, "--json", salida, json_=False)
         with open(salida, encoding="utf-8") as fh:
             h = json.load(fh)
-        nuestras = {tuple(n) for n, _ in hechos.values()}
+        en_cliente = lambda n: [nombre_en_cliente(x) for x in n]  # noqa: E731
+        nuestras = {tuple(en_cliente(n)) for n, _ in hechos.values()}
         reales = [i for i in h["items"] if tuple(i["carpeta"]) in nuestras]
-        esperado = [huella_eml.huella_item(d, n, leido=True, sent=True, unsent=False) for n, d in hechos.values()]
+        esperado = [huella_eml.huella_item(d, en_cliente(n), leido=True, sent=True, unsent=False)
+                    for n, d in hechos.values()]
         clave = lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False)  # noqa: E731
         faltan = sorted(set(map(clave, esperado)) - set(map(clave, reales)))
         sobran = sorted(set(map(clave, reales)) - set(map(clave, esperado)))
