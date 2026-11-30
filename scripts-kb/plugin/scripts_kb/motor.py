@@ -10,6 +10,7 @@ Cada función dice de dónde sale lo que usa, con la versión del motor contra l
 Las importaciones del motor son diferidas para que el paquete cargue aunque falte una pieza: lo que falta se rehúsa
 al usarlo, no al importar. Las pruebas sin motor reemplazan estas funciones; las pruebas contra el motor real las usan.
 """
+import contextlib
 import hashlib
 import inspect
 import mimetypes
@@ -157,6 +158,19 @@ def carpeta_del_turno(ctx):
         os.chmod(d, 0o700)
         ctx.trabajo_tmp = str(d)
     return Path(ctx.trabajo_tmp)
+
+
+def cerrojo_turno(ctx):
+    """El candado de la carpeta del turno, para escribir en ella (`async with motor.cerrojo_turno(ctx): ...`).
+    PÚBLICA desde la 0.6.36: `aislado.cerrojo_de(carpeta)` (API_PLUGINS.md): una corrida aislada lo tiene desde que manda la
+    carpeta hasta que vuelve publicada, y quien escribe ahí lo toma mientras escribe, así nada se pierde ni se pisa. Con un
+    motor sin él, un candado que no hace nada (antes no había con quién coordinar)."""
+    try:
+        from bot import aislado
+    except ImportError:
+        return contextlib.nullcontext()
+    cerrojo = getattr(aislado, "cerrojo_de", None)
+    return cerrojo(carpeta_del_turno(ctx)) if cerrojo else contextlib.nullcontext()
 
 
 def _tipo_por_firma(ruta):

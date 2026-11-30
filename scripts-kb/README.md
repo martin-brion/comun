@@ -27,7 +27,7 @@ el fileserver, el archivo de correo, los generadores, el mail libre y guardar en
 3. Sumar al catálogo (`toolbelt.json`) las operaciones con sus claves (`ejemplo/toolbelt.json`).
 4. Los toolbelts que corran por el ejecutor llevan su `bot.json` (`ejemplo/bot.json`).
 
-Probado con el motor `v0.6.36` (candidata, commit `2c19b762a6cb19c393b491718d14bea2aff88d79`, corrida del 261129: `tests/` 128 en verde,
+Probado con el motor `v0.6.36` (candidata, commit `44c086e0fd13ae0e8da60aa5be4c36c4b7fb4aed`, corrida del 261129: `tests/` 130 en verde,
 `tests_motor/` 30 en verde y 1 salteada). Pide la `v0.6.36`.
 
 **Qué ve un script.** Con el ejecutor aislado del motor (`SCRIPTS_SOCKET`), un script del KB ve su repo y sus

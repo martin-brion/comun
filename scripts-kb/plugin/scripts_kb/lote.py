@@ -59,15 +59,18 @@ def escribir_indice(carpeta, lote_id, estado, filas):
 
 
 async def preparar_carpeta(ctx, lote_id):
-    """Copia tal cual los archivos del lote a la carpeta del turno, con el índice. Devuelve (carpeta, filas)."""
+    """Copia tal cual los archivos del lote a la carpeta del turno, con el índice. Devuelve (carpeta, filas).
+    Escribe con el candado de la carpeta del turno tomado (motor.cerrojo_turno): una corrida aislada que la tiene en vuelo
+    la publica entera antes o después de esta copia, nunca en el medio."""
     estado, archivos = await motor.lote_de(ctx, lote_id)
     filas = indice(archivos)
-    carpeta = Path(motor.carpeta_del_turno(ctx)) / f"lote-{lote_id}"
-    carpeta.mkdir(parents=True, exist_ok=True)
-    for viejo in carpeta.iterdir():          # la carpeta es de este pedido: nada de una corrida anterior queda adentro
-        if viejo.is_file() or viejo.is_symlink():
-            viejo.unlink()
-    for fila, (_, _, ruta) in zip(filas, archivos):
-        (carpeta / fila["archivo"]).write_bytes(Path(ruta).read_bytes())
-    escribir_indice(carpeta, lote_id, estado, filas)
+    async with motor.cerrojo_turno(ctx):
+        carpeta = Path(motor.carpeta_del_turno(ctx)) / f"lote-{lote_id}"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        for viejo in carpeta.iterdir():      # la carpeta es de este pedido: nada de una corrida anterior queda adentro
+            if viejo.is_file() or viejo.is_symlink():
+                viejo.unlink()
+        for fila, (_, _, ruta) in zip(filas, archivos):
+            (carpeta / fila["archivo"]).write_bytes(Path(ruta).read_bytes())
+        escribir_indice(carpeta, lote_id, estado, filas)
     return carpeta, filas

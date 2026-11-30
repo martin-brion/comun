@@ -458,6 +458,14 @@ class FondoTest(unittest.TestCase):
         self.assertIn("no se pudo verificar", self.owner[0])
         self.assertEqual(s.estado().publicadas("repo-b/envios"), set())
 
+    def test_con_los_repos_de_solo_lectura_cambios_vacio_publica(self):
+        # Motor 0.6.36: la tarea ve sus repos de solo lectura y `cambios` llega siempre []. Con o sin `puede_escribir`
+        # aprobado, la corrida publica.
+        res = {"avisos": [{"clave": "g1", "texto": "Pedido 1 en tránsito"}]}
+        s = self.armar(resultado=res, cambios=[])
+        correr(s.consultar())
+        self.assertEqual(self.publicado, [(("sala", "avisos"), "Pedido 1 en tránsito")])
+
     def test_sin_identidad_de_servicio_no_corre_ni_rompe(self):
         s = self.armar(falla=motor.NoDisponible("espera al motor"))
         correr(s.consultar())

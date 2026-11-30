@@ -97,7 +97,7 @@ class OperacionesTest(unittest.TestCase):
             "sesion_nominal": lambda ctx: True, "raiz_clon": lambda ctx: self.raiz,
             "carpeta_del_turno": lambda ctx: self.turno, "correr_script": correr_script, "lote_de": lote_de,
             "entregar_pdf": entregar_pdf, "auditar": lambda *a, **k: None, "sincronizar": sincronizar,
-            "credencial_odoo": lambda ctx: self.odoo,
+            "credencial_odoo": lambda ctx: self.odoo, "cerrojo_turno": self._cerrojo,
             "config_publica": lambda: {"ODOO_URL": "https://odoo.ejemplo.test", "ODOO_DB": "prueba"},
             "consumir_aprobacion": lambda ctx, tool, args: self.aprobado,
         }.items():
@@ -160,6 +160,32 @@ class OperacionesTest(unittest.TestCase):
             with self.assertRaises(ErrorMail, msg=clave) as cm:
                 self._mail(args=[])
             self.assertIn("todavía no los recibe", str(cm.exception))
+
+    def _cerrojo(self, ctx):
+        prueba = self
+
+        class Cerrojo:
+            async def __aenter__(self):
+                prueba.en_cerrojo = True
+                prueba.__dict__.setdefault("cerrojos", []).append(ctx)
+
+            async def __aexit__(self, *exc):
+                prueba.escrito_con_cerrojo = sorted(p.name for d in prueba.turno.glob("lote-*") for p in d.iterdir())
+                prueba.en_cerrojo = False
+        return Cerrojo()
+
+    def test_el_lote_se_copia_con_el_candado_de_la_carpeta_del_turno(self):
+        self.cerrojos, self.en_cerrojo = [], False
+        corridas_con_cerrojo = []
+
+        async def correr_script(ctx, repo, script, argv, aplicar, deps=(), **declarado):
+            corridas_con_cerrojo.append(self.en_cerrojo)
+            return 0, "ok"
+        with patch.object(motor, "correr_script", correr_script):
+            correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": []}))
+        self.assertEqual(self.cerrojos, [self.ctx])
+        self.assertEqual(self.escrito_con_cerrojo, ["01.jpg", "02.pdf", "indice.json"])   # todo, dentro del candado
+        self.assertEqual(corridas_con_cerrojo, [False])     # y lo suelta antes de correr: la corrida lo toma en el motor
 
     # ------------------------------------------------------------------------------------------------ lote
     def test_lote_pasa_los_archivos_tal_cual_y_la_identidad_del_lote(self):

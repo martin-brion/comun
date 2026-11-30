@@ -3,7 +3,7 @@
 Las herramientas genéricas con que un bot corre los workflows del KB sin un plugin por circuito. Cada regla de un
 circuito vive en el toolbelt y en el workflow de su repo; el bot solo necesita correr esos scripts con la identidad de la
 persona, llevarles material del chat, entregar lo que producen y avisar lo que dejan. Probado contra el motor
-`v0.6.36` (candidata, commit `2c19b762a6cb19c393b491718d14bea2aff88d79`, corrida del 261129: `tests/` 128 en verde, `tests_motor/` 30 en verde y 1
+`v0.6.36` (candidata, commit `44c086e0fd13ae0e8da60aa5be4c36c4b7fb4aed`, corrida del 261129: `tests/` 130 en verde, `tests_motor/` 30 en verde y 1
 salteada) (§8). Pide la `v0.6.36`: el ejecutor aislado y la identidad de servicio. Ejemplos exclusivamente inventados.
 
 ## 1. Carga y registro
@@ -105,7 +105,8 @@ en el log cuáles son.
 `script_lote` **no tiene lógica de lote propia** y es agnóstico del contenido. Toda carga masiva de fotos o documentos
 la maneja un solo script de lotes del KB, el mismo en la terminal y en el bot: él arma, agrega, quita y cierra, y el agente
 decide qué workflow consume el material. La herramienta solo copia tal cual los archivos del lote del bot (los ítems
-con archivo, en su orden) a `lote-<id>/` en la carpeta del turno, con nombres fijos `NN.<ext>` (la extensión sale de la
+con archivo, en su orden) a `lote-<id>/` en la carpeta del turno (con su candado tomado, `aislado.cerrojo_de`: una corrida aislada que la
+tiene en vuelo la publica entera antes o después de la copia), con nombres fijos `NN.<ext>` (la extensión sale de la
 firma del archivo), y escribe `indice.json` con `{"lote", "estado", "archivos": [{n, archivo, tipo, sha256, item}]}`:
 datos, no reglas. Después corre la operación con `--lote <id> --carpeta <ruta>`. Las dos únicas guardas son las del motor:
 el lote es de quien lo pide y uno descartado no se retoma. Las fotos no se normalizan: el script las recibe como en la
@@ -156,7 +157,10 @@ Una ruta en los argumentos tiene que caer en el workspace de la persona o en la 
 
 ## 6. Mail de cualquier workflow (`script_mail`)
 
-El script valida y arma; el circuito de mail del motor muestra, pide el OK a esa versión y despacha.
+El script valida y arma; el circuito de mail del motor muestra, pide el OK a esa versión y despacha. Desde la 0.6.36 el
+armado y el despacho corren en el ejecutor aislado: el `.eml` vuelve por la custodia y el motor verifica su huella al
+publicarlo y antes de despachar; el despacho recibe solo la credencial de la casilla de la que sale y sale a la red por
+los `destinos` de la configuración `mail` (la del KB).
 
 1. El pedido trae `operacion`, `args`, `para`, `cc`, `asunto`, `cuerpo` y `pais` (la casilla; vacío si la persona tiene
    una sola). Direcciones, asunto y cuerpo se validan; el pedido no escribe ningún flag del contrato.
@@ -214,7 +218,7 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 ## 8. La costura con el motor
 
 Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por llamada. Probadas contra el motor `v0.6.36`
-(candidata, commit `2c19b762a6cb19c393b491718d14bea2aff88d79`, corrida del 261129: `tests/` 128 en verde, `tests_motor/` 30 en verde y 1 salteada;
+(candidata, commit `44c086e0fd13ae0e8da60aa5be4c36c4b7fb4aed`, corrida del 261129: `tests/` 130 en verde, `tests_motor/` 30 en verde y 1 salteada;
 `tests_motor/` corre con el cargador real, sin `plugins.FALLOS` y sin el servicio del host del ejecutor aislado):
 
 | Función | Del motor | Clase |
@@ -227,6 +231,7 @@ Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por ll
 | `catalogo`, `config_funcion` | `config.config_funcion` | PÚBLICA |
 | `publicar` (sala), `salas_de_flujo` | `flow_events.send_fixed`, `plugins.flujos_sala_vigentes`, `plugins.salas_de_flujo` | PÚBLICA |
 | `carpeta_del_turno` | `Ctx.trabajo_tmp` (la crea igual que el motor) | VISTA |
+| `cerrojo_turno` | `aislado.cerrojo_de(carpeta)` (0.6.36; sin él, un candado que no hace nada) | PÚBLICA |
 | `sincronizar` | `broker.sincronizar_repo` | VISTA |
 | `raiz_clon`, `repos_de` | `workspace.user_root`, `config.repo_conocido` | VISTA |
 | canal de `publicar` | `core.canal_de("matrix:")` | VISTA |
@@ -272,7 +277,8 @@ del catálogo.
 
 Un script que el bot corre solo, por reloj. Se declara en el KB (`<repo>/apps/bot/tareas.json`: script, argumentos,
 cada cuánto, sala) y se aprueba en `tareas.aprobadas` (`"<repo>/<nombre>"`: script exacto, argumentos exactos,
-credenciales, dependencias, destinos de red, entorno, rutas que puede modificar, salas, dominios de mail, intervalo
+credenciales, dependencias, destinos de red, entorno, rutas que puede modificar (sin efecto desde la 0.6.36), salas,
+dominios de mail, intervalo
 mínimo de 5 minutos o más, tope diario de avisos). `destinos` y `entorno` siguen las reglas del §2 (`entorno` apunta a la
 carpeta de la corrida) y van en el dict de la tarea a `bot.servicio.correr`; sin aprobarlos, ninguno: solo el Odoo de la
 instancia si la tarea lleva su credencial. Lo que no coincide no corre y se avisa una vez. El script deja `{"avisos": [{"clave", "texto",
@@ -284,16 +290,19 @@ corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su pro
 
 - Las declaraciones se leen del baseline (la vista del bot), no del clon de nadie. Un repo aprobado que no está ahí se
   le informa al owner.
-- La tarea corre en el ejecutor aislado, como un script de una persona: ve la copia de su repo y de sus dependencias
-  (escribible y descartable), una carpeta propia de la corrida y solo lo aprobado, con `HOME` y `TMPDIR` propios. Sin el
+- La tarea corre en el ejecutor aislado, como un script de una persona: ve su repo y sus dependencias **de solo
+  lectura**, una carpeta propia de la corrida (donde deja su `--resultado-bot`) y solo lo aprobado, con `HOME` y `TMPDIR` propios. Sin el
   ejecutor aislado (`SCRIPTS_SOCKET`), el motor no la corre; en una instancia de prueba, quien la opera puede dejar correr
   los scripts del KB dentro del bot con `SCRIPTS_SIN_AISLAR=1`.
 - El motor corre el script en una copia propia del servicio, le agrega `--resultado-bot`, le da solo las credenciales
   que nombra la aprobación (de la bóveda de servicios, con el prefijo `SERVICIO_`: `SERVICIO_ODOO_LOGIN` llega como
   `ODOO_LOGIN`, por archivo) y el destino de la instancia (`ODOO_URL`, `ODOO_DB`; sin ellos, una credencial `ODOO_*`
-  no corre). Lo que la corrida toca en una dependencia vuelve como `../<dep>/<ruta>` y nunca se publica. Las rutas se
-  cotejan por tramos exactos, como las ve el motor: una barra invertida es parte de un nombre, no un separador, y esa
-  corrida no publica.
+  no corre).
+- **Una tarea no escribe en sus repos.** Con los repos de solo lectura, `cambios` llega siempre vacío y
+  `puede_escribir` ya no tiene efecto: se acepta en la aprobación, se valida igual y no cambia nada. La política queda
+  por compatibilidad: una lista de cambios que no esté vacía (un motor anterior) se coteja como antes (lo de una
+  dependencia vuelve como `../<dep>/<ruta>` y nunca se publica; tramos exactos, sin barra invertida) y fuera de lo
+  aprobado no publica nada.
 - **El destino lo da la instancia, no la tarea.** Una declaración o una aprobación cuyos `args` lleven un flag
   reservado (`--apply --aplicar --target --yes-prod --resultado-bot --estado-bot --huella`, ni abreviado, ni con `=`
   o «_»), una opción corta, `--` o un `@archivo` no corre, y el owner recibe una vez el motivo. Una tarea no tiene flag de aplicar: escribe solo

@@ -13,7 +13,9 @@ Lo que este módulo garantiza, con su prueba negativa:
 - el KB no puede cambiar el script ni los argumentos aprobados, bajar del intervalo mínimo ni avisar a una sala de
   otro repo;
 - una corrida que toca su propio código o algo fuera de las rutas aprobadas no publica nada (descartar el commit es
-  del motor, que no lo sube: acá se decide, no se revierte);
+  del motor, que no lo sube: acá se decide, no se revierte). Desde el motor 0.6.36 la tarea ve sus repos de solo
+  lectura y `cambios` llega siempre vacío: `puede_escribir` se sigue validando, por compatibilidad, pero ya no tiene
+  efecto;
 - un aviso sale una sola vez por clave, solo a la sala aprobada o a un mail de un dominio aprobado, con tope diario;
 - ni la declaración ni la aprobación llevan un flag reservado (`contrato.RESERVADOS_BASE`, ni abreviado, ni con `=` o
   «_», ni una opción corta que pueda ser su alias, ni `--` o `@archivo`; las mismas formas que rehúsa el motor): el destino (prueba o producción) y el archivo de resultado los pone la
