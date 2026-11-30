@@ -1290,6 +1290,40 @@ class TestImportar(ConArbolDeEml):
         self.assertNotIn("Elementos enviados", nombres)
         self.assertNotIn("Elementos eliminados", nombres)
 
+    def test_dos_carpetas_fusionadas_en_el_mismo_destino_se_verifican_juntas(self):
+        politicas.registrar(types.SimpleNamespace(
+            carpetas_especiales=lambda: {"Elementos enviados": "sent", "Enviados viejos": "sent"}))
+        self.mail("Elementos enviados", "Uno")
+        self.mail("Elementos enviados", "En las dos", message_id="<doble@ejemplo.test>")
+        self.mail("Enviados viejos", "Dos")
+        self.mail("Enviados viejos", "En las dos", message_id="<doble@ejemplo.test>")
+        antes = len(self.en("account1://Sent"))
+        r = self.ad.importar(self.origen)
+        self.assertEqual(r["totales"]["entrarian"], 3, r["carpetas"])     # el que está en las dos entra una vez
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(r["totales"]["importados"], 3)
+        self.assertEqual(len(self.en("account1://Sent")), antes + 3)
+        self.assertEqual([f["despues"] for f in r["carpetas"]], [antes + 3, antes + 3])
+
+    def test_una_carpeta_que_no_se_puede_recorrer_es_un_error(self):
+        self.mail("Clientes", "Uno")
+        self.mail("Clientes/Cerrada", "Dos")
+        walk = os.walk
+
+        def sin_permiso(top, onerror=None, **kw):
+            for ruta, dirs, archivos in walk(top, onerror=onerror, **kw):
+                if os.path.basename(ruta) == "Cerrada":
+                    onerror(PermissionError(13, "Permiso denegado", ruta))
+                    continue
+                yield ruta, [d for d in dirs], archivos
+
+        with mock.patch("mail.adaptador.os.walk", sin_permiso):
+            r = self.ad.importar(self.origen, aplicar=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("no se pudo recorrer «Clientes", " ".join(r["errores"]))
+        self.assertIn("PermissionError", " ".join(r["errores"]))
+
     def test_sin_la_carpeta_especial_no_se_inventa(self):
         politicas.registrar(types.SimpleNamespace(carpetas_especiales=lambda: {"Correo no deseado": "junk"}))
         self.mail("Correo no deseado", "Spam viejo")

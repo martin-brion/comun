@@ -233,6 +233,23 @@ class TestFilaDeHuellas(unittest.TestCase):
                                               _parte("text/calendar; method=REPLY", "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n")])
         self.assertEqual(H.huella_item(respuesta, [])["clase"], "IPM.Note")
 
+    def test_un_aviso_o_una_convocatoria_adjuntos_no_cambian_la_clase(self):
+        aviso = _mp(BASE[:3] + ["Message-ID: <aviso@ejemplo.test>", "Subject: No entregado", "MIME-Version: 1.0"],
+                    "report; report-type=delivery-status", "b20", [
+                        _parte("text/plain", "No se pudo entregar.\r\n"),
+                        _parte("message/delivery-status",
+                               "Reporting-MTA: dns; mx.ejemplo.test\r\n\r\nAction: failed\r\n")])
+        self.assertEqual(H.huella_item(aviso, [])["clase"], "REPORT.IPM.Note.NDR")
+        convocatoria = eml(BASE[:3] + ["Message-ID: <conv@ejemplo.test>", "Subject: Reunión", "MIME-Version: 1.0",
+                                       "Content-Type: text/calendar; method=REQUEST"],
+                           "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n")
+        for adentro in (aviso, convocatoria):
+            crudo = _mp(BASE, "mixed", "b21", [
+                _parte("text/plain", "Te reenvío esto.\r\n"),
+                b'Content-Type: message/rfc822\r\nContent-Disposition: attachment; filename="adjunto.eml"\r\n\r\n'
+                + adentro])
+            self.assertEqual(H.huella_item(crudo, [])["clase"], "IPM.Note")
+
     def test_sensitivity_y_sender(self):
         i = self.item("marca_privado_y_sender")
         self.assertEqual((i["sensitivity"], i["sender"], i["de"]), (2, "secre@ejemplo.test", "ana@ejemplo.test"))

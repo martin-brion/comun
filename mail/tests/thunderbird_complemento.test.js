@@ -348,8 +348,10 @@ prueba("redactar: Reply-To y las cabeceras del hilo del mensaje relacionado", as
   igual(nombres(m, "messages.getHeaders").map(x => x[1]), [[1]]);
   const f = await o.redactar({ tipo: "reenviar", id: 2 });
   assert.equal(f.detalles.relatedHeaders.messageId, "<m2@ejemplo.test>");
-  const ilegible = await o.redactar({ tipo: "responder", id: 3 });
-  igual(ilegible.detalles.relatedHeaders, { messageId: "", inReplyTo: "", references: "" });
+  // Sin las cabeceras del respondido no se sabe el hilo que Thunderbird puso: la redacción se cierra y la orden falla.
+  const cerradas = nombres(m, "windows.remove").length;
+  await assert.rejects(o.redactar({ tipo: "responder", id: 3 }), /no se pudieron leer las cabeceras del mensaje respondido/);
+  assert.equal(nombres(m, "windows.remove").length, cerradas + 1);
   m.compose.getComposeDetails = async () => ({ type: "reply", relatedMessageId: 1,
     replyTo: ["Persona <persona@ejemplo.test>"] });
   igual((await o.redactar({ tipo: "responder", id: 1 })).detalles.replyTo, ["Persona <persona@ejemplo.test>"]);
@@ -387,9 +389,9 @@ prueba("guardar_redaccion: cambios, adjuntos, guardado como borrador y cierre", 
 prueba("redacciones, abrir y libretas", async () => {
   const m = crearMessenger();
   const o = cargar(m, true).crearOrdenes(m);
-  await o.redactar({ tipo: "responder", id: 3 });
+  await o.redactar({ tipo: "responder", id: 2 });
   igual(await o.redacciones(), [{ pestana: 60, ventana: 1060, asunto: "Re: x", tipo: "reply",
-    relacionado: 3, borrador: null }]);
+    relacionado: 2, borrador: null }]);
   igual(nombres(m, "tabs.query")[0][1], [{ type: "messageCompose" }]);
   await o.abrir({ id: 1 });
   igual(nombres(m, "messageDisplay.open")[0][1], [{ messageId: 1, location: "window" }]);

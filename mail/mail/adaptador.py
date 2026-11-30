@@ -43,12 +43,18 @@ def leer_arbol_eml(origen):
     `{"carpetas": [{"niveles": [nombre exacto, ...], "archivos": [ruta, ...]}], "sueltos": [ruta, ...],
     "ignorados": n}`. Las carpetas van con el padre antes que sus hijas y sin tope de profundidad; también las que no
     tienen mensajes (una carpeta vacía del árbol es una carpeta). `sueltos` son los `.eml` que cuelgan directo de
-    `origen`, sin carpeta; `ignorados`, los demás archivos (el manifiesto, los censos…). Levanta `NotADirectoryError`
-    si `origen` no es un directorio."""
+    `origen`, sin carpeta; `ignorados`, los demás archivos (el manifiesto, los censos…); `errores`, cada carpeta
+    que no se pudo recorrer (sin permiso, por ejemplo), con la ruta relativa al origen: lo que tiene adentro no está
+    en `carpetas`. Levanta `NotADirectoryError` si `origen` no es un directorio."""
     if not os.path.isdir(origen):
         raise NotADirectoryError(f"el origen no es un directorio: {origen}")
-    carpetas, sueltos, ignorados = [], [], 0
-    for ruta, dirs, archivos in os.walk(origen):
+    carpetas, sueltos, ignorados, errores = [], [], 0, []
+
+    def al_fallar(e):
+        rel = os.path.relpath(e.filename, origen) if getattr(e, "filename", None) else origen
+        errores.append(f"no se pudo recorrer «{rel}»: {e.__class__.__name__}")
+
+    for ruta, dirs, archivos in os.walk(origen, onerror=al_fallar):
         dirs.sort(key=lambda d: (nombre_de_carpeta(d).casefold(), d))
         emls = [os.path.join(ruta, f) for f in sorted(archivos) if f.lower().endswith(".eml")]
         ignorados += len(archivos) - len(emls)
@@ -57,7 +63,7 @@ def leer_arbol_eml(origen):
             continue
         rel = os.path.relpath(ruta, origen).split(os.sep)
         carpetas.append({"niveles": [nombre_de_carpeta(t) for t in rel], "archivos": emls})
-    return {"carpetas": carpetas, "sueltos": sueltos, "ignorados": ignorados}
+    return {"carpetas": carpetas, "sueltos": sueltos, "ignorados": ignorados, "errores": errores}
 
 
 class Adaptador:

@@ -114,15 +114,19 @@ por su propio camino).
   el de la carpeta con el saneo del archivo **revertido**: `%XX` (un byte ASCII) vuelve a su carácter, así que `%2F` es
   `/`, `%25` es `%`, `%20` y `%2E` son el espacio y el punto del borde y `%43ON` es `CON`. Un `%XX` de 0x80 o más no lo
   escribió el saneo y queda como está. Los demás archivos del árbol (`manifiesto.json`, los censos) se ignoran y se
-  cuentan. Un `.eml` que cuelga directo del origen no tiene carpeta: no se importa y cuenta como error.
+  cuentan. Un `.eml` que cuelga directo del origen no tiene carpeta: no se importa y cuenta como error. Una carpeta del
+  árbol que no se puede recorrer (sin permiso, por ejemplo) también es un error, con su ruta: lo que tiene adentro no
+  se ve y el resultado no puede dar `ok`.
 - **Dónde va.** Bajo `--raiz` (alias o ruta de una carpeta que existe; por defecto, la raíz de la casilla) y en la
   casilla de `--cuenta` (por defecto, la principal). Las carpetas se buscan por nombre sin mayúsculas ni blancos de
   borde, nivel por nivel, y no por alias. Una carpeta del primer nivel del árbol que la política
   `carpetas_especiales()` de la casa (§5) nombra va a esa carpeta especial del cliente, encontrada por su uso y no por
   su nombre (así «Elementos enviados» de un árbol de Outlook se fusiona con el «Enviados» de Thunderbird), y lo que
   cuelga de ella va debajo. El ensayo lo dice (`especial`, `destino`). Si la casilla todavía no tiene esa carpeta
-  especial, es un error y no se crea otra. Sin la política, cada carpeta va por su nombre. La Bandeja de salida no se
-  importa.
+  especial, es un error y no se crea otra. Dos carpetas del árbol que van a la misma especial comparten el destino: un
+  mail que está en las dos entra una vez (cuenta como `repetido` en la segunda) y el conteo final se verifica para las
+  dos juntas, `antes` más lo que importaron entre ambas. Sin la política, cada carpeta va por su nombre. La Bandeja de
+  salida no se importa.
 - **Ensayo por defecto.** No toca nada. Por carpeta: cuántos mails hay en el árbol (`en_arbol`), cuántos ya están en la
   carpeta de destino (`ya_estan`), cuántos son repetidos dentro del mismo árbol y carpeta (`repetidos`) y cuántos
   entrarían (`entrarian` = `en_arbol` − `ya_estan` − `repetidos`), y si la carpeta es nueva.
@@ -141,7 +145,8 @@ por su propio camino).
 - **Salida.** Texto por carpeta y un resumen; con `--json`, el informe: `cuenta`, `raiz`, `aplicar`, `ok`, `carpetas`
   (`ruta`, `niveles`, `existe`, `especial`, `destino`, `en_arbol`, `repetidos`, `ya_estan`, `entrarian`, `antes` y, con `--aplicar`, `creada`,
   `importados`, `despues`, `ok`, `errores`), `totales`, `sin_carpeta`, `ignorados` y `errores`.
-- **Código de salida.** 0 si no hubo errores y, con `--aplicar`, el conteo de cada carpeta dio `antes + importados`;
+- **Código de salida.** 0 si no hubo errores y, con `--aplicar`, el conteo de cada carpeta dio `antes + importados`
+  (de todas las filas que van a ella);
   1 si no (el ensayo también sale con 1 si ya sabe que hay un error, como un `.eml` suelto o la Bandeja de salida); 3 si
   el cliente no importa; 4 si Thunderbird no está.
 
@@ -374,7 +379,9 @@ no se comprobó.
 - **El asunto.** Thunderbird guarda el de una respuesta sin el «Re: »: el adaptador lee el asunto entero de las
   cabeceras para `listar`, `buscar` y `leer`, y `buscar --asunto "Re: X"` busca «X».
 - **Borradores.** `nuevo`, `responder` y `reenviar` abren la ventana de redacción de Thunderbird, que pone la firma de
-  la identidad y, en una respuesta o un reenvío, la cita y las cabeceras del hilo (`In-Reply-To`, `References`). El
+  la identidad y, en una respuesta o un reenvío, la cita y las cabeceras del hilo (`In-Reply-To`, `References`). Si
+  Thunderbird no deja leer las cabeceras del mensaje respondido o reenviado, la ventana se cierra y el comando falla:
+  sin ellas no se sabe qué hilo quedó en el borrador, y una política del hilo (§5) no puede decidir. El
   texto propio va arriba de todo y el borrador se guarda en Borradores (`compose.saveMessage`); con `--draft` la
   ventana se cierra al guardar (se ve un instante). Se probó también armar la respuesta como `.eml` en Python e
   importarla a Borradores: deja el hilo igual de bien, pero sin la cita ni la firma de Thunderbird, así que queda la
