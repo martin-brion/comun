@@ -6,7 +6,8 @@
 - **Al cambiar un borrador guardado** (`editar-borrador`, `destinatarios-borrador`, `*-adjunto`): la API no deja
   editar un borrador en el lugar. Se reescribe su `.eml` (este módulo), se importa a Borradores como uno nuevo y el
   viejo va a la Papelera. Las cabeceras del hilo (`In-Reply-To`, `References`) y las de Thunderbird
-  (`X-Mozilla-Draft-Info`, `X-Identity-Key`) viajan tal cual; cambian el `Message-ID` y la fecha. Un mail adjunto
+  (`X-Mozilla-Draft-Info`, `X-Identity-Key`) viajan tal cual, salvo que una política cambie las del hilo
+  (`cambiar_hilo`: la API de redacción no deja escribirlas); cambian el `Message-ID` y la fecha. Un mail adjunto
   (`message/rfc822`) es un adjunto indivisible: no se abre, no se lista lo de adentro y sale con sus mismos bytes.
 """
 import email
@@ -117,13 +118,209 @@ def tablas_html(html, min_filas=2):
 
 
 # ------------------------------------------------------------------------------------- borrador en redacción
+# Los tipos de destinatario del `MailItem` de COM (`OlMailRecipientType`) y la lista del borrador de cada uno.
+PARA, CC, CCO = 1, 2, 3
+_LISTA_DE_TIPO = {PARA: "para", CC: "cc", CCO: "cco"}
+_TIPO_DE_LISTA = {v: k for k, v in _LISTA_DE_TIPO.items()}
+
+# Las cabeceras del hilo, por la `proptag` MAPI con que las pide una política escrita para Outlook
+# (`PropertyAccessor.GetProperty("http://schemas.microsoft.com/mapi/proptag/0x1042001F")`).
+EN_RESPUESTA_A, REFERENCIAS = "In-Reply-To", "References"
+_PROPTAG = {"0x1042001f": EN_RESPUESTA_A, "0x1039001f": REFERENCIAS}
+_PREFIJO_PROPTAG = "http://schemas.microsoft.com/mapi/proptag/"
+
+
+class PropiedadInexistente(LookupError):
+    """El borrador no tiene esa cabecera (en Outlook, `GetProperty` también lanza)."""
+
+
+class PropiedadNoSoportada(LookupError):
+    """Una `proptag` que el borrador de Thunderbird no conoce: solo están las dos del hilo."""
+
+
+def _cabecera_de(prop):
+    clave = str(prop or "").strip()
+    if clave.lower().startswith(_PREFIJO_PROPTAG):
+        clave = clave[len(_PREFIJO_PROPTAG):]
+    nombre = _PROPTAG.get(clave.lower())
+    if nombre is None:
+        raise PropiedadNoSoportada(f"el borrador de Thunderbird solo conoce las propiedades de In-Reply-To "
+                                   f"(0x1042001F) y References (0x1039001F), no {prop!r}")
+    return nombre
+
+
+def _ids(texto):
+    """Los `<id>` de una cabecera de hilo, en orden y sin repetir."""
+    out = []
+    for i in re.findall(r"<[^<>\s]+>", texto or ""):
+        if i not in out:
+            out.append(i)
+    return out
+
+
+def _con_angulos(mid):
+    mid = (mid or "").strip()
+    if not mid:
+        return ""
+    return mid if mid.startswith("<") else f"<{mid.strip('<>')}>"
+
+
+def hilo_de_la_redaccion(detalles, operacion):
+    """In-Reply-To y References del borrador, como los arma Thunderbird al abrir la redacción.
+
+    En una respuesta: In-Reply-To es el `Message-ID` del mensaje respondido, y References son las References del
+    respondido (o su In-Reply-To, si no trae References: Thunderbird arma así el hilo de su base) más su `Message-ID`
+    (RFC 5322 §3.6.4). En un reenvío, las dos son el `Message-ID` del reenviado: así las guarda Thunderbird 161
+    (medido en real, README «Cómo se comprueba Thunderbird»). Un mail nuevo no tiene. Las References largas no se
+    recortan: Thunderbird las recorta al guardar según el largo de la cabecera. `relatedHeaders` lo trae el
+    complemento (`redactar`)."""
+    hilo = {EN_RESPUESTA_A: None, REFERENCIAS: None}
+    rel = detalles.get("relatedHeaders") or {}
+    tipo = detalles.get("type") or {"responder": "reply", "reenviar": "forward"}.get(operacion)
+    if tipo == "forward":
+        mid = _con_angulos(rel.get("messageId"))
+        if mid:
+            hilo[EN_RESPUESTA_A] = hilo[REFERENCIAS] = mid
+        return hilo
+    if tipo != "reply":
+        return hilo
+    mid = _con_angulos(rel.get("messageId"))
+    previas = _ids(rel.get("references")) or _ids(rel.get("inReplyTo"))[:1]
+    if mid:
+        hilo[EN_RESPUESTA_A] = mid
+        previas = [i for i in previas if i != mid] + [mid]
+    if previas:
+        hilo[REFERENCIAS] = " ".join(previas)
+    return hilo
+
+
+class Destinatario:
+    """Un destinatario de `Recipients` o `ReplyRecipients`, como el `Recipient` de COM: `Address`, `Name` y `Type`
+    (1 Para, 2 CC, 3 CCO). Cambiar `Type` lo pasa a esa lista del borrador. Es una vista: lee y escribe en el
+    borrador."""
+
+    def __init__(self, borrador, lista, texto):
+        self._b, self._lista, self._texto = borrador, lista, texto
+
+    @property
+    def Address(self):
+        return email.utils.parseaddr(self._texto)[1] or self._texto.strip()
+
+    @property
+    def Name(self):
+        nombre, dire = email.utils.parseaddr(self._texto)
+        return nombre or dire or self._texto.strip()
+
+    @property
+    def Type(self):
+        return _TIPO_DE_LISTA.get(self._lista, PARA)
+
+    @Type.setter
+    def Type(self, tipo):
+        if self._lista not in _TIPO_DE_LISTA:
+            raise ValueError("un destinatario de Reply-To no tiene tipo: se agrega o se quita")
+        destino = _LISTA_DE_TIPO.get(int(tipo))
+        if destino is None:
+            raise ValueError(f"tipo de destinatario {tipo!r}: va 1 (Para), 2 (CC) o 3 (CCO)")
+        if destino == self._lista:
+            return
+        origen = getattr(self._b, self._lista)
+        if self._texto in origen:
+            origen.remove(self._texto)
+        getattr(self._b, destino).append(self._texto)
+        self._lista = destino
+
+    def Resolve(self):
+        return True
+
+    @property
+    def Resolved(self):
+        return True
+
+    def __repr__(self):
+        return f"<Destinatario {self._lista} {self._texto!r}>"
+
+
+class Destinatarios:
+    """`Recipients` (sobre Para, CC y CCO, en ese orden) o `ReplyRecipients` (sobre Reply-To), como la colección de
+    COM: `Count`, `Item(i)` desde 1, `Remove(i)`, `Add(dir)` (agrega como Para, o a Reply-To, y devuelve el
+    destinatario) y `ResolveAll()` (en Thunderbird no hay nada que resolver). Es una vista viva sobre las listas del
+    borrador."""
+
+    def __init__(self, borrador, listas):
+        self._b, self._listas = borrador, listas
+
+    def _todos(self):
+        return [(lista, i, texto) for lista in self._listas for i, texto in enumerate(getattr(self._b, lista))]
+
+    @property
+    def Count(self):
+        return len(self._todos())
+
+    def _en(self, indice):
+        todos = self._todos()
+        i = int(indice)
+        if not 1 <= i <= len(todos):
+            raise IndexError(f"no hay destinatario {indice} (hay {len(todos)}; van desde 1)")
+        return todos[i - 1]
+
+    def Item(self, indice):
+        lista, _, texto = self._en(indice)
+        return Destinatario(self._b, lista, texto)
+
+    def Remove(self, indice):
+        lista, i, _ = self._en(indice)
+        del getattr(self._b, lista)[i]
+
+    def Add(self, direccion_):
+        texto = str(direccion_ or "").strip()
+        if not texto:
+            raise ValueError("Add: falta la dirección")
+        getattr(self._b, self._listas[0]).append(texto)
+        return Destinatario(self._b, self._listas[0], texto)
+
+    def ResolveAll(self):
+        return True
+
+    def __len__(self):
+        return self.Count
+
+    def __iter__(self):
+        return iter([Destinatario(self._b, lista, texto) for lista, _, texto in self._todos()])
+
+
+class AccesoPropiedades:
+    """El `PropertyAccessor` del borrador, solo para las dos cabeceras del hilo (In-Reply-To, References).
+
+    `GetProperty` da el valor del borrador (no el del mensaje respondido) y lanza `PropiedadInexistente` si no tiene,
+    como el `MailItem`. `SetProperty` y `DeleteProperty` cambian el valor: el adaptador lo escribe en el borrador
+    guardado (CONTRATO §7.2, «Cambios a un borrador»)."""
+
+    def __init__(self, borrador):
+        self._b = borrador
+
+    def GetProperty(self, prop):
+        valor = self._b.hilo[_cabecera_de(prop)]
+        if not valor:
+            raise PropiedadInexistente(f"el borrador no tiene {_cabecera_de(prop)}")
+        return valor
+
+    def SetProperty(self, prop, valor):
+        limpio = " ".join(str(valor or "").split())
+        self._b.hilo[_cabecera_de(prop)] = limpio or None
+
+    def DeleteProperty(self, prop):
+        self._b.hilo[_cabecera_de(prop)] = None
+
+
 class Borrador:
     """La redacción que reciben las políticas de la casa en Thunderbird (`con_cuerpo`, `despues_de_armar`).
 
-    Campos: `para`, `cc`, `cco` (listas de direcciones), `asunto`, `html` (el documento entero, con firma y cita),
-    `texto` (si la identidad redacta en texto plano), `identidad` (id de Thunderbird) y `operacion`. Para que una
-    política escrita para Outlook ande sin cambios, también responde a `To`, `CC`, `BCC` (texto con `; `),
-    `Subject` y `HTMLBody`, como el `MailItem` de COM."""
+    Campos: `para`, `cc`, `cco`, `reply_to` (listas de direcciones), `asunto`, `html` (el documento entero, con firma
+    y cita), `texto` (si la identidad redacta en texto plano), `identidad` (id de Thunderbird), `operacion` e `hilo`
+    (In-Reply-To y References del borrador). Para que una política escrita para Outlook ande sin cambios, también
+    responde como el `MailItem` de COM: `To`, `CC`, `BCC` (texto con `; `), `Subject`, `HTMLBody`, `Body` (el texto
+    plano), `Recipients`, `ReplyRecipients` y `PropertyAccessor` (las dos cabeceras del hilo)."""
 
     cliente = "thunderbird"
 
@@ -132,11 +329,14 @@ class Borrador:
         self.para = list(detalles.get("to") or [])
         self.cc = list(detalles.get("cc") or [])
         self.cco = list(detalles.get("bcc") or [])
+        self.reply_to = list(detalles.get("replyTo") or [])
         self.asunto = detalles.get("subject") or ""
         self.html = detalles.get("body") or ""
         self.texto = detalles.get("plainTextBody") or ""
         self.texto_plano = bool(detalles.get("isPlainText"))
         self.identidad = detalles.get("identityId")
+        self.hilo = hilo_de_la_redaccion(detalles, operacion)
+        self._hilo_al_abrir = dict(self.hilo)
 
     def _texto(campo):
         return property(lambda s: "; ".join(getattr(s, campo)),
@@ -146,6 +346,11 @@ class Borrador:
     del _texto
     Subject = property(lambda s: s.asunto, lambda s, v: setattr(s, "asunto", v or ""))
     HTMLBody = property(lambda s: s.html, lambda s, v: setattr(s, "html", v or ""))
+    # En una redacción HTML lo que se guarda es `HTMLBody`; `Body` cuenta solo si la identidad redacta en texto plano.
+    Body = property(lambda s: s.texto, lambda s, v: setattr(s, "texto", v or ""))
+    Recipients = property(lambda s: Destinatarios(s, ("para", "cc", "cco")))
+    ReplyRecipients = property(lambda s: Destinatarios(s, ("reply_to",)))
+    PropertyAccessor = property(lambda s: AccesoPropiedades(s))
 
     def poner_cuerpo(self, html):
         """El texto propio arriba de lo que armó Thunderbird."""
@@ -155,13 +360,19 @@ class Borrador:
             self.html = insertar_arriba(self.html, html)
 
     def cambios(self):
-        """Lo que se le pasa a `compose.setComposeDetails`."""
-        d = {"to": self.para, "cc": self.cc, "bcc": self.cco, "subject": self.asunto}
+        """Lo que se le pasa a `compose.setComposeDetails`. Las cabeceras del hilo no van: la API no deja escribirlas
+        (`hilo_cambiado`)."""
+        d = {"to": self.para, "cc": self.cc, "bcc": self.cco, "replyTo": self.reply_to, "subject": self.asunto}
         if self.texto_plano:
             d["plainTextBody"] = self.texto
         else:
             d["body"] = self.html
         return d
+
+    def hilo_cambiado(self):
+        """Las cabeceras del hilo que las políticas cambiaron, `{nombre: valor}` (`None` = quitarla); vacío si
+        ninguna."""
+        return {k: v for k, v in self.hilo.items() if v != self._hilo_al_abrir.get(k)}
 
 
 def quitar_destinatarios(borrador, patrones):
@@ -358,6 +569,16 @@ def cambiar_destinatarios(msg, to=None, cc=None):
         lista = _direcciones(cc)
         if lista:
             msg["Cc"] = ", ".join(lista)
+
+
+def cambiar_hilo(msg, cambios):
+    """Escribe In-Reply-To y References (`{nombre: valor}`; `None` la quita)."""
+    for nombre, valor in cambios.items():
+        if nombre not in (EN_RESPUESTA_A, REFERENCIAS):
+            raise ValueError(f"cabecera de hilo desconocida: {nombre!r}")
+        del msg[nombre]
+        if valor:
+            msg[nombre] = " ".join(str(valor).split())
 
 
 def agregar_adjunto(msg, ruta, nombre=None):

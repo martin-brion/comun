@@ -314,6 +314,9 @@ prueba("cambios: actualizar, mover con el id nuevo, importar y crear carpeta", a
   assert.equal(archivo.type, "message/rfc822");
   igual([carpeta, props], ["account1://Drafts", { read: true }]);
   assert.equal((await o.crear_carpeta({ padre: "account1://", nombre: "Obras" })).nombre, "Obras");
+  // `importar` crea las carpetas con su nombre exacto: con barra y con porcentaje también (el esquema pide texto).
+  assert.equal((await o.crear_carpeta({ padre: "account1://", nombre: "Ofertas/2026 100%" })).nombre, "Ofertas/2026 100%");
+  igual(nombres(m, "folders.create").map(c => c[1][1]), ["Obras", "Ofertas/2026 100%"]);
 });
 
 prueba("redactar: cada tipo abre la redacción que corresponde", async () => {
@@ -330,6 +333,37 @@ prueba("redactar: cada tipo abre la redacción que corresponde", async () => {
   igual(r.detalles.to, []);
   assert.equal(r.detalles.type, "forward");
   await assert.rejects(o.redactar({ tipo: "enviar", id: 1 }), /desconocido/);
+});
+
+prueba("redactar: Reply-To y las cabeceras del hilo del mensaje relacionado", async () => {
+  const m = crearMessenger();
+  const o = cargar(m, true).crearOrdenes(m);
+  const n = await o.redactar({ tipo: "nuevo" });
+  igual(n.detalles.replyTo, []);
+  assert.equal(n.detalles.relatedHeaders, null, "un mail nuevo no tiene mensaje relacionado");
+  assert.equal(nombres(m, "messages.getHeaders").length, 0);
+  const r = await o.redactar({ tipo: "responder", id: 1 });
+  igual(r.detalles.relatedHeaders, { messageId: "<m1@ejemplo.test>", inReplyTo: "<m0@ejemplo.test>",
+    references: "" });
+  igual(nombres(m, "messages.getHeaders").map(x => x[1]), [[1]]);
+  const f = await o.redactar({ tipo: "reenviar", id: 2 });
+  assert.equal(f.detalles.relatedHeaders.messageId, "<m2@ejemplo.test>");
+  // Sin las cabeceras del respondido no se sabe el hilo que Thunderbird puso: la redacción se cierra y la orden falla.
+  const cerradas = nombres(m, "windows.remove").length;
+  await assert.rejects(o.redactar({ tipo: "responder", id: 3 }), /no se pudieron leer las cabeceras del mensaje respondido/);
+  assert.equal(nombres(m, "windows.remove").length, cerradas + 1);
+  m.compose.getComposeDetails = async () => ({ type: "reply", relatedMessageId: 1,
+    replyTo: ["Persona <persona@ejemplo.test>"] });
+  igual((await o.redactar({ tipo: "responder", id: 1 })).detalles.replyTo, ["Persona <persona@ejemplo.test>"]);
+});
+
+prueba("guardar_redaccion: Reply-To va en los cambios de la redacción", async () => {
+  const m = crearMessenger();
+  const o = cargar(m, true).crearOrdenes(m);
+  const t = await o.redactar({ tipo: "responder", id: 1 });
+  await o.guardar_redaccion({ pestana: t.pestana, detalles: { to: ["Ana <ana@ejemplo.test>"],
+    cc: ["catchall@ejemplo.test"], bcc: [], replyTo: ["persona@ejemplo.test"], subject: "Re: x", body: "<p>y</p>" } });
+  igual(nombres(m, "compose.setComposeDetails")[0][1][1].replyTo, ["persona@ejemplo.test"]);
 });
 
 prueba("guardar_redaccion: cambios, adjuntos, guardado como borrador y cierre", async () => {
@@ -355,9 +389,9 @@ prueba("guardar_redaccion: cambios, adjuntos, guardado como borrador y cierre", 
 prueba("redacciones, abrir y libretas", async () => {
   const m = crearMessenger();
   const o = cargar(m, true).crearOrdenes(m);
-  await o.redactar({ tipo: "responder", id: 3 });
+  await o.redactar({ tipo: "responder", id: 2 });
   igual(await o.redacciones(), [{ pestana: 60, ventana: 1060, asunto: "Re: x", tipo: "reply",
-    relacionado: 3, borrador: null }]);
+    relacionado: 2, borrador: null }]);
   igual(nombres(m, "tabs.query")[0][1], [{ type: "messageCompose" }]);
   await o.abrir({ id: 1 });
   igual(nombres(m, "messageDisplay.open")[0][1], [{ messageId: 1, location: "window" }]);

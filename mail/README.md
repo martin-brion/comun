@@ -135,7 +135,28 @@ Qué hace, en orden:
    texto arriba de la cita, `responder --todos --quitar --cc`, `reenviar --draft`, `editar-borrador` (el hilo sigue y
    el viejo va a la Papelera), `destinatarios-borrador`, `agregar-adjunto`, `quitar-adjunto`, el envío y `actualizar`
    con código 3, `nuevo` sin `--draft` con la ventana abierta, que un borrador abierto no se edita, y `abrir`.
-5. Cierra ese Thunderbird por su PID (los procesos con ese perfil en la línea de comandos, nunca por nombre), borra la
+5. Lo de 0.1.0-dev.2 (se saltea con `--solo-dev1`):
+   - **`importar`**: arma en `<base>/arbol` un árbol inventado de 3 carpetas y 20 mails (`Archivo 2025`,
+     `Archivo 2025/Facturas` y `Obras%2FNorte 50%25`, que es la carpeta «Obras/Norte 50%»; uno sin `Message-ID`, la
+     mitad con un adjunto, y un `manifiesto.json` que se ignora). El ensayo dice 3 carpetas nuevas y 20 que entrarían;
+     `--aplicar` crea las carpetas, importa los 20 y relee el conteo; enseguida, `carpetas` con conteo desde otro
+     proceso (`getFolderInfo`) ya da 8, 6 y 6. Volver a importar: el ensayo dice que ya están los 20 (también el que
+     no tiene `Message-ID`) y `--aplicar` no importa ninguno.
+   - **`huellas`** de la casilla: las de las tres carpetas tienen que ser exactamente las que da
+     `mail.huella_eml.huella_item` sobre los `.eml` de origen (leídos, enviados). Las diferencias quedan en
+     `<base>/huellas_diferencias.json`.
+   - **Políticas del ejemplo** (`ejemplo/fachadas/politicas_de_la_casa.py`, envueltas en `<base>/politicas_e2e.py`, que
+     anota en `<base>/notas_politicas.jsonl` lo que ve cada punto: destinatarios, Reply-To y `PropertyAccessor`). La
+     identidad tiene `catchall@ejemplo.test` de Reply-To. Siembra un hilo de tres (abuelo, un padre con `catchall@` en
+     Para y un `Message-ID` del sistema de gestión inventado, y la respuesta) y otro con 40 References.
+     `responder --todos`: `catchall@` pasa a CC, y In-Reply-To y References del borrador guardado son las que dio el
+     `PropertyAccessor`. `responder --todos --fuera-del-sistema --draft`: sin `catchall@` en Para, CC ni Reply-To, sin
+     In-Reply-To (era del sistema) y con References solo el abuelo; el guardado de antes en la Papelera y ninguna
+     ventana de redacción abierta. Lo mismo sin `--draft`: la redacción se cierra y se muestra el borrador nuevo.
+   - **Lo que se mide** (el paso pasa y anota lo que vio): con References largas, cuántos ids guarda Thunderbird y
+     cuántos dice el borrador; en un reenvío, qué In-Reply-To y References escribe Thunderbird y qué dice el
+     `PropertyAccessor`.
+6. Cierra ese Thunderbird por su PID (los procesos con ese perfil en la línea de comandos, nunca por nombre), borra la
    instalación y deja el registro como estaba.
 
 Imprime cada paso con `[ok]` o `[FALLA]` y lo guarda en `<base>/resultado.json`; el registro de Thunderbird queda en
@@ -144,3 +165,13 @@ registrado para mirar a mano (`--paso cerrar` lo cierra después). A mano, con l
 `nuevo` sin `--draft` tiene la firma debajo del texto, y en Borradores la respuesta muestra la cita debajo.
 
 El perfil de la persona (`%APPDATA%\Thunderbird\Profiles`) no se lee ni se toca.
+
+Lo que midió la prueba en Thunderbird 161 (261129), para quien escriba una política que lea las cabeceras del hilo:
+- **Reenvío:** Thunderbird guarda el borrador con In-Reply-To y References iguales al `Message-ID` del reenviado. El
+  `PropertyAccessor` del borrador dice que no hay ninguna (CONTRATO §7.2): está pendiente igualarlos.
+- **References largas:** de 41 ids (las 40 References del respondido más su `Message-ID`), Thunderbird guarda 27: el
+  primero y los últimos 26, para que la cabecera no pase de una línea. El `PropertyAccessor` da los 41; si una política
+  cambia el hilo, el borrador reescrito lleva lo que ella dejó, sin recortar.
+- **`importar`**, dos límites que quedan para la versión siguiente: una carpeta con `/` en el nombre se crea, pero la
+  API de complementos no la vuelve a encontrar por su ruta (`Folder not found`), así que no se le puede importar nada;
+  y `messages.import` de un mail sin `Message-ID` lo importa pero no contesta (el pedido se corta a los 120 s).

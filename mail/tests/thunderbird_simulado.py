@@ -62,6 +62,8 @@ class ThunderbirdSimulado:
         self.contactos = []
         self.sesion = "s1"              # la del complemento: cambia si Thunderbird se reinicia
         self.no_guarda = False          # compose.saveMessage no devuelve el mensaje guardado
+        self.reply_to = []              # el Reply-To que pone la identidad en cada redacción
+        self.importar_sin_mid_no_contesta = True   # como Thunderbird 161: importa sin Message-ID y no contesta
         self.cuentas = [
             {"id": "account1", "nombre": PERSONA, "tipo": "pop3", "raiz": "account1://",
              "identidades": [{"id": "id1", "email": PERSONA, "nombre": "Persona Prueba", "cuenta": "account1",
@@ -177,6 +179,9 @@ class ThunderbirdSimulado:
         return out
 
     def o_crear_carpeta(self, padre, nombre):
+        if "/" in nombre:
+            # Thunderbird 161 la crea, pero su id lleva la «/» como separador y la API después no la encuentra.
+            raise ErrorSimulado(f"una carpeta con «/» en el nombre no se puede usar después: {nombre!r}")
         p = self._nodo(padre)
         id_ = padre.rstrip("/") + "/" + nombre if not p["raiz"] else padre + nombre
         nodo = _carpeta(id_, p["cuenta"], nombre, (p["ruta"].rstrip("/") + "/" + nombre), (), padre, p["nivel"] + 1)
@@ -277,7 +282,13 @@ class ThunderbirdSimulado:
         return out
 
     def o_importar(self, carpeta, b64, propiedades=None):
-        n = self.agregar(carpeta, base64.b64decode(b64), leido=bool((propiedades or {}).get("read")))
+        datos = base64.b64decode(b64)
+        n = self.agregar(carpeta, datos, leido=bool((propiedades or {}).get("read")))
+        if self.importar_sin_mid_no_contesta and not self._msg(datos).get("Message-ID"):
+            # Como Thunderbird 161 real: lo importa, pero `messages.import` nunca contesta.
+            from mail.thunderbird import puente
+            raise puente.ErrorComplemento("thunderbird: importar: el complemento no contestó «importar» en 15 s",
+                                          "Tiempo")
         return self._cabecera(n)
 
     # --- redacción ---------------------------------------------------------------------------------------------
@@ -294,14 +305,17 @@ class ThunderbirdSimulado:
         original = self._cabecera(id, entero=True) if id else None
         ident = self._identidad(detalles.get("identityId"), original["carpeta"]["cuenta"] if original else None)
         d = {"identityId": ident["id"], "from": f"{ident['nombre']} <{ident['email']}>", "to": [], "cc": [],
-             "bcc": [], "subject": "", "plainTextBody": "", "isPlainText": False, "type": "new",
-             "relatedMessageId": id}
+             "bcc": [], "replyTo": list(self.reply_to), "subject": "", "plainTextBody": "", "isPlainText": False,
+             "type": "new", "relatedMessageId": id}
         adjuntos = []
         if tipo == "nuevo":
             cuerpo = "<p><br></p>" + firma
         elif tipo in ("responder", "responder_todos"):
             d["type"] = "reply"
-            d["to"] = [original["autor"]]
+            # Como Thunderbird: la respuesta va al Reply-To del original, si lo trae; si no, a quien lo mandó.
+            responder_a = self._msg(self.mensajes[id]["eml"]).get_all("Reply-To") or []
+            d["to"] = [email.utils.formataddr(x) if x[0] else x[1]
+                       for x in email.utils.getaddresses([str(v) for v in responder_a]) if x[1]] or [original["autor"]]
             if tipo == "responder_todos":
                 d["cc"] = [x for x in original["para"] + original["cc"] if ident["email"] not in x]
             d["subject"] = "Re: " + re.sub(r"^\s*re:\s*", "", original["asunto"], flags=re.I)
@@ -318,7 +332,7 @@ class ThunderbirdSimulado:
                       f'<br>{self.o_leer(id)["texto"]}</div>')
         else:
             raise ErrorSimulado(f"tipo de redacción desconocido: {tipo}")
-        for k in ("to", "cc", "bcc"):
+        for k in ("to", "cc", "bcc", "replyTo"):
             if k in detalles:
                 d[k] = list(detalles[k])
         if "subject" in detalles:
@@ -326,7 +340,23 @@ class ThunderbirdSimulado:
         d["body"] = f'<!DOCTYPE html><html><head></head><body>{cuerpo}</body></html>'
         p = next(self.pestanas)
         self.redacciones[p] = {"detalles": d, "tipo": tipo, "original": original, "adjuntos": adjuntos}
-        return {"pestana": p, "ventana": 100 + p, "detalles": d}
+        # Lo que suma el complemento (`cabecerasDelRelacionado`): las cabeceras del hilo del mensaje relacionado.
+        planos = dict(d, relatedHeaders=self._hilo_original(id) if original else None)
+        return {"pestana": p, "ventana": 100 + p, "detalles": planos}
+
+    def _hilo_original(self, id_):
+        msg = self._msg(self.mensajes[id_]["eml"])
+        return {"messageId": str(msg.get("Message-ID") or ""), "inReplyTo": str(msg.get("In-Reply-To") or ""),
+                "references": str(msg.get("References") or "")}
+
+    def _hilo_de_respuesta(self, id_):
+        """In-Reply-To y References de una respuesta, como los arma Thunderbird: el Message-ID del respondido, y sus
+        References (o su In-Reply-To, si no trae References) más su Message-ID."""
+        h = self._hilo_original(id_)
+        mid = h["messageId"].strip()
+        previas = re.findall(r"<[^<>\s]+>", h["references"]) or re.findall(r"<[^<>\s]+>", h["inReplyTo"])[:1]
+        refs = [x for x in previas if x != mid] + ([mid] if mid else [])
+        return mid, " ".join(refs)
 
     def o_guardar_redaccion(self, pestana, detalles=None, adjuntos=None, cerrar=False):
         r = self.redacciones[pestana]
@@ -346,10 +376,19 @@ class ThunderbirdSimulado:
         m["Subject"] = d["subject"]
         m["Message-ID"] = email.utils.make_msgid(domain="ejemplo.test")
         m["Date"] = email.utils.format_datetime(datetime(2026, 11, 28, 12, 0).astimezone())
-        if r["original"] and r["tipo"] != "reenviar":
-            mid = "<" + r["original"]["message_id"] + ">"
-            m["In-Reply-To"] = mid
-            m["References"] = mid
+        if d.get("replyTo"):
+            m["Reply-To"] = ", ".join(d["replyTo"])
+        if r["original"] and r["tipo"] == "reenviar":
+            # Como Thunderbird 161 (medido en real): un reenvío guarda el Message-ID del reenviado en las dos.
+            mid = self._hilo_original(r["original"]["id"])["messageId"].strip()
+            if mid:
+                m["In-Reply-To"] = m["References"] = mid
+        elif r["original"]:
+            mid, refs = self._hilo_de_respuesta(r["original"]["id"])
+            if mid:
+                m["In-Reply-To"] = mid
+            if refs:
+                m["References"] = refs
         m["X-Mozilla-Draft-Info"] = "internal/draft; vcard=0; receipt=0; DSN=0; uuencode=0"
         m["X-Identity-Key"] = ident["id"]
         if d.get("isPlainText"):

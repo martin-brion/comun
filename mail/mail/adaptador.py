@@ -8,6 +8,8 @@ Los nombres de los parámetros son los de la herramienta de Outlook en uso: `car
 `entry_id` (el id opaco del adaptador), `attachments`, `responder_a_todos`, `desde_casilla`. Las opciones propias de
 la casa llegan en `**opciones` y van a las políticas (§5).
 """
+import os
+import re
 
 
 class NoSoportado(Exception):
@@ -19,7 +21,49 @@ class ClienteAusente(RuntimeError):
 
 
 CAPACIDADES = ("lectura", "cambios", "borradores", "actualizar", "gal", "editar_en_el_lugar", "envio", "tablas",
-               "guardar_mail")
+               "guardar_mail", "importar")
+
+SIN_IMPORTAR = "no: el archivo restaura a Outlook por su propio camino"
+
+_SANEO = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def nombre_de_carpeta(saneado):
+    """El nombre exacto de una carpeta a partir del nombre de su directorio en el árbol del archivo de correo.
+
+    El saneo de nombres es reversible: `%XX` reemplaza a `< > : " / | ? *` y a la barra invertida, a los controles, a `%`, a los espacios y puntos
+    del borde y a la primera letra de un nombre reservado de Windows. Todo eso es ASCII: un `%XX` de 0x80 o más no lo
+    escribió el saneo y queda como está."""
+    return _SANEO.sub(lambda m: chr(int(m.group(1), 16)) if int(m.group(1), 16) < 0x80 else m.group(0), saneado)
+
+
+def leer_arbol_eml(origen):
+    """El árbol de `.eml` de `origen` (`<niveles saneados>/<clave>.eml`), sin leer ningún mensaje.
+
+    `{"carpetas": [{"niveles": [nombre exacto, ...], "archivos": [ruta, ...]}], "sueltos": [ruta, ...],
+    "ignorados": n}`. Las carpetas van con el padre antes que sus hijas y sin tope de profundidad; también las que no
+    tienen mensajes (una carpeta vacía del árbol es una carpeta). `sueltos` son los `.eml` que cuelgan directo de
+    `origen`, sin carpeta; `ignorados`, los demás archivos (el manifiesto, los censos…); `errores`, cada carpeta
+    que no se pudo recorrer (sin permiso, por ejemplo), con la ruta relativa al origen: lo que tiene adentro no está
+    en `carpetas`. Levanta `NotADirectoryError` si `origen` no es un directorio."""
+    if not os.path.isdir(origen):
+        raise NotADirectoryError(f"el origen no es un directorio: {origen}")
+    carpetas, sueltos, ignorados, errores = [], [], 0, []
+
+    def al_fallar(e):
+        rel = os.path.relpath(e.filename, origen) if getattr(e, "filename", None) else origen
+        errores.append(f"no se pudo recorrer «{rel}»: {e.__class__.__name__}")
+
+    for ruta, dirs, archivos in os.walk(origen, onerror=al_fallar):
+        dirs.sort(key=lambda d: (nombre_de_carpeta(d).casefold(), d))
+        emls = [os.path.join(ruta, f) for f in sorted(archivos) if f.lower().endswith(".eml")]
+        ignorados += len(archivos) - len(emls)
+        if ruta == origen:
+            sueltos = emls
+            continue
+        rel = os.path.relpath(ruta, origen).split(os.sep)
+        carpetas.append({"niveles": [nombre_de_carpeta(t) for t in rel], "archivos": emls})
+    return {"carpetas": carpetas, "sueltos": sueltos, "ignorados": ignorados, "errores": errores}
 
 
 class Adaptador:
@@ -161,3 +205,10 @@ class Adaptador:
     def prueba(self, send=True, draft=False):
         """Texto de estado del mail de prueba a la casilla propia."""
         self._no("prueba")
+
+    def importar(self, origen, cuenta=None, raiz=None, aplicar=False, progreso=None):
+        """Un árbol de `.eml` (`origen`) a las carpetas de la casilla, bajo `raiz` (la raíz de la casilla si no se
+        pasa), sin duplicar lo que ya está. Sin `aplicar` es un ensayo: no toca nada. Devuelve el informe (CONTRATO
+        §2.6): `ok` dice si el conteo da. Un cliente que no puede importar levanta `NoSoportado`, antes de mirar el
+        árbol."""
+        self._no("importar", SIN_IMPORTAR[4:])

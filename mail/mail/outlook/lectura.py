@@ -361,6 +361,7 @@ _OL_BY_REFERENCE = 4             # Attachment.Type
 _OL_EMBEDDED_ITEM = 5
 _OL_DISCARD = 1                  # Item.Close(olDiscard)
 _CARPETAS_POR_DEFECTO = (3, 4, 5, 6, 16, 23)    # eliminados, salida, enviados, entrada, borradores, no deseado
+CARPETAS_POR_DEFECTO = _CARPETAS_POR_DEFECTO      # alias público (CONTRATO §7.1); el nombre con guion bajo queda
 
 
 def outlook_pids():
