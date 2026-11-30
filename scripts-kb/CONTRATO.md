@@ -3,7 +3,7 @@
 Las herramientas genéricas con que un bot corre los workflows del KB sin un plugin por circuito. Cada regla de un
 circuito vive en el toolbelt y en el workflow de su repo; el bot solo necesita correr esos scripts con la identidad de la
 persona, llevarles material del chat, entregar lo que producen y avisar lo que dejan. Probado contra el motor
-`v0.6.36` (candidata, commit `3843f242bc3f958ca85e4c93f37c88c07ddddf35`, corrida del 261129: `tests/` y `tests_motor/` en verde) y `v0.6.35` (§8); las tareas con la identidad de servicio piden la `v0.6.36`. Ejemplos exclusivamente inventados.
+`v0.6.36` (candidata, commit `05e91a132de307f916084e6cde88eaf110f830f3`, corrida del 261129: `tests/` 118 en verde, `tests_motor/` 26 en verde y 1 salteada) y `v0.6.35` (§8); las tareas con la identidad de servicio piden la `v0.6.36`. Ejemplos exclusivamente inventados.
 
 ## 1. Carga y registro
 
@@ -191,7 +191,7 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 ## 8. La costura con el motor
 
 Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por llamada. Probadas contra el motor `v0.6.36`
-(candidata, commit `3843f242bc3f958ca85e4c93f37c88c07ddddf35`, corrida del 261129: `tests/` y `tests_motor/` en verde) y `v0.6.35` (`tests_motor/`, cargador real, sin `plugins.FALLOS`):
+(candidata, commit `05e91a132de307f916084e6cde88eaf110f830f3`, corrida del 261129: `tests/` 118 en verde, `tests_motor/` 26 en verde y 1 salteada) y `v0.6.35` (`tests_motor/`, cargador real, sin `plugins.FALLOS`):
 
 | Función | Del motor | Clase |
 |---|---|---|
