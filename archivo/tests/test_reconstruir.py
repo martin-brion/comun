@@ -454,8 +454,12 @@ class Funciones(unittest.TestCase):
         self.assertEqual(self.r.alinear_con_tar(BARRA, BARRA_TAR), (BANDEJA, "Ventas / Norte"))
 
     def test_uri_solo_lectura(self):
-        self.assertTrue(self.r.uri_solo_lectura("\\\\srv.ejemplo.test\\Datos\\r.sqlite").startswith("file:////srv"))
         self.assertTrue(self.r.uri_solo_lectura(os.path.abspath("r.sqlite")).endswith("?mode=ro"))
+
+    @unittest.skipUnless(os.name == "nt", "solo Windows: en Linux una ruta con barras invertidas no es UNC, y la "
+                                          "herramienta en uso hace lo mismo")
+    def test_uri_solo_lectura_unc(self):
+        self.assertTrue(self.r.uri_solo_lectura("\\\\srv.ejemplo.test\\Datos\\r.sqlite").startswith("file:////srv"))
 
     def test_huella_del_asunto_sale_de_la_comparacion(self):
         datos = mundo.Mundo(tempfile.mkdtemp()).mensaje("a@ejemplo.test", "b@ejemplo.test", "=?utf-8?q?Caf=C3=A9?=")
