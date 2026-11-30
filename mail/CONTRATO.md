@@ -117,8 +117,12 @@ por su propio camino).
   cuentan. Un `.eml` que cuelga directo del origen no tiene carpeta: no se importa y cuenta como error.
 - **Dónde va.** Bajo `--raiz` (alias o ruta de una carpeta que existe; por defecto, la raíz de la casilla) y en la
   casilla de `--cuenta` (por defecto, la principal). Las carpetas se buscan por nombre sin mayúsculas ni blancos de
-  borde, nivel por nivel, y no por alias: la carpeta «Elementos enviados» de un árbol de Outlook no es el «Enviados» de
-  Thunderbird, y el ensayo la muestra como carpeta nueva. La Bandeja de salida no se importa.
+  borde, nivel por nivel, y no por alias. Una carpeta del primer nivel del árbol que la política
+  `carpetas_especiales()` de la casa (§5) nombra va a esa carpeta especial del cliente, encontrada por su uso y no por
+  su nombre (así «Elementos enviados» de un árbol de Outlook se fusiona con el «Enviados» de Thunderbird), y lo que
+  cuelga de ella va debajo. El ensayo lo dice (`especial`, `destino`). Si la casilla todavía no tiene esa carpeta
+  especial, es un error y no se crea otra. Sin la política, cada carpeta va por su nombre. La Bandeja de salida no se
+  importa.
 - **Ensayo por defecto.** No toca nada. Por carpeta: cuántos mails hay en el árbol (`en_arbol`), cuántos ya están en la
   carpeta de destino (`ya_estan`), cuántos son repetidos dentro del mismo árbol y carpeta (`repetidos`) y cuántos
   entrarían (`entrarian` = `en_arbol` − `ya_estan` − `repetidos`), y si la carpeta es nueva.
@@ -135,7 +139,7 @@ por su propio camino).
   correrlo no duplica nada. Un mail sin `Message-ID` va con una espera corta: Thunderbird lo importa pero no contesta,
   así que, vencida la espera, se relee la carpeta y se lo busca por su huella; si no está, es un error.
 - **Salida.** Texto por carpeta y un resumen; con `--json`, el informe: `cuenta`, `raiz`, `aplicar`, `ok`, `carpetas`
-  (`ruta`, `niveles`, `existe`, `en_arbol`, `repetidos`, `ya_estan`, `entrarian`, `antes` y, con `--aplicar`, `creada`,
+  (`ruta`, `niveles`, `existe`, `especial`, `destino`, `en_arbol`, `repetidos`, `ya_estan`, `entrarian`, `antes` y, con `--aplicar`, `creada`,
   `importados`, `despues`, `ok`, `errores`), `totales`, `sin_carpeta`, `ignorados` y `errores`.
 - **Código de salida.** 0 si no hubo errores y, con `--aplicar`, el conteo de cada carpeta dio `antes + importados`;
   1 si no (el ensayo también sale con 1 si ya sabe que hay un error, como un `.eml` suelto o la Bandeja de salida); 3 si
@@ -276,6 +280,7 @@ o por la configuración (§6). Cada punto es opcional; el que falta usa el compo
 | `opciones(comando)` | al armar la línea de comandos de `nuevo`, `responder` y `reenviar` | sumar opciones propias: `[(nombres, kwargs de argparse)]` |
 | `casilla(smtp)` | al listar las casillas | devolver `(tipo, pais)` de una casilla; ordena `cuentas` y `--todas` |
 | `prioridad(tipo, pais)` | al ordenar las casillas | devolver un número: la menor encabeza |
+| `carpetas_especiales()` | al armar el plan de `importar` (§2.6) | devolver `{nombre de una carpeta del primer nivel del árbol: inbox, sent, drafts, trash, junk, archives o templates}`; otro valor es un error |
 | `cuenta_por_defecto(opciones)` | al crear un mail nuevo sin `--cuenta` | devolver la casilla de salida, o `None` |
 | `antes_de_armar(operacion, datos, opciones)` | antes de tocar el cliente | frenar con `ValueError` y un motivo; avisar por stderr |
 | `cuerpo_html(texto, opciones)` | al pasar un cuerpo de texto a HTML | devolver el HTML; sin política, el del núcleo |

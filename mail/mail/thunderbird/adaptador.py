@@ -1207,15 +1207,24 @@ class Adaptador(_Base):
         if arbol["sueltos"]:
             informe["errores"].append(f"{len(arbol['sueltos'])} .eml cuelgan directo del origen, sin carpeta: no "
                                       f"se importan")
-        # El plan: de cada carpeta del árbol, dónde va (si existe) y qué claves trae.
+        # El plan: de cada carpeta del árbol, dónde va (si existe) y qué claves trae. Una carpeta del primer nivel
+        # que la casa fusiona va a la carpeta especial del cliente (CONTRATO §2.6).
+        fusionar = politicas.carpetas_especiales()
         por_niveles = {(): base}
         plan = []
         for c in arbol["carpetas"]:
             niveles = tuple(c["niveles"])
             padre = por_niveles.get(niveles[:-1])
-            nodo = self._hijo(nodos, padre, niveles[-1]) if padre is not None else None
-            por_niveles[niveles] = nodo
             claves, errores = [], []
+            uso = fusionar.get(niveles[0].strip().casefold()) if len(niveles) == 1 else None
+            if uso:
+                nodo = _especial(nodos, uso)
+                if nodo is None:
+                    errores.append(f"la casilla todavía no tiene su carpeta especial «{uso}»: creala en Thunderbird "
+                                   f"(o usala una vez) y repetí")
+            else:
+                nodo = self._hijo(nodos, padre, niveles[-1]) if padre is not None else None
+            por_niveles[niveles] = nodo
             for ruta in c["archivos"]:
                 try:
                     with open(ruta, "rb") as fh:
@@ -1243,6 +1252,7 @@ class Adaptador(_Base):
                     vistas.add(k)
                     pendientes.append(ruta)
             fila = {"ruta": "/".join(niveles), "niveles": list(niveles), "existe": nodo is not None,
+                    "especial": uso, "destino": (nodo or {}).get("nombre"),
                     "en_arbol": len(c["archivos"]), "repetidos": repetidos, "ya_estan": ya_estan,
                     "entrarian": len(pendientes), "antes": (nodo.get("total") or 0) if nodo is not None else 0,
                     "errores": errores}
@@ -1282,7 +1292,7 @@ class Adaptador(_Base):
             niveles = tuple(fila["niveles"])
             fila.update({"creada": False, "importados": 0})
             padre = nodos_por_niveles.get(niveles[:-1])
-            if nodo is None and padre is not None:
+            if nodo is None and padre is not None and not fila["especial"]:
                 try:
                     nodo = self._llamar("crear_carpeta", padre=padre["id"], nombre=nombre_en_cliente(niveles[-1]))
                     fila["creada"] = True

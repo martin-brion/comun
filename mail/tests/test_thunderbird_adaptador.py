@@ -1267,6 +1267,43 @@ class TestImportar(ConArbolDeEml):
         r = self.ad.importar(self.origen)
         self.assertEqual((r["carpetas"][0]["ya_estan"], r["carpetas"][0]["entrarian"]), (0, 1))
 
+    def test_las_carpetas_especiales_se_fusionan_con_la_politica_de_la_casa(self):
+        politicas.cargar_archivo(EJEMPLO)
+        self.mail("Elementos enviados", "Enviado viejo")
+        self.mail("Elementos enviados/Obras", "Enviado de obra")
+        self.mail("Elementos eliminados", "Borrado viejo")
+        self.mail("Proyectos", "Otro")
+        r = self.ad.importar(self.origen)                                # el ensayo dice a dónde va
+        f = self.por_ruta(r)
+        self.assertEqual((f["Elementos enviados"]["especial"], f["Elementos enviados"]["destino"],
+                          f["Elementos enviados"]["existe"]), ("sent", "Enviados", True))
+        self.assertEqual((f["Elementos eliminados"]["especial"], f["Elementos eliminados"]["destino"]),
+                         ("trash", "Papelera"))
+        self.assertIsNone(f["Proyectos"]["especial"])
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertTrue(r["ok"], r["errores"])
+        self.assertEqual(self.en("account1://Sent"), ["Enviado viejo"])
+        self.assertEqual(self.en("account1://Trash"), ["Borrado viejo"])
+        sub = next(c for c in self.tb.carpetas if c["nombre"] == "Obras")
+        self.assertEqual(sub["padre"], "account1://Sent")             # lo de abajo cuelga de la especial
+        nombres = [c["nombre"] for c in self.tb.carpetas if c["cuenta"] == "account1"]
+        self.assertNotIn("Elementos enviados", nombres)
+        self.assertNotIn("Elementos eliminados", nombres)
+
+    def test_sin_la_carpeta_especial_no_se_inventa(self):
+        politicas.registrar(types.SimpleNamespace(carpetas_especiales=lambda: {"Correo no deseado": "junk"}))
+        self.mail("Correo no deseado", "Spam viejo")
+        r = self.ad.importar(self.origen, aplicar=True)
+        self.assertFalse(r["ok"])
+        self.assertIn("todavía no tiene su carpeta especial «junk»", " ".join(r["errores"]))
+        self.assertEqual(self.tb.pedidos("crear_carpeta"), [])
+
+    def test_una_carpeta_especial_que_no_existe_es_un_error_de_la_politica(self):
+        politicas.registrar(types.SimpleNamespace(carpetas_especiales=lambda: {"Salida": "outbox"}))
+        self.mail("Salida", "Uno")
+        with self.assertRaisesRegex(ValueError, "no es una carpeta especial"):
+            self.ad.importar(self.origen)
+
     def test_raiz_elige_donde_cuelga_el_arbol(self):
         self.mail("Obra", "Una")
         r = self.ad.importar(self.origen, raiz="Clientes", aplicar=True)
