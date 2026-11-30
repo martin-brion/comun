@@ -63,11 +63,17 @@ class OperacionesTest(unittest.TestCase):
             "anotar": {"script": SCRIPT_OP, "verbo": True, "escribe": True, "aplicar": "--apply"},
             "otra": {"script": SCRIPT_OP, "escribe": True}}}
         self.corridas, self.pdfs, self.aprobado = [], [], ""
+        self.odoo = {"ODOO_LOGIN": "ana", "ODOO_API_KEY": "k"}
         self.salida = "Cargué el registro 7.\n" + json.dumps({"corregir": ["--id", "7"]})
         self.ctx = NS(user=NS(login="ana"), canal="matrix", trabajo_tmp=str(self.turno))
 
-        async def correr_script(ctx, repo, script, argv, aplicar, deps=()):
+        self.declarados = []
+
+        async def correr_script(ctx, repo, script, argv, aplicar, deps=(), credenciales=None, destinos=None,
+                                entorno=None):
             self.corridas.append((repo, script, list(argv), aplicar))
+            self.declarados.append({"deps": list(deps), "credenciales": credenciales, "destinos": destinos,
+                                    "entorno": entorno})
             return 0, self.salida
 
         async def lote_de(ctx, lote_id):
@@ -79,8 +85,11 @@ class OperacionesTest(unittest.TestCase):
         async def sincronizar(ctx, repo):
             return self.raiz / repo
 
-        async def entregar_pdf(ctx, repo, script, argv_de, env, que):
+        self.pdf_declarado = []
+
+        async def entregar_pdf(ctx, repo, script, argv_de, env, que, deps=(), destinos=None, entorno=None):
             self.pdfs.append((repo, script, argv_de(Path("/salida")), env))
+            self.pdf_declarado.append({"deps": list(deps), "destinos": destinos, "entorno": entorno})
             return {"archivo": "x.pdf", "bytes": 10}
 
         for nombre, valor in {
@@ -88,12 +97,95 @@ class OperacionesTest(unittest.TestCase):
             "sesion_nominal": lambda ctx: True, "raiz_clon": lambda ctx: self.raiz,
             "carpeta_del_turno": lambda ctx: self.turno, "correr_script": correr_script, "lote_de": lote_de,
             "entregar_pdf": entregar_pdf, "auditar": lambda *a, **k: None, "sincronizar": sincronizar,
-            "credencial_odoo": lambda ctx: {"ODOO_LOGIN": "ana", "ODOO_API_KEY": "k"},
+            "credencial_odoo": lambda ctx: self.odoo, "cerrojo_turno": self._cerrojo,
+            "config_publica": lambda: {"ODOO_URL": "https://odoo.ejemplo.test", "ODOO_DB": "prueba"},
             "consumir_aprobacion": lambda ctx, tool, args: self.aprobado,
         }.items():
             p = patch.object(motor, nombre, valor)
             p.start()
             self.addCleanup(p.stop)
+
+    # ------------------------------------------------------------------------------------- lo que declara la operación
+    def test_sin_declarar_nada_corre_como_el_catalogo_del_motor(self):
+        correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": []}))
+        self.assertEqual(self.declarados[-1], {"deps": [], "credenciales": None, "destinos": None, "entorno": None})
+
+    def test_lo_que_declara_la_operacion_llega_al_motor_en_el_lote_y_en_cada_paso(self):
+        decl = {"credenciales": [], "dependencias": ["repo-comun"], "destinos": ["tablero.ejemplo.test:443"],
+                "entorno": {"SALIDA_DIR": "salida"}}
+        self.catalogo["operaciones"]["procesar"].update(decl)
+        self.catalogo["operaciones"]["anotar"].update(decl, credenciales=["ODOO_LOGIN", "ODOO_API_KEY", "ODOO_URL"])
+        correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": []}))
+        esperado = {"deps": ["repo-comun"], "credenciales": [], "destinos": ["tablero.ejemplo.test:443"],
+                    "entorno": {"SALIDA_DIR": "salida"}}
+        self.assertEqual(self.declarados[-1], esperado)
+        pasos = {"pasos": [{"operacion": "anotar", "args": []}]}
+        self.aprobado = correr(operaciones.huella_operacion(self.ctx, pasos))
+        correr(operaciones.aplicar_operacion(self.ctx, pasos))
+        self.assertEqual(self.declarados[-1], {**esperado, "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"]})
+
+    def test_una_declaracion_que_no_vale_no_corre(self):
+        for clave, valor in (("credenciales", ["SERVICIO_CLAVE"]), ("credenciales", "ODOO_LOGIN"),
+                             ("destinos", ["10.0.0.5:8069"]), ("destinos", ["Tablero.ejemplo.test:443"]),
+                             ("destinos", ["tablero.ejemplo.test"]), ("destinos", ["tablero.ejemplo.test:0"]),
+                             ("destinos", "tablero.ejemplo.test:443"), ("entorno", {"HOME": ""}),
+                             ("entorno", {"API_TOKEN": ""}), ("entorno", {"SALIDA": "../afuera"}),
+                             ("entorno", {"SALIDA": "/tmp"}), ("entorno", {"salida": ""}), ("entorno", ["SALIDA"]),
+                             ("dependencias", ["../otro"]), ("dependencias", "repo-comun")):
+            self.catalogo["operaciones"]["procesar"] = {"script": SCRIPT_OP, "recibe_lote": True, clave: valor}
+            with self.assertRaises(operaciones.OperacionError, msg=(clave, valor)):
+                correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": []}))
+        self.assertEqual(self.corridas, [])
+
+    def test_el_pdf_recibe_sus_dependencias_y_lo_declarado(self):
+        self.catalogo["dependencias"] = ["repo-comun"]
+        self.catalogo["operaciones"]["imprimir"].update(destinos=["tablero.ejemplo.test:443"], entorno={"SALIDA_DIR": ""})
+        correr(operaciones.pdf(self.ctx, {"operacion": "imprimir", "args": []}))
+        self.assertEqual(self.pdf_declarado[-1], {"deps": ["repo-comun"], "destinos": ["tablero.ejemplo.test:443"],
+                                                  "entorno": {"SALIDA_DIR": ""}})
+        self.assertEqual(self.pdfs[-1][3]["ODOO_LOGIN"], "ana")              # sin declarar credenciales: el par, como hoy
+
+    def test_un_pdf_sin_credenciales_declaradas_no_las_recibe_ni_las_pide(self):
+        self.catalogo["operaciones"]["imprimir"]["credenciales"] = []
+        self.odoo = None                                                     # la persona no tiene Odoo
+        correr(operaciones.pdf(self.ctx, {"operacion": "imprimir", "args": []}))
+        self.assertEqual(self.pdfs[-1][3], {"ODOO_URL": "https://odoo.ejemplo.test", "ODOO_DB": "prueba"})
+        self.catalogo["operaciones"]["imprimir"]["credenciales"] = ["ODOO_LOGIN", "ODOO_API_KEY"]
+        with self.assertRaises(operaciones.OperacionError):                  # las declara y no las tiene: no corre
+            correr(operaciones.pdf(self.ctx, {"operacion": "imprimir", "args": []}))
+
+    def test_un_mail_que_declara_destinos_o_entorno_no_corre(self):
+        for clave, valor in (("destinos", ["tablero.ejemplo.test:443"]), ("entorno", {"SALIDA_DIR": ""})):
+            self.catalogo["operaciones"]["avisar"] = {"script": SCRIPT_OP, "entrega": "mail", "verbo": True, clave: valor}
+            with self.assertRaises(ErrorMail, msg=clave) as cm:
+                self._mail(args=[])
+            self.assertIn("todavía no los recibe", str(cm.exception))
+
+    def _cerrojo(self, ctx):
+        prueba = self
+
+        class Cerrojo:
+            async def __aenter__(self):
+                prueba.en_cerrojo = True
+                prueba.__dict__.setdefault("cerrojos", []).append(ctx)
+
+            async def __aexit__(self, *exc):
+                prueba.escrito_con_cerrojo = sorted(p.name for d in prueba.turno.glob("lote-*") for p in d.iterdir())
+                prueba.en_cerrojo = False
+        return Cerrojo()
+
+    def test_el_lote_se_copia_con_el_candado_de_la_carpeta_del_turno(self):
+        self.cerrojos, self.en_cerrojo = [], False
+        corridas_con_cerrojo = []
+
+        async def correr_script(ctx, repo, script, argv, aplicar, deps=(), **declarado):
+            corridas_con_cerrojo.append(self.en_cerrojo)
+            return 0, "ok"
+        with patch.object(motor, "correr_script", correr_script):
+            correr(operaciones.lote_a_script(self.ctx, {"lote_id": "L7", "operacion": "procesar", "args": []}))
+        self.assertEqual(self.cerrojos, [self.ctx])
+        self.assertEqual(self.escrito_con_cerrojo, ["01.jpg", "02.pdf", "indice.json"])   # todo, dentro del candado
+        self.assertEqual(corridas_con_cerrojo, [False])     # y lo suelta antes de correr: la corrida lo toma en el motor
 
     # ------------------------------------------------------------------------------------------------ lote
     def test_lote_pasa_los_archivos_tal_cual_y_la_identidad_del_lote(self):
@@ -271,13 +363,13 @@ class OperacionesTest(unittest.TestCase):
         self.aprobado = correr(operaciones.huella_operacion(self.ctx, args))
         llamadas = []
 
-        async def no_sincroniza_el_segundo(ctx, repo, script, argv, aplicar, deps=()):
+        async def no_sincroniza_el_segundo(ctx, repo, script, argv, aplicar, deps=(), **declarado):
             llamadas.append(argv[0])
             if len(llamadas) == 2:
                 raise motor.NoDisponible("repo con cambios sin guardar")
             return 0, "ok"
 
-        async def se_corta(ctx, repo, script, argv, aplicar, deps=()):
+        async def se_corta(ctx, repo, script, argv, aplicar, deps=(), **declarado):
             if argv[0] == "anotar":
                 raise TimeoutError()
             return 0, "ok"

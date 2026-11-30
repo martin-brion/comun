@@ -13,14 +13,21 @@ Lo que este módulo garantiza, con su prueba negativa:
 - el KB no puede cambiar el script ni los argumentos aprobados, bajar del intervalo mínimo ni avisar a una sala de
   otro repo;
 - una corrida que toca su propio código o algo fuera de las rutas aprobadas no publica nada (descartar el commit es
-  del motor, que no lo sube: acá se decide, no se revierte);
-- un aviso sale una sola vez por clave, solo a la sala aprobada o a un mail de un dominio aprobado, con tope diario.
+  del motor, que no lo sube: acá se decide, no se revierte). Desde el motor 0.6.36 la tarea ve sus repos de solo
+  lectura y `cambios` llega siempre vacío: `puede_escribir` se sigue validando, por compatibilidad, pero ya no tiene
+  efecto;
+- un aviso sale una sola vez por clave, solo a la sala aprobada o a un mail de un dominio aprobado, con tope diario;
+- ni la declaración ni la aprobación llevan un flag reservado (`contrato.RESERVADOS_BASE`, ni abreviado, ni con `=` o
+  «_», ni una opción corta que pueda ser su alias, ni `--` o `@archivo`; las mismas formas que rehúsa el motor): el destino (prueba o producción) y el archivo de resultado los pone la
+  instancia, y una tarea no tiene un modo «aplicar» aparte del alcance aprobado.
 
 El negocio (qué se avisa, con qué texto) está en el script. Acá no hay ningún nombre de negocio.
 """
 from fnmatch import fnmatchcase
 import re
 import unicodedata
+
+from . import contrato
 
 ID = re.compile(r"[a-z0-9][a-z0-9_]{0,63}")
 REPO = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
@@ -35,6 +42,23 @@ _MENCION = re.compile(r"@(room|everyone|here|channel|todos|all)\b", re.I)
 
 class TareaError(ValueError):
     pass
+
+
+def _sin_reservados(clave, args, donde):
+    """TareaError si `args` lleva un flag reservado o una opción corta. El motivo es para el owner: dice qué sacar y de dónde."""
+    for arg in args:
+        if arg == "--" or arg.startswith("@"):
+            raise TareaError(f"{clave}: los argumentos de {donde} llevan «{arg[:40]}»: ni el separador «--» ni un "
+                             f"«@archivo» esconden argumentos de la aprobación. Sacalo de {donde}: no corre.")
+        nombre = arg.split("=", 1)[0].lower()
+        if nombre.startswith("--") and any(contrato._prefijo_de_reservado(n, contrato.RESERVADOS_BASE)
+                                           for n in (nombre, nombre.replace("_", "-"))):
+            raise TareaError(f"{clave}: los argumentos de {donde} llevan «{arg[:40]}», un flag reservado. El destino "
+                             "(prueba o producción) lo da la instancia y el archivo de resultado lo pone el bot; una tarea "
+                             f"escribe solo dentro de lo aprobado, sin flag de aplicar. Sacalo de {donde}: no corre.")
+        if nombre.startswith("-") and not nombre.startswith("--") and nombre != "-" and not contrato.NUMERO.fullmatch(nombre):
+            raise TareaError(f"{clave}: los argumentos de {donde} llevan «{arg[:40]}», una opción corta, que puede ser el "
+                             f"alias de un flag reservado. Usá la forma larga en {donde}: no corre.")
 
 
 def _declaracion(repo, nombre, d):
@@ -71,6 +95,14 @@ def _aprobacion(clave, a):
         if not isinstance(valor, list) or any(not isinstance(x, str) or not x for x in valor):
             raise TareaError(f"{clave}: {campo} es una lista de textos.")
         listas[campo] = list(valor)
+    _sin_reservados(clave, listas["args"], "la aprobación (scripts_kb.json)")
+    # Lo que la tarea ve en el ejecutor aislado, además de sus credenciales y dependencias: sus destinos de red y las
+    # variables que apuntan a la carpeta de la corrida. Lo no aprobado no existe.
+    try:
+        listas["destinos"] = contrato.validar_destinos(a.get("destinos", []), f"{clave}: la aprobación")
+        listas["entorno"] = contrato.validar_entorno(a.get("entorno", {}), f"{clave}: la aprobación")
+    except contrato.ContratoError as exc:
+        raise TareaError(str(exc)) from None
     if any(p.startswith(("apps/", "/", ".")) or ".." in p.split("/") for p in listas["puede_escribir"]):
         raise TareaError(f"{clave}: una tarea no escribe bajo apps/ ni fuera del repo.")
     if any(not DOMINIO.fullmatch(d) or "." not in d for d in listas["aviso_dominios"]):
@@ -85,13 +117,18 @@ def _aprobacion(clave, a):
 def planificar(declaradas, aprobadas, salas_de_flujo=None):
     """Cruza lo que piden los repos con lo que aprobó el owner.
 
-    declaradas: {repo: {nombre: declaración}} leído de cada `apps/bot/tareas.json`.
+    declaradas: {repo: {nombre: declaración} | None} leído de cada `apps/bot/tareas.json` (None: ilegible; un repo que
+                falta no está en la vista del bot).
     aprobadas:  {"<repo>/<nombre>": aprobación} de la configuración de la instancia.
     salas_de_flujo: {nombre_sala: repo_de_su_carpeta}; una sala solo sirve a las tareas de su mismo repo.
     Devuelve (corren, rechazadas): `corren` es la lista de tareas listas; `rechazadas`, [(clave, motivo)] para el owner.
     """
     corren, rechazadas = [], []
     salas_de_flujo = salas_de_flujo or {}
+    for clave in sorted(aprobadas or {}):
+        if clave.split("/", 1)[0] not in (declaradas or {}):
+            rechazadas.append((clave, "aprobada, pero su repo no está en la vista del bot (baseline) o no es un repo "
+                                      "conocido: no corre"))
     for repo in sorted(declaradas or {}):
         tareas_repo = declaradas[repo]
         if not REPO.fullmatch(str(repo)) or ".." in str(repo) or not isinstance(tareas_repo, dict):
@@ -103,6 +140,7 @@ def planificar(declaradas, aprobadas, salas_de_flujo=None):
                 d = _declaracion(repo, nombre, tareas_repo[nombre])
                 if not d["activa"]:
                     continue
+                _sin_reservados(clave, d["args"], "apps/bot/tareas.json")
                 if clave not in (aprobadas or {}):
                     rechazadas.append((clave, "declarada en el KB sin aprobación del owner: no corre"))
                     continue
@@ -122,7 +160,8 @@ def planificar(declaradas, aprobadas, salas_de_flujo=None):
                 continue
             corren.append({"clave": clave, "repo": repo, "script": d["script"], "args": d["args"], "sala": sala,
                            "cada_min": max(d["cada_min"], a["cada_min_minimo"]), **{k: a[k] for k in (
-                               "credenciales", "dependencias", "puede_escribir", "aviso_dominios", "avisos_dia_max", "identidad")}})
+                               "credenciales", "dependencias", "destinos", "entorno", "puede_escribir", "aviso_dominios",
+                               "avisos_dia_max", "identidad")}})
     return corren, rechazadas
 
 
@@ -141,11 +180,18 @@ def escrituras_permitidas(cambios, puede_escribir):
     """True solo si TODO lo que la corrida modificó cae en las rutas aprobadas y nada bajo apps/.
 
     `cambios` son rutas sueltas relativas al repo (no líneas de `git status`: un renombre «a -> b» se rehúsa). Si da
-    False no se publica nada de esa corrida; que el commit no suba es responsabilidad de quien corre (el motor)."""
+    False no se publica nada de esa corrida; que el commit no suba es responsabilidad de quien corre (el motor).
+    `None` es «corrió, pero no se pudo verificar qué cambió» (bot.servicio, 0.6.36): False, como cualquier forma que no
+    sea una lista."""
+    if not isinstance(cambios, (list, tuple)):
+        return False
     for ruta in cambios:
-        if not isinstance(ruta, str) or not ruta or " -> " in ruta or "\t" in ruta or "\n" in ruta:
+        # Rutas POSIX tal como las ve el motor: una barra invertida es parte de un nombre, no un separador. Se rechaza
+        # (nunca se convierte en «/»), y se cotejan los tramos exactos.
+        if (not isinstance(ruta, str) or not ruta or " -> " in ruta or "\\" in ruta
+                or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in ruta)):
             return False
-        r = ruta.replace("\\", "/")
+        r = ruta
         partes = r.split("/")
         if r.startswith("/") or ".." in partes or "" in partes or partes[0].lower() in ("apps", ".git"):
             return False
