@@ -30,6 +30,7 @@ import argparse
 import base64
 import datetime as dt
 import json
+import ntpath
 import os
 import re
 import sys
@@ -89,7 +90,7 @@ def _base_dc():
 
 def unc(pc, ruta_local):
     """C:\\x\\y en la PC -> \\\\PC\\C$\\x\\y (share administrativo: lo abre el soporte, admin local por directiva)."""
-    unidad, resto = os.path.splitdrive(ruta_local)
+    unidad, resto = ntpath.splitdrive(ruta_local)  # ruta de Windows de la PC, venga de donde corra el soporte
     return f"\\\\{pc}\\{unidad[0].upper()}$" + resto
 
 
@@ -518,7 +519,7 @@ def subidos(man, base):
 def cmd_limpiar(a):
     if not re.fullmatch(r"\d{8}_\d{6}", a.sello):
         sys.exit(f"--sello invalido {a.sello!r} (AAAAMMDD_HHMMSS, el de la foto)")
-    carpeta = unc(a.pc, os.path.join(DESTINO, a.sello))
+    carpeta = unc(a.pc, ntpath.join(DESTINO, a.sello))
     with open(os.path.join(carpeta, MANIFIESTO_FOTO), encoding="utf-8-sig") as fh:
         man = json.load(fh)
     encontrados, faltantes = subidos(man, a.base)
