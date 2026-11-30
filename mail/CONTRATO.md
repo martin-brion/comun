@@ -494,3 +494,6 @@ Solo mails, casillas y personas inventados. Sin red.
 3. `mail-0.1.0-dev.1` con los dos: revisión independiente, tag y entrega con su pedido de migración.
 4. Del lado que recibe: fachadas y políticas, el comparador contra su herramienta, la vuelta en el Outlook real y recién
    entonces el cambio.
+5. `mail-0.1.0-dev.2`: lo que pide el archivo de correo (`importar`, `arbol` y `huellas` en Thunderbird, con la fusión
+   de carpetas especiales) y el borrador de Thunderbird como `MailItem` para las políticas del hilo. Revisión
+   independiente, prueba en un Thunderbird real, tag y entrega con su pedido.
