@@ -421,8 +421,6 @@ class Decisiones(unittest.TestCase):
         self.assertEqual(foto_remota.listo_para_foto(
             self.ensayo(0, ["espacio en C:\\: 1 GB", "falta X.pst"]), 1, 2, subida=True), ("cortar", 0))
 
-    @unittest.skipUnless(os.name == "nt", "usa rutas con letra de unidad: solo Windows")
-    @unittest.skipUnless(os.name == "nt", "una ruta con letra de unidad solo se resuelve en Windows")
     def test_unc_del_share_administrativo(self):
         self.assertEqual(foto_remota.unc("PC-DOS", r"C:\ProgramData\foto\20261028_190000"),
                          r"\\PC-DOS\C$\ProgramData\foto\20261028_190000")
@@ -520,8 +518,6 @@ class Equipos(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("!! Outlook abierto", salida)
 
-    @unittest.skipUnless(os.name == "nt", "usa rutas con letra de unidad: solo Windows")
-    @unittest.skipUnless(os.name == "nt", "la carpeta de la foto lleva letra de unidad: solo se resuelve en Windows")
     def test_aplicar_cuenta_lo_copiado_y_guarda_el_manifiesto(self):
         manifiesto = {"pst": [{"archivo": "uno.pst", "sha256": "a" * 64, "duracion_s": 2}], "corte_utc": "2026-10-28T22:00:00Z",
                       "carpeta": "E:\\Ejemplo\\foto\\" + SELLO, "completo": True}
@@ -533,8 +529,6 @@ class Equipos(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn(f"\\\\{PC}\\E$\\Ejemplo\\foto\\{SELLO}", salida)
 
-    @unittest.skipUnless(os.name == "nt", "usa rutas con letra de unidad: solo Windows")
-    @unittest.skipUnless(os.name == "nt", "la carpeta de la foto lleva letra de unidad: solo se resuelve en Windows")
     def test_esperar_saca_la_foto_con_dos_chequeos_seguidos_con_el_cliente_cerrado(self):
         abierto = {"pc": PC, "gates": dict(self.GATES, outlook_abierto=1, problemas=["Outlook abierto (X)"]), "resultado": "r"}
         cerrado = {"pc": PC, "gates": self.GATES, "resultado": "r"}
