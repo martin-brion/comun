@@ -213,20 +213,45 @@ def _escucha(nombre):
     return Escucha(nombre)
 
 
+REINTENTOS = 20           # veces que se prueba abrir o reemplazar sesion.json si otro proceso lo tiene tomado
+PAUSA = 0.05              # segundos entre intentos (en total, un segundo)
+
+
+def _reintentar(accion):
+    """Corre `accion()`; en Windows un antivirus o el otro extremo pueden tener el archivo tomado un instante y la
+    llamada sale con PermissionError: se repite hasta REINTENTOS veces y recién entonces se deja salir."""
+    for intento in range(REINTENTOS):
+        try:
+            return accion()
+        except PermissionError:
+            if intento == REINTENTOS - 1:
+                raise
+            time.sleep(PAUSA)
+
+
 def _escribir_sesion(carpeta, datos):
     ruta = os.path.join(carpeta, ARCHIVO_SESION)
     tmp = ruta + f".{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(datos, fh)
-    os.replace(tmp, ruta)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(datos, fh)
+        _reintentar(lambda: os.replace(tmp, ruta))
+    finally:
+        try:
+            os.remove(tmp)          # si el reemplazo salió bien ya no existe; si falló, no queda el .tmp
+        except OSError:
+            pass
     return ruta
 
 
 def leer_sesion(carpeta):
     ruta = os.path.join(carpeta, ARCHIVO_SESION)
-    try:
+
+    def leer():
         with open(ruta, encoding="utf-8") as fh:
             return json.load(fh)
+    try:
+        return _reintentar(leer)
     except FileNotFoundError:
         return None
 
@@ -321,7 +346,10 @@ class Host:
             threading.Thread(target=self.atender, args=(con,), daemon=True).start()
 
     def borrar_sesion(self):
-        s = leer_sesion(self.carpeta)
+        try:
+            s = leer_sesion(self.carpeta)
+        except (OSError, ValueError):
+            return
         if s and s.get("pid") == os.getpid():
             try:
                 os.remove(os.path.join(self.carpeta, ARCHIVO_SESION))

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from mail.thunderbird import Adaptador, puente
 
@@ -105,6 +106,69 @@ class TestTuberia(unittest.TestCase):
             sa.lpSecurityDescriptor, 1, 4, ctypes.byref(texto), None))     # DACL_SECURITY_INFORMATION
         self.assertEqual(texto.value, f"D:P(A;;GA;;;{puente._sid_usuario()})")
         ctypes.windll.kernel32.LocalFree(ctypes.cast(texto, ctypes.c_void_p))
+
+
+class TestSesionReintenta(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mail-tb-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        patcher = mock.patch.object(puente.time, "sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.abrir = open
+
+    def _con_choques(self, k):
+        cuenta = {"n": 0}
+
+        def abrir(*a, **kw):
+            if cuenta["n"] < k:
+                cuenta["n"] += 1
+                raise PermissionError("tomado")
+            return self.abrir(*a, **kw)
+        return abrir, cuenta
+
+    def test_leer_reintenta_si_el_archivo_esta_tomado(self):
+        puente._escribir_sesion(self.tmp, {"pid": 1})
+        abrir, cuenta = self._con_choques(puente.REINTENTOS - 1)
+        with mock.patch("builtins.open", abrir):
+            self.assertEqual(puente.leer_sesion(self.tmp), {"pid": 1})
+        self.assertEqual(cuenta["n"], puente.REINTENTOS - 1)
+
+    def test_leer_lanza_si_el_choque_no_cede(self):
+        puente._escribir_sesion(self.tmp, {"pid": 1})
+        abrir, _ = self._con_choques(puente.REINTENTOS)
+        with mock.patch("builtins.open", abrir):
+            with self.assertRaises(PermissionError):
+                puente.leer_sesion(self.tmp)
+
+    def test_leer_sin_archivo_devuelve_none_sin_reintentar(self):
+        self.assertIsNone(puente.leer_sesion(self.tmp))
+        puente.time.sleep.assert_not_called()
+
+    def test_escribir_reintenta_el_reemplazo(self):
+        real = os.replace
+        cuenta = {"n": 0}
+
+        def replace(a, b):
+            if cuenta["n"] < puente.REINTENTOS - 1:
+                cuenta["n"] += 1
+                raise PermissionError("tomado")
+            return real(a, b)
+        with mock.patch("os.replace", replace):
+            puente._escribir_sesion(self.tmp, {"pid": 2})
+        self.assertEqual(puente.leer_sesion(self.tmp), {"pid": 2})
+        self.assertEqual(os.listdir(self.tmp), [puente.ARCHIVO_SESION])
+
+    def test_si_el_reemplazo_choca_siempre_lanza_y_no_deja_tmp(self):
+        with mock.patch("os.replace", side_effect=PermissionError("tomado")):
+            with self.assertRaises(PermissionError):
+                puente._escribir_sesion(self.tmp, {"pid": 3})
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_borrar_sesion_tolera_que_la_lectura_falle(self):
+        host = puente.Host(io.BytesIO(), io.BytesIO(), self.tmp)
+        with mock.patch.object(puente, "leer_sesion", side_effect=PermissionError("tomado")):
+            host.borrar_sesion()
 
 
 @unittest.skipUnless(os.name == "nt", "la tubería es de Windows")
@@ -226,6 +290,12 @@ class TestCadenaEntera(unittest.TestCase):
         with self.assertRaisesRegex(puente.ErrorComplemento, "Message not found"):
             c.llamar("mensaje", {"id": 999})
         c.cerrar()
+
+    def test_la_cadena_entera_repetida_no_falla(self):
+        for _ in range(50):
+            c = puente.Cliente(self.tmp)
+            self.assertEqual(c.llamar("cuentas")["predeterminada"], "account1")
+            c.cerrar()
 
     def test_al_cerrarse_thunderbird_el_host_se_va_y_borra_la_sesion(self):
         self.host.stdin.close()
