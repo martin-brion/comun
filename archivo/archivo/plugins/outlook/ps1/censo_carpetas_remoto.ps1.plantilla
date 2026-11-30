@@ -1,0 +1,36 @@
+# censo_carpetas_remoto.ps1 -- corre DENTRO del equipo por el transporte (`censo_remoto`): lanza
+# censo_carpetas_usuario.ps1 en la sesion de la persona con una tarea Interactive (sin elevar, como su cliente de
+# correo), espera el resultado, retira la tarea y el script, y devuelve el JSON. ASCII a proposito (PS 5.1).
+param([string]$Codigo, [int]$Segundos = 900)
+$ErrorActionPreference = 'Stop'
+$tarea = '{{s:outlook.pc.tarea_censo}}'
+$usuario = (Get-CimInstance Win32_ComputerSystem).UserName
+if (-not $usuario) { throw 'No hay nadie con sesion abierta: el censo lee el Outlook abierto de la persona' }
+if (-not @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq '{{s:outlook.proceso}}.EXE' }).Count) { throw 'Outlook cerrado: el censo no lo abre' }
+$sid = (New-Object Security.Principal.NTAccount($usuario)).Translate([Security.Principal.SecurityIdentifier]).Value
+$perfil = (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $sid).LocalPath
+$dir = Join-Path $perfil 'AppData\Local\{{s:outlook.pc.carpeta_censo}}'
+if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir) }
+$script = Join-Path $dir 'censo_carpetas_usuario.ps1'
+$salida = Join-Path $dir 'censo.json'
+if (Test-Path -LiteralPath $salida) { Remove-Item -LiteralPath $salida -Force }
+[IO.File]::WriteAllText($script, $Codigo, [Text.Encoding]::ASCII)
+$accion = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$script`""
+$quien = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Limited
+$ajustes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds ($Segundos + 60))
+[void](Register-ScheduledTask -TaskName $tarea -TaskPath '{{s:outlook.pc.tarea_carpeta}}' -Action $accion -Principal $quien -Settings $ajustes -Force)
+try {
+    Start-ScheduledTask -TaskName $tarea -TaskPath '{{s:outlook.pc.tarea_carpeta}}'
+    $limite = (Get-Date).AddSeconds($Segundos)
+    do {
+        Start-Sleep -Seconds 2
+        if ((Get-Date) -gt $limite) { throw "el censo excedio $Segundos s" }
+    } while ((Get-ScheduledTask -TaskName $tarea -TaskPath '{{s:outlook.pc.tarea_carpeta}}').State -in @('Running', 'Queued'))
+} finally {
+    Unregister-ScheduledTask -TaskName $tarea -TaskPath '{{s:outlook.pc.tarea_carpeta}}' -Confirm:$false
+    Remove-Item -LiteralPath $script -Force
+}
+if (-not (Test-Path -LiteralPath $salida)) { throw 'la tarea termino sin censo.json' }
+$json = Get-Content -LiteralPath $salida -Raw -Encoding UTF8
+Remove-Item -LiteralPath $salida -Force
+$json

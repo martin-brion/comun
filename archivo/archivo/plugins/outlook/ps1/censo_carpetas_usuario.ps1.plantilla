@@ -1,0 +1,67 @@
+# censo_carpetas_usuario.ps1 -- censo de SOLO LECTURA de los .pst del cliente de correo ABIERTO de la persona: por
+# carpeta, cantidad de items, no leidos, tamano, tipo y cuantos hay por ano y por clase. Sin asuntos, remitentes ni
+# cuerpos. Corre EN LA SESION de la persona (lo lanza censo_carpetas_remoto.ps1 con una tarea Interactive) y se
+# cuelga del cliente que ya esta abierto: si esta cerrado, no lo abre (abrirlo bloquearia los .pst). Solo stores .pst:
+# los .ost (cuentas personales en la nube) no se recorren. Deja el JSON en %LOCALAPPDATA%\<carpeta del censo>\censo.json.
+# ASCII a proposito (PS 5.1).
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path $env:LOCALAPPDATA '{{s:outlook.pc.carpeta_censo}}'
+$salida = Join-Path $dir 'censo.json'
+$PR_SIZE = 'http://schemas.microsoft.com/mapi/proptag/0x0E080014'   # PR_MESSAGE_SIZE_EXTENDED de la carpeta
+
+function Recorrer($carpeta, [string]$ruta, $lista) {
+    $f = [ordered]@{ ruta = $ruta; items = $carpeta.Items.Count; no_leidos = $carpeta.UnReadItemCount
+                     tipo = $carpeta.DefaultItemType; bytes = $null; desde = $null; hasta = $null; por_anio = [ordered]@{}; clases = [ordered]@{} }
+    try { $f.bytes = [int64]$carpeta.PropertyAccessor.GetProperty($PR_SIZE) } catch { }
+    if ($f.items -gt 0 -and $f.tipo -eq 0) {
+        try {
+            $t = $carpeta.GetTable()
+            $t.Columns.RemoveAll()
+            [void]$t.Columns.Add('MessageClass')
+            [void]$t.Columns.Add('ReceivedTime')
+            $anios = @{}; $clases = @{}; $min = $null; $max = $null
+            while (-not $t.EndOfTable) {
+                $filas = $t.GetArray(5000)
+                $n = $filas.GetLength(0)
+                for ($i = 0; $i -lt $n; $i++) {
+                    $c = [string]$filas[$i, 0]
+                    $clases[$c] = 1 + [int]$clases[$c]
+                    $fecha = $filas[$i, 1]
+                    if ($fecha -is [datetime] -and $fecha.Year -gt 1990 -and $fecha.Year -lt 4000) {
+                        $anios[$fecha.Year] = 1 + [int]$anios[$fecha.Year]
+                        if ($null -eq $min -or $fecha -lt $min) { $min = $fecha }
+                        if ($null -eq $max -or $fecha -gt $max) { $max = $fecha }
+                    }
+                }
+            }
+            foreach ($k in ($anios.Keys | Sort-Object)) { $f.por_anio["$k"] = $anios[$k] }
+            foreach ($k in ($clases.Keys | Sort-Object)) { $f.clases[$k] = $clases[$k] }
+            if ($min) { $f.desde = $min.ToString('yyyy-MM-dd'); $f.hasta = $max.ToString('yyyy-MM-dd') }
+        } catch { $f.error_tabla = $_.Exception.Message }
+    }
+    [void]$lista.Add($f)
+    foreach ($sub in $carpeta.Folders) { Recorrer $sub ($ruta + '\' + $sub.Name) $lista }
+}
+
+try {
+    if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir) }
+    $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+    $ns = $ol.GetNamespace('MAPI')
+    $stores = foreach ($s in $ns.Stores) {
+        $archivo = $s.FilePath
+        if (-not $archivo -or $archivo -notmatch '(?i)\.pst$') { continue }
+        $t0 = Get-Date
+        $lista = New-Object System.Collections.ArrayList
+        $raiz = $s.GetRootFolder()
+        foreach ($sub in $raiz.Folders) { Recorrer $sub $sub.Name $lista }
+        $cuentas = @($ns.Accounts | Where-Object { $_.DeliveryStore -and $_.DeliveryStore.StoreID -eq $s.StoreID } | ForEach-Object { $_.SmtpAddress })
+        [ordered]@{ nombre = $s.DisplayName; archivo = $archivo; bytes_archivo = (Get-Item -LiteralPath $archivo).Length
+                    cuentas_que_entregan = $cuentas; segundos = [math]::Round(((Get-Date) - $t0).TotalSeconds)
+                    items = [int64](@($lista | ForEach-Object { $_.items }) | Measure-Object -Sum).Sum; carpetas = @($lista) }
+    }
+    [ordered]@{ momento = (Get-Date -Format s); perfil = $ns.CurrentProfileName; stores = @($stores) } |
+        ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $salida -Encoding UTF8
+} catch {
+    [ordered]@{ error = $_.Exception.Message; tipo = $_.Exception.GetType().FullName } | ConvertTo-Json | Set-Content -LiteralPath $salida -Encoding UTF8
+    throw
+}
