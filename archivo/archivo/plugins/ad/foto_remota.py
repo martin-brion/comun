@@ -519,7 +519,7 @@ def subidos(man, base):
 def cmd_limpiar(a):
     if not re.fullmatch(r"\d{8}_\d{6}", a.sello):
         sys.exit(f"--sello invalido {a.sello!r} (AAAAMMDD_HHMMSS, el de la foto)")
-    carpeta = unc(a.pc, ntpath.join(DESTINO, a.sello))
+    carpeta = unc(a.pc, os.path.join(DESTINO, a.sello))
     with open(os.path.join(carpeta, MANIFIESTO_FOTO), encoding="utf-8-sig") as fh:
         man = json.load(fh)
     encontrados, faltantes = subidos(man, a.base)
