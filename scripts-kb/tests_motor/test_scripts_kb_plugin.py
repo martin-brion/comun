@@ -213,6 +213,13 @@ class _Banco(unittest.IsolatedAsyncioTestCase):
         for p in (patch.object(workspace, "reconciliar", AsyncMock(return_value="al dia")),):
             p.start()
             self.addCleanup(p.stop)
+        if hasattr(config, "SCRIPTS_SIN_AISLAR"):
+            # Sin el servicio del host del ejecutor aislado, el motor no corre ningún script del KB: corren dentro del bot con
+            # el OK expreso de quien opera una instancia de prueba (scripts_gateway/README.md). Lo que se prueba acá es la
+            # costura; el aislamiento lo prueba el ensayo de operador del motor.
+            p = patch.object(config, "SCRIPTS_SIN_AISLAR", True)
+            p.start()
+            self.addCleanup(p.stop)
         self.u = User(LOGIN, "Tester", "tester@ejemplo.test", status="active", services=["odoo"],
                       channel_uid="matrix:@tester:ejemplo.test", vault={"wrapped_dek": "x"})
         self.u.save()
@@ -328,6 +335,13 @@ class EjecutorRealTest(_Banco):
         r = await self.tool("script_ensayar", self.ARGS)
         self.assertTrue(r.get("is_error"))
         self.assertIn("no una IP", self.texto(r))
+
+    @unittest.skipUnless(hasattr(config, "SCRIPTS_SIN_AISLAR"), "el motor no trae el ejecutor aislado")
+    async def test_sin_ejecutor_aislado_ni_ok_expreso_no_corre_ningun_script(self):
+        with patch.object(config, "SCRIPTS_SIN_AISLAR", False), patch.object(config, "SCRIPTS_SOCKET", ""):
+            r = await self.tool("script_ensayar", self.ARGS)
+        self.assertTrue(r.get("is_error"))
+        self.assertNotIn("argv=", self.texto(r))                             # no llegó a correr
 
     async def test_apagado_no_corre(self):
         self.config["ejecutor"]["habilitado"] = False
@@ -575,20 +589,13 @@ open(archivo, "w", encoding="utf-8").write(json.dumps({"avisos": [{"clave": "c1"
 
 class ServicioRealTest(_Banco):
     """Las tareas de fondo con la identidad de servicio del motor (bot.servicio, 0.6.36). Con un motor sin ella, rehúsan.
-    Sin el ejecutor aislado (SCRIPTS_SOCKET) el motor no las corre; acá corren como el bot, con TAREAS_SIN_AISLAR, que es
-    el OK expreso de quien opera una instancia de prueba (scripts_gateway/README.md)."""
+    Sin el ejecutor aislado (SCRIPTS_SOCKET) el motor no las corre; acá corren como el bot, con SCRIPTS_SIN_AISLAR (_Banco),
+    que es el OK expreso de quien opera una instancia de prueba (scripts_gateway/README.md)."""
 
-    def setUp(self):
-        super().setUp()
-        if hasattr(config, "TAREAS_SIN_AISLAR"):
-            p = patch.object(config, "TAREAS_SIN_AISLAR", True)
-            p.start()
-            self.addCleanup(p.stop)
-
-    @unittest.skipUnless(hasattr(config, "TAREAS_SIN_AISLAR"), "el motor no trae el ejecutor aislado")
+    @unittest.skipUnless(hasattr(config, "SCRIPTS_SIN_AISLAR"), "el motor no trae el ejecutor aislado")
     async def test_sin_ejecutor_aislado_ni_ok_expreso_no_corre(self):
         self.baseline(["--pendientes"])
-        with patch.object(config, "TAREAS_SIN_AISLAR", False), patch.object(config, "SCRIPTS_SOCKET", ""):
+        with patch.object(config, "SCRIPTS_SIN_AISLAR", False), patch.object(config, "SCRIPTS_SOCKET", ""):
             with self.assertLogs("scripts_kb.fondo", "WARNING") as registro:
                 await self.sondeo(["--pendientes"]).consultar()
         self.assertEqual(self.publicado, [])

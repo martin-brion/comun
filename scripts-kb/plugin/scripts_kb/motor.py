@@ -289,6 +289,13 @@ async def publicar(destino, texto, clave):
     raise NoDisponible(f"La sala «{nombre}» no es una sala activa de un flujo habilitado.")
 
 
+def config_publica():
+    """La configuración pública de la instancia que recibe todo script (`ODOO_URL`, `ODOO_DB`, `ODOO_LANG`), sin
+    credenciales. PÚBLICA: `config.ODOO_URL/ODOO_DB/ODOO_LANG`."""
+    from bot import config
+    return {n: getattr(config, n, "") for n in ("ODOO_URL", "ODOO_DB", "ODOO_LANG") if getattr(config, n, "")}
+
+
 def credencial_odoo(ctx):
     """El entorno de un script con la credencial de Odoo de la persona, el mismo contrato que usa el runner del
     catálogo: login y clave como secretos (viajan por archivo), URL, base e idioma como configuración pública.
@@ -317,14 +324,17 @@ async def sincronizar(ctx, repo):
     return d
 
 
-async def entregar_pdf(ctx, repo, script, argv_de, env, que):
+async def entregar_pdf(ctx, repo, script, argv_de, env, que, deps=(), destinos=None, entorno=None):
     """Corre el script para armar UN PDF y lo adjunta en el chat privado. Devuelve {"archivo", "bytes"}.
-    PÚBLICA: `documentos.entregar_pdf(ctx, repo, rel, argv_de, env, que=)` (bot/plugins.py y el uso de referencia):
-    exige el chat privado, sincroniza el repo, corre en una carpeta efímera 0700, exige exactamente un PDF regular con
-    firma `%PDF` y tope de tamaño, y revalida la sesión justo antes de adjuntar. Siempre borra la carpeta."""
+    PÚBLICA: `documentos.entregar_pdf(ctx, repo, rel, argv_de, env, que=, deps=, destinos=, entorno=)` (bot/plugins.py y
+    el uso de referencia): exige el chat privado, sincroniza el repo y sus `deps`, corre en el ejecutor aislado (desde la
+    0.6.36: ve su repo y sus `deps` de solo lectura, la carpeta de salida y la del turno, las credenciales de `env`, sus
+    `destinos` y `entorno`), exige exactamente un PDF regular con firma `%PDF` y tope de tamaño, y revalida la sesión
+    justo antes de adjuntar. Siempre borra la carpeta."""
     from bot import documentos
     try:
-        return await documentos.entregar_pdf(ctx, repo, script, argv_de, env, que=que)
+        return await documentos.entregar_pdf(ctx, repo, script, argv_de, env, que=que, deps=tuple(deps),
+                                             destinos=destinos, entorno=entorno)
     except documentos.DocumentoError as exc:
         raise NoDisponible(str(exc)) from None
 

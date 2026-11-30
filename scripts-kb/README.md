@@ -27,14 +27,15 @@ el fileserver, el archivo de correo, los generadores, el mail libre y guardar en
 3. Sumar al catálogo (`toolbelt.json`) las operaciones con sus claves (`ejemplo/toolbelt.json`).
 4. Los toolbelts que corran por el ejecutor llevan su `bot.json` (`ejemplo/bot.json`).
 
-Probado con el motor `v0.6.36` (candidata, commit `59305a9b4c137990c8e29c9f3310b3a2fc037b6e`, corrida del 261129: `tests/` 125 en verde,
-`tests_motor/` 29 en verde y 1 salteada). Pide la `v0.6.36`.
+Probado con el motor `v0.6.36` (candidata, commit `2c19b762a6cb19c393b491718d14bea2aff88d79`, corrida del 261129: `tests/` 128 en verde,
+`tests_motor/` 30 en verde y 1 salteada). Pide la `v0.6.36`.
 
 **Qué ve un script.** Con el ejecutor aislado del motor (`SCRIPTS_SOCKET`), un script del KB ve su repo y sus
 dependencias de solo lectura, la carpeta del turno y solo lo que declara su `bot.json` (o la operación del catálogo, o la
 aprobación de una tarea): `credenciales`, `dependencias`, `destinos` y `entorno` (CONTRATO.md §2). `HOME` y `TMPDIR`
 son propios de cada corrida. No ve los secretos del bot ni el workspace de nadie, ni sale a la red salvo a sus destinos.
-Lo que haga en Odoo lo limitan los permisos del usuario con que corre.
+Lo que haga en Odoo lo limitan los permisos del usuario con que corre. Sin el ejecutor configurado, el motor no corre
+ningún script del KB, salvo `SCRIPTS_SIN_AISLAR=1` (una instancia de prueba que los corre dentro del bot, a sabiendas).
 
 **Un solo OK por flujo.** La tarjeta de cada escritura es el único OK: el agente no pide un «ok» en el chat antes
 de llamar la herramienta (lo dicen sus descripciones). Varios actos de un pedido van en una sola llamada a
