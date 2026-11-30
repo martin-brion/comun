@@ -221,6 +221,48 @@ class TestContraLosEsquemas(unittest.TestCase):
         self.assertEqual(self.esq.validar_llamada("compose.beginReply", [1, "replyToAll", {}]), [])
 
 
+@unittest.skipUnless(os.path.isfile(OMNI), "no hay un Thunderbird instalado")
+class TestCabecerasDeLaRedaccion(unittest.TestCase):
+    """Lo que la API de redacción deja escribir del borrador (CONTRATO §7.2, «Políticas» y «Cambios a un borrador»).
+
+    `replyTo` se escribe con `setComposeDetails`. In-Reply-To y References, no: `ComposeDetails` no las tiene y
+    `customHeaders` solo acepta `X-` (no `X-Mozilla-`), `List-` y `MSIP_Labels`. Por eso el adaptador las escribe
+    reescribiendo el borrador guardado. Si un Thunderbird nuevo las deja escribir, esta prueba falla: ahí conviene ir
+    por el camino directo."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.esq = Esquemas(OMNI)
+        _, cls.detalles = cls.esq._tipo("ComposeDetails", "compose")
+        with zipfile.ZipFile(OMNI) as z:
+            cls.ext_compose = z.read("chrome/messenger/content/messenger/parent/ext-compose.js").decode("utf-8")
+
+    def test_reply_to_existe_y_se_puede_escribir(self):
+        p = self.detalles["properties"]["replyTo"]
+        self.assertTrue(_vale_en_v3(p))
+        self.assertEqual(p.get("$ref"), "ComposeRecipientList")
+        self.assertNotIn("read-only", (p.get("description") or "").lower())
+        self.assertEqual(self.esq.validar_llamada("compose.setComposeDetails",
+                                                  [1, {"replyTo": ["persona@ejemplo.test"], "to": [], "cc": []}]), [])
+
+    def test_in_reply_to_y_references_no_son_de_compose_details(self):
+        nombres = {k.lower().replace("-", "").replace("_", "") for k in self.detalles["properties"]}
+        self.assertFalse(nombres & {"inreplyto", "references", "headers"}, sorted(nombres))
+        _, cabecera = self.esq._tipo("CustomHeader", "compose")
+        self.assertIn("must be prefixed by <var>X-</var>", cabecera["properties"]["name"]["description"])
+
+    @unittest.skipUnless(NODE, "hace falta Node")
+    def test_custom_headers_rechaza_las_cabeceras_del_hilo(self):
+        m = re.search(r"const ALLOWED_CUSTOM_HEADER_NAMES = \[[^\]]*\];.*?function sanitizeCustomHeaderName\("
+                      r"headerName\) \{.*?\n\}", self.ext_compose, re.S)
+        self.assertIsNotNone(m, "cambió cómo Thunderbird valida customHeaders: revisar la escritura del hilo")
+        codigo = m.group(0) + ("\nconsole.log(JSON.stringify(['In-Reply-To', 'References', 'X-Algo', 'X-Mozilla-Keys']"
+                               ".map(sanitizeCustomHeaderName)));")
+        p = subprocess.run([NODE, "-e", codigo], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), [None, None, "x-algo", None])
+
+
 @unittest.skipUnless(os.path.isfile(OMNI) and NODE, "hace falta un Thunderbird instalado y Node")
 class TestValoresDeLasLlamadas(unittest.TestCase):
     """Los argumentos que el complemento pasa de verdad (los que registra la prueba de Node), contra el esquema."""
@@ -259,6 +301,20 @@ class TestValoresDeLasLlamadas(unittest.TestCase):
         self.assertEqual(valores("messages.list", 1, "sortType"), {"date"})
         self.assertEqual(valores("messages.getRaw", 1, "data_format"), {"BinaryString"})
         self.assertEqual(valores("messageDisplay.open", 0, "location"), {"window"})
+
+    def test_lo_que_usa_importar_vale(self):
+        """`importar` (CONTRATO §2.6) crea carpetas con `folders.create` y mails con `messages.import`."""
+        importa = [args for n, args in self.llamadas if n == "messages.import"]
+        crea = [args for n, args in self.llamadas if n == "folders.create"]
+        self.assertTrue(importa and crea)
+        for archivo, carpeta, props in importa:
+            self.assertEqual(archivo, {"__instancia__": "File"})
+            self.assertIsInstance(carpeta, str)
+            self.assertEqual(self.esq.validar_llamada("messages.import", [archivo, carpeta, props]), [])
+            self.assertEqual(props, {"read": True})
+        self.assertIn("Ofertas/2026 100%", [nombre for _, nombre in crea])
+        self.assertEqual(self.esq.validar_llamada("folders.create", ["account1://", "Ofertas/2026 100%"]), [])
+        self.assertTrue(self.esq.validar_llamada("messages.import", [{"__instancia__": "File"}, "account1://", {"leido": True}]))
 
 
 if __name__ == "__main__":

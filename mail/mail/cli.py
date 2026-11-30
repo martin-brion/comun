@@ -11,7 +11,7 @@ import json
 import sys
 
 from . import politicas
-from .adaptador import ClienteAusente, NoSoportado
+from .adaptador import SIN_IMPORTAR, ClienteAusente, NoSoportado
 
 
 # ------------------------------------------------------------------------------------------------- impresión
@@ -30,6 +30,33 @@ def _print_filas(filas):
         print(f"    id: {m['entry_id']}")
     for a in avisos:   # la carpeta no existe en esa casilla: se saltea, pero se dice
         print(f"  ({a})" if a.startswith("actualice") else f"  (saltee {a})", file=sys.stderr)
+
+
+def _print_importar(r):
+    t = r["totales"]
+    print(f"== {r['cuenta']} | destino «{r['raiz']}» | {len(r['carpetas'])} carpetas · {t['en_arbol']} mails en el "
+          f"árbol" + ("" if r["aplicar"] else " | ENSAYO: no se toca nada (--aplicar importa)"))
+    for f in r["carpetas"]:
+        linea = (f"  {f['ruta'][:50]:50} | en el árbol {f['en_arbol']:5} | ya están {f['ya_estan']:5} | "
+                 f"repetidos {f['repetidos']:3}")
+        if r["aplicar"]:
+            linea += (f" | importados {f['importados']:5} | conteo {f['antes']} -> "
+                      f"{'?' if f['despues'] is None else f['despues']}"
+                      + (" (carpeta creada)" if f["creada"] else "") + ("" if f["ok"] else " | FALLA"))
+        else:
+            linea += f" | entrarían {f['entrarian']:5}" + ("" if f["existe"] else " | carpeta nueva")
+        print(linea)
+    for e in r["errores"]:
+        print(f"  !! {e}", file=sys.stderr)
+    if r["ignorados"]:
+        print(f"  ({r['ignorados']} archivos que no son .eml, ignorados)")
+    if r["aplicar"]:
+        print(f">> importados {t['importados']} de {t['en_arbol']} "
+              f"(ya estaban {t['ya_estan']}, repetidos en el árbol {t['repetidos']}); "
+              + ("el conteo de cada carpeta da" if r["ok"] else "EL CONTEO NO DA"))
+    else:
+        print(f">> entrarían {t['entrarian']} de {t['en_arbol']} (ya están {t['ya_estan']}, repetidos en el árbol "
+              f"{t['repetidos']})" + ("" if r["ok"] else "; HAY ERRORES (arriba)"))
 
 
 def _validar_copia(a):
@@ -325,6 +352,16 @@ def _parser(programa):
 
     p = sub.add_parser("nuevo", help="deja un borrador de un mail nuevo (no envia); las opciones de outlook_mail.py")
     casa["nuevo"] = _args_nuevo(p, programa)
+
+    p = sub.add_parser("importar", help="importa un árbol de .eml a las carpetas de la casilla, sin duplicar por "
+                                        "Message-ID; ensayo por defecto")
+    p.add_argument("--origen", required=True, help="el árbol: un directorio por carpeta (nombres saneados con %%XX) "
+                                                   "y un .eml por mail")
+    p.add_argument("--cuenta", help="SmtpAddress de la casilla (ver 'cuentas'); default = store principal")
+    p.add_argument("--raiz", help="carpeta bajo la que va el árbol (alias o ruta; tiene que existir); default = la "
+                                  "raíz de la casilla")
+    p.add_argument("--aplicar", action="store_true", help="crea las carpetas que faltan, importa y relee el conteo; "
+                                                          "sin esta bandera solo cuenta")
 
     sub.add_parser("capacidades", help="lo que puede y no puede el cliente activo")
     return ap, casa
@@ -626,8 +663,18 @@ def _correr(ad, a, casa):
     elif a.cmd == "nuevo":
         r = _hacer_nuevo(ad, a, casa["nuevo"])
         return _json({"estado": r}) if js else print(r)
+    elif a.cmd == "importar":
+        r = ad.importar(a.origen, cuenta=a.cuenta, raiz=a.raiz, aplicar=a.aplicar,
+                        progreso=lambda n: print(f"   ... {n} mails", file=sys.stderr))
+        if js:
+            _json(r)
+        else:
+            _print_importar(r)
+        if not r["ok"]:
+            sys.exit(1)
     elif a.cmd == "capacidades":
         caps = dict(ad.capacidades)
+        caps.setdefault("importar", SIN_IMPORTAR)
         if js:
             return _json({"cliente": ad.nombre, "capacidades": caps})
         print(f"cliente: {ad.nombre}")

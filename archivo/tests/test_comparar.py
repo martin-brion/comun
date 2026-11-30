@@ -392,5 +392,17 @@ class Listar(unittest.TestCase):
         self.assertIsInstance(comparar.incluidos(), list)
 
 
+class ArgumentoScript(unittest.TestCase):
+    def test_un_argumento_que_es_un_script_se_reconoce(self):
+        ps = chr(10).join(["# comentario", "Write-Output 1"])
+        ll = [{"doble": "equipo", "op": "correr", "params": ["x", ps, "900"]}]
+        lugares = list(comparar._scripts(ll))
+        self.assertEqual([(i, n) for _d, i, n in lugares], [(1, "script.ps1")])
+
+    def test_un_argumento_de_una_linea_no_es_script(self):
+        ll = [{"params": ["# solo una linea", "param(", "900"]}]
+        self.assertEqual(list(comparar._scripts(ll)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

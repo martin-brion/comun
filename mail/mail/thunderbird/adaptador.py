@@ -17,18 +17,30 @@ Decisiones propias de este cliente, cada una con su porqué en el comentario que
 - **Los borradores** los arma Thunderbird en su ventana de redacción (firma, cita y cabeceras del hilo); el texto
   propio va arriba y se guarda con `compose.saveMessage`. Con `--draft` la ventana se cierra al guardar.
 - **Cambiar un borrador** es reescribir su `.eml`, importarlo a Borradores y mandar el viejo a la Papelera
-  (`borrador.py`): la API no edita un borrador en el lugar.
+  (`borrador.py`): la API no edita un borrador en el lugar. Es también el camino de In-Reply-To y References cuando
+  una política los cambia al armar (`_escribir_hilo`): la API de redacción no deja escribirlos.
+- **`arbol` y `huellas`** (lo que en Outlook es `propio`): el censo de carpetas y la huella de cada mail, con el
+  formato de Outlook (CONTRATO §3.1). Las huellas se calculan en Python sobre el mail crudo (`getRaw`), con las
+  mismas reglas que usa el archivo de correo sobre un `.eml` (`mail.huella_eml`): lo que Thunderbird sabe de cada
+  mail (la carpeta y la marca de leído) se suma desde afuera.
+- **`importar`** (CONTRATO §2.6): un árbol de `.eml` a las carpetas de la casilla. Thunderbird no importa un mail cuyo
+  `Message-ID` ya está en la carpeta, y a los que no tienen les inventa uno: el adaptador decide antes qué entra (por
+  `Message-ID`, o por asunto, fecha y remitente) y relee el conteo de cada carpeta al final.
 """
 import base64
 import hashlib
 import json
 import os
 import re
+import time
 from datetime import date, datetime, time as dtime
+from email.parser import BytesParser
+from email.policy import compat32
 from email.utils import parseaddr
 
-from .. import politicas
-from ..adaptador import Adaptador as _Base
+from .. import huella_eml, politicas
+from ..adaptador import Adaptador as _Base, leer_arbol_eml
+from ..huellas import asunto_sha1
 from ..texto import _direcciones, _lista, texto_a_html
 from . import borrador as B
 from . import puente
@@ -178,6 +190,119 @@ def _ruta_larga(ruta):
     return ruta
 
 
+# Las carpetas cuyos mails todavía no se mandaron: `unsent` de la huella y `sent` en falso (en Outlook lo marca el
+# mensaje; en Thunderbird, la carpeta donde está).
+_SIN_ENVIAR = {"drafts", "outbox"}
+_TODO = 10 ** 9
+PROGRESO_CADA = 250        # items entre un aviso de progreso y el siguiente
+REINTENTOS_CONTEO = 5      # veces que se relee el conteo de una carpeta antes de dar la diferencia por cierta
+ESPERA_CONTEO = 0.5        # segundos entre una relectura y la siguiente
+
+
+def _recorrido(arbol, base):
+    """[(niveles, nodo)] de todo lo que cuelga de `base` (excluido), en el orden del árbol y sin tope de profundidad.
+    `niveles` son los nombres desde `base`."""
+    out = []
+    pila = [((), h) for h in reversed(_hijos(arbol, base["id"]))]
+    while pila:
+        niveles, nodo = pila.pop()
+        niveles = niveles + (nodo["nombre"],)
+        out.append((list(niveles), nodo))
+        pila.extend((niveles, h) for h in reversed(_hijos(arbol, nodo["id"])))
+    return out
+
+
+class _Censo:
+    """`arbol` y `huellas` de Thunderbird, con las claves y la forma de `mail.outlook.lectura` (CONTRATO §3.1). Lo
+    que Outlook mira por COM acá sale de la API de complementos (carpetas con su conteo, lista de mails y mail crudo)
+    y de `mail.huella_eml`. Es solo lectura: no marca nada como leído ni mueve nada."""
+
+    def __init__(self, adaptador):
+        self._ad = adaptador
+
+    def _nodos(self, cuenta):
+        """El árbol de la casilla, pedido de nuevo (un censo no usa el que el adaptador guardó) y con conteos."""
+        return self._ad._llamar("carpetas", cuenta=cuenta["id"], conteo=True)
+
+    def arbol(self, cuenta=None, todas=False, clases=False, hasta=None, pst=None, casilla=None):
+        """El censo de una casilla (o de todas con `todas`): `[{store, smtp, archivo, bytes, hasta_utc, carpetas:
+        [{ruta, n, tipo}]}]`, con todas las carpetas desde la raíz. En Thunderbird `archivo` es "" y `bytes` None (no
+        hay un archivo de datos por casilla que medir), y `tipo` es siempre `correo`: sus carpetas solo guardan mail."""
+        if pst or casilla:
+            self._ad._no("arbol --pst", "Thunderbird no tiene archivos de datos que montar")
+        if clases:
+            self._ad._no("arbol --clases", "la clase de cada mail hay que leerla del mail: está en `huellas`")
+        if hasta:
+            self._ad._no("arbol --hasta", "Thunderbird no guarda cuándo entró cada mail")
+        cuentas = list(self._ad._todas()["cuentas"]) if todas else [self._ad._cuenta(cuenta)]
+        out = []
+        for a in cuentas:
+            nodos = self._nodos(a)
+            raiz = next(c for c in nodos if c.get("nivel") == 0)
+            filas = []
+            for niveles, f in _recorrido(nodos, raiz):
+                n = f.get("total")
+                filas.append({"ruta": "/".join(niveles), "n": n,
+                              "tipo": "correo" if n is not None else "error: sin conteo"})
+            out.append({"store": a["nombre"], "smtp": self._ad._smtp(a), "archivo": "", "bytes": None,
+                        "hasta_utc": hasta, "carpetas": filas})
+        return out
+
+    @staticmethod
+    def arbol_diff(antes, despues):
+        """Lo mismo que el de Outlook: lo que falta, sobra o cambió de conteo entre dos censos."""
+        from ..outlook import lectura
+        return lectura.arbol_diff(antes, despues)
+
+    def huellas(self, pst=None, store=None, raiz=None, ns=None, progreso=None):
+        """La huella de cada mail de una casilla (`store`: su dirección o su nombre), desde la raíz o desde `raiz`
+        (los nombres de carpeta, un nivel por elemento):
+
+        `{store, archivo, montado_por_huellas, raiz, carpetas: [{niveles, ruta, n, tipo, por_defecto}], items,
+        errores}`, con las filas de `mail.huella_eml.huella_item`. `por_defecto` es toda carpeta con un uso especial
+        en Thunderbird (entrada, enviados, borradores, papelera, no deseado, salida, plantillas, archivo)."""
+        if pst:
+            self._ad._no("huellas --pst", "Thunderbird no tiene archivos de datos que montar")
+        if not store:
+            raise ValueError("huellas: pasá la casilla (store); un archivo PST es de Outlook")
+        a = self._ad._cuenta(store)
+        nodos = self._nodos(a)
+        base = next(c for c in nodos if c.get("nivel") == 0)
+        for nombre in raiz or ():
+            base = next((h for h in _hijos(nodos, base["id"]) if h["nombre"] == nombre), None)
+            if base is None:
+                raise ValueError(f"no existe la carpeta {nombre!r} bajo la raíz pedida")
+        carpetas, items, errores = [], [], []
+        for niveles, f in _recorrido(nodos, base):
+            especial = set(f.get("especial") or ())
+            carpetas.append({"niveles": niveles, "ruta": "/".join(niveles), "n": f.get("total"),
+                             "tipo": "correo", "por_defecto": bool(especial)})
+            sin_enviar = bool(especial & _SIN_ENVIAR)
+            try:
+                cabs = sorted(self._ad._llamar("listar", carpeta=f["id"], n=_TODO), key=lambda c: c["id"])
+            except puente.PuenteAusente:
+                raise
+            except Exception as e:
+                errores.append({"carpeta": niveles, "error": f"{type(e).__name__}: {e}"[:200]})
+                continue
+            if f.get("total") is not None and f["total"] != len(cabs):
+                errores.append({"carpeta": niveles, "error": f"el conteo de la carpeta dice {f['total']} mails y la "
+                                                              f"lista trajo {len(cabs)}"})
+            for i, cab in enumerate(cabs, 1):
+                try:
+                    datos = base64.b64decode(self._ad._llamar("crudo", id=cab["id"])["b64"])
+                    items.append(huella_eml.huella_item(datos, niveles, leido=bool(cab.get("leido")),
+                                                        sent=not sin_enviar, unsent=sin_enviar))
+                except puente.PuenteAusente:
+                    raise
+                except Exception as e:
+                    errores.append({"carpeta": niveles, "indice": i, "error": f"{type(e).__name__}: {e}"[:200]})
+                if progreso and items and len(items) % PROGRESO_CADA == 0:
+                    progreso(len(items))
+        return {"store": a["nombre"], "archivo": "", "montado_por_huellas": False, "raiz": list(raiz or []),
+                "carpetas": carpetas, "items": items, "errores": errores}
+
+
 class Adaptador(_Base):
     nombre = "thunderbird"
     formato_mail = "eml"
@@ -189,6 +314,8 @@ class Adaptador(_Base):
         "envio": "no: el complemento no tiene ese permiso",
         "tablas": True,
         "guardar_mail": ".eml",
+        "propio": "arbol y huellas (el censo de carpetas y la huella de cada mail)",
+        "importar": "un árbol de .eml: ensayo por defecto; con --aplicar crea carpetas e importa sin duplicar",
     }
 
     def __init__(self, carpeta=None, transporte=None, espera=None):
@@ -201,6 +328,13 @@ class Adaptador(_Base):
 
     def _llamar(self, orden, espera=None, **args):
         return self._t.llamar(orden, args, espera=espera)
+
+    def propio(self, que):
+        """Lo propio de este cliente: `arbol` y `huellas`, con el formato de Outlook. `marcas`, `favorito` y las
+        verificaciones del logo de la firma son de Outlook."""
+        if que in ("arbol", "huellas"):
+            return _Censo(self)
+        self._no(que, "es propio de Outlook")
 
     # --- casillas y carpetas ---------------------------------------------------------------------------------
     def _todas(self):
@@ -700,8 +834,11 @@ class Adaptador(_Base):
                             b.cc.append(d)
                 elif punto == "despues_de_armar":
                     notas = politicas.despues_de_armar(operacion, b, opciones)
+            hilo = b.hilo_cambiado()
+            # Si las políticas cambiaron In-Reply-To o References, la ventana se cierra al guardar: esas cabeceras
+            # se escriben reescribiendo el borrador guardado, y una ventana abierta lo pisaría al volver a guardar.
             g = self._llamar("guardar_redaccion", pestana=pestana, detalles=b.cambios(), adjuntos=adjuntos,
-                             cerrar=bool(draft))
+                             cerrar=bool(draft or hilo))
         except BaseException:
             try:
                 self._llamar("descartar_redaccion", pestana=pestana)
@@ -713,7 +850,43 @@ class Adaptador(_Base):
             # escrito (el complemento no la cierra), para que la persona lo guarde o lo descarte.
             raise RuntimeError("Thunderbird no confirmó que guardó el borrador: no se da por guardado. La ventana "
                                "de redacción quedó abierta con el texto: guardalo o descartalo desde ahí")
-        return b, g["borrador"], quitados, notas
+        guardado = g["borrador"]
+        if hilo:
+            guardado = self._escribir_hilo(guardado, hilo)
+            notas = list(notas or []) + [f"[hilo del borrador reescrito: {', '.join(sorted(hilo))}]"]
+            if not draft:
+                # La ventana de redacción se cerró: se muestra el borrador nuevo, que se edita con «Editar».
+                try:
+                    self._llamar("abrir", id=guardado["id"])
+                except Exception as e:
+                    notas.append(f"[no se pudo abrir el borrador ({e.__class__.__name__}): está en Borradores]")
+        return b, guardado, quitados, notas
+
+    def _escribir_hilo(self, guardado, hilo):
+        """In-Reply-To y References que cambió una política, escritos en el borrador recién guardado.
+
+        La API de redacción no deja escribirlas (`ComposeDetails.customHeaders` solo acepta `X-`, `List-` y
+        `MSIP_Labels`; comprobado en `test_thunderbird_esquemas`): se va por el camino de los cambios a un borrador
+        guardado (`_reescribir`), que lo relee y recién entonces manda el viejo a la Papelera."""
+        def esperado(a):
+            irt = hilo[B.EN_RESPUESTA_A] if B.EN_RESPUESTA_A in hilo else a["hilo"][0]
+            refs = hilo[B.REFERENCIAS] if B.REFERENCIAS in hilo else a["hilo"][1]
+            return (irt or "", " ".join((refs or "").split()))
+
+        def invariantes(a, d):
+            ok = {k: d[k] == a[k] for k in ("asunto", "para", "cc", "cco", "adjuntos", "adjuntos_huellas", "cuerpo")}
+            ok["hilo"] = d["hilo"] == esperado(a)
+            return ok
+
+        try:
+            nueva, _, _ = self._reescribir(id_de(guardado), lambda m: B.cambiar_hilo(m, hilo), invariantes)
+        except Exception as e:
+            texto = (f"las políticas cambiaron {', '.join(sorted(hilo))} y no se pudo escribir en el borrador ({e}). "
+                     f"El borrador guardado conserva las cabeceras de antes: no lo envíes así")
+            if isinstance(e, puente.PuenteAusente):
+                raise puente.PuenteAusente(texto) from e
+            raise RuntimeError(texto) from e
+        return nueva
 
     def nuevo(self, to, subject, cuerpo, cc=None, bcc=None, attachments=None, cuenta=None, send=False, draft=False,
               diferir=None, **opciones):
@@ -966,3 +1139,165 @@ class Adaptador(_Base):
         if draft:
             return f">> prueba en BORRADORES para {destino}.{nota}"
         return f">> prueba abierta para revision ({destino}).{nota}"
+
+    # --- importar un árbol de .eml ---------------------------------------------------------------------------
+    @staticmethod
+    def _clave(datos):
+        """Con qué se reconoce un mail ya importado: su `Message-ID` normalizado; sin él, la huella del asunto, la
+        fecha UTC al segundo y el remitente. Lee solo las cabeceras."""
+        msg = BytesParser(policy=compat32).parsebytes(datos, headersonly=True)
+        mid = huella_eml.normalizar_message_id(huella_eml.valor_header(msg, "Message-ID"))
+        if mid:
+            return ("mid", mid)
+        return ("sin_mid", asunto_sha1(huella_eml.decodificar_asunto(msg.get("Subject"))),
+                huella_eml.fecha_utc(huella_eml.valor_header(msg, "Date")),
+                huella_eml.direccion_normalizada(huella_eml.remitente(msg)))
+
+    def _claves_del_destino(self, carpeta_id, con_crudo):
+        """El conjunto de claves de lo que ya está en una carpeta. Por `Message-ID` alcanza con la lista; si el árbol
+        trae mails sin `Message-ID`, se lee el crudo de cada uno (Thunderbird inventa un `Message-ID` para los que no
+        lo tienen: no sirve para comparar)."""
+        cabs = self._llamar("listar", carpeta=carpeta_id, n=_TODO)
+        claves = set()
+        for cab in cabs:
+            if con_crudo:
+                datos = base64.b64decode(self._llamar("crudo", id=cab["id"])["b64"])
+                claves.add(self._clave(datos))
+            else:
+                mid = huella_eml.normalizar_message_id(cab.get("message_id"))
+                if mid:
+                    claves.add(("mid", mid))
+        return claves
+
+    @staticmethod
+    def _hijo(nodos, padre, nombre):
+        """La carpeta hija de `padre` con ese nombre, sin mayúsculas ni blancos de borde (así las busca `_bajar`)."""
+        buscado = nombre.strip().casefold()
+        return next((h for h in _hijos(nodos, padre["id"]) if (h["nombre"] or "").strip().casefold() == buscado),
+                    None)
+
+    def _contar(self, cuenta_id):
+        return {c["id"]: c.get("total") for c in self._llamar("carpetas", cuenta=cuenta_id, conteo=True)}
+
+    def importar(self, origen, cuenta=None, raiz=None, aplicar=False, progreso=None):
+        """Un árbol de `.eml` a la casilla (CONTRATO §2.6). Ensayo por defecto: por carpeta, cuántos mails hay en el
+        árbol, cuántos ya están y cuántos entrarían. Con `aplicar`: crea las carpetas que faltan (con el nombre exacto),
+        importa lo que no está y relee el conteo de cada carpeta.
+
+        `{cuenta, raiz, aplicar, ok, carpetas: [{ruta, niveles, existe, en_arbol, repetidos, ya_estan, entrarian,
+        antes, errores y, con `aplicar`, creada, importados, despues, ok}], totales, sin_carpeta, ignorados,
+        errores}`. `ok` es que no hubo ningún error y que, después de importar, cada carpeta tiene lo que tenía más lo
+        importado."""
+        arbol = leer_arbol_eml(_ruta_larga(origen))
+        a = self._cuenta(cuenta)
+        nodos = self._llamar("carpetas", cuenta=a["id"], conteo=True)
+        base = self._carpeta(raiz or "raiz", a, conteo=True)
+        informe = {"cuenta": self._smtp(a) or a["nombre"], "raiz": raiz or "raiz", "aplicar": bool(aplicar),
+                   "ok": True, "carpetas": [], "sin_carpeta": len(arbol["sueltos"]),
+                   "ignorados": arbol["ignorados"], "errores": []}
+        if arbol["sueltos"]:
+            informe["errores"].append(f"{len(arbol['sueltos'])} .eml cuelgan directo del origen, sin carpeta: no "
+                                      f"se importan")
+        # El plan: de cada carpeta del árbol, dónde va (si existe) y qué claves trae.
+        por_niveles = {(): base}
+        plan = []
+        for c in arbol["carpetas"]:
+            niveles = tuple(c["niveles"])
+            padre = por_niveles.get(niveles[:-1])
+            nodo = self._hijo(nodos, padre, niveles[-1]) if padre is not None else None
+            por_niveles[niveles] = nodo
+            claves, errores = [], []
+            for ruta in c["archivos"]:
+                try:
+                    with open(ruta, "rb") as fh:
+                        claves.append(self._clave(fh.read()))
+                except OSError as e:
+                    claves.append(None)
+                    errores.append(f"no se pudo leer {os.path.basename(ruta)}: {e.__class__.__name__}")
+            if nodo is not None and "outbox" in (nodo.get("especial") or []):
+                errores.append("la Bandeja de salida no se importa (CONTRATO §4.7)")
+                ya = set()
+            elif nodo is not None:
+                ya = self._claves_del_destino(nodo["id"], any(k and k[0] == "sin_mid" for k in claves))
+            else:
+                ya = set()
+            vistas, pendientes, repetidos, ya_estan = set(), [], 0, 0
+            for ruta, k in zip(c["archivos"], claves):
+                if k is None:
+                    continue
+                if k in vistas:
+                    repetidos += 1
+                elif k in ya:
+                    vistas.add(k)
+                    ya_estan += 1
+                else:
+                    vistas.add(k)
+                    pendientes.append(ruta)
+            fila = {"ruta": "/".join(niveles), "niveles": list(niveles), "existe": nodo is not None,
+                    "en_arbol": len(c["archivos"]), "repetidos": repetidos, "ya_estan": ya_estan,
+                    "entrarian": len(pendientes), "antes": (nodo.get("total") or 0) if nodo is not None else 0,
+                    "errores": errores}
+            plan.append((fila, pendientes, nodo))
+            informe["carpetas"].append(fila)
+        if aplicar:
+            self._aplicar_importar(a, base, plan, informe, progreso)
+        for fila in informe["carpetas"]:
+            informe["errores"].extend(f"{fila['ruta']}: {e}" for e in fila["errores"])
+        informe["totales"] = {k: sum(f[k] for f in informe["carpetas"])
+                              for k in ("en_arbol", "repetidos", "ya_estan", "entrarian")}
+        if aplicar:
+            informe["totales"]["importados"] = sum(f["importados"] for f in informe["carpetas"])
+        informe["ok"] = not informe["errores"] and all(f.get("ok", True) for f in informe["carpetas"])
+        return informe
+
+    def _aplicar_importar(self, a, base, plan, informe, progreso):
+        """Crea lo que falta, importa y relee el conteo (ver `importar`)."""
+        nodos_por_niveles = {(): base}
+        hechos = 0
+        for fila, pendientes, nodo in plan:
+            niveles = tuple(fila["niveles"])
+            fila.update({"creada": False, "importados": 0})
+            padre = nodos_por_niveles.get(niveles[:-1])
+            if nodo is None and padre is not None:
+                try:
+                    nodo = self._llamar("crear_carpeta", padre=padre["id"], nombre=niveles[-1])
+                    fila["creada"] = True
+                    self._arboles.clear()
+                except puente.PuenteAusente:
+                    raise
+                except Exception as e:
+                    fila["errores"].append(f"no se pudo crear la carpeta: {e.__class__.__name__}: {e}"[:300])
+            nodos_por_niveles[niveles] = nodo
+            if nodo is None or "outbox" in (nodo.get("especial") or []):
+                continue
+            fila["_id"] = nodo["id"]
+            for ruta in pendientes:
+                try:
+                    with open(ruta, "rb") as fh:
+                        datos = fh.read()
+                    self._llamar("importar", carpeta=nodo["id"], propiedades={"read": True},
+                                 b64=base64.b64encode(datos).decode("ascii"))
+                    fila["importados"] += 1
+                    hechos += 1
+                except puente.PuenteAusente:
+                    raise
+                except Exception as e:
+                    fila["errores"].append(f"{os.path.basename(ruta)}: {e.__class__.__name__}: {e}"[:300])
+                if progreso and hechos and hechos % PROGRESO_CADA == 0:
+                    progreso(hechos)
+        # La relectura: el conteo de cada carpeta tiene que ser lo que tenía más lo importado. Thunderbird tarda un
+        # instante en actualizarlo: se vuelve a mirar unas veces antes de dar la diferencia por cierta.
+        conteo = {}
+        for intento in range(REINTENTOS_CONTEO):
+            conteo = self._contar(a["id"])
+            if all(conteo.get(f["_id"]) == f["antes"] + f["importados"] for f in informe["carpetas"] if "_id" in f):
+                break
+            if intento < REINTENTOS_CONTEO - 1:
+                time.sleep(ESPERA_CONTEO)
+        for f in informe["carpetas"]:
+            nid = f.pop("_id", None)
+            f["despues"] = conteo.get(nid) if nid is not None else None
+            esperado = f["antes"] + f["importados"]
+            if nid is not None and f["despues"] != esperado:
+                f["errores"].append(f"el conteo da {f['despues']} y tendría que dar {esperado}")
+            f["ok"] = nid is not None and not f["errores"]

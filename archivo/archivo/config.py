@@ -140,6 +140,9 @@ SECCIONES = {
         ("log", "str", FALTA),
         ("estado", "str", FALTA),
     ),
+    "consulta": (
+        ("raiz", "str", FALTA),
+    ),
     "textos": (
         ("textos", "dict[str, str]", {}),
     ),

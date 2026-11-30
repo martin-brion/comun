@@ -8,7 +8,7 @@ necesita el programa y su biblioteca de reloj, que acá no hay), y `LIBFAKETIME`
 PREPARAR = '''
 import base64, os, sys
 import ingerir
-AQUI = os.path.dirname(os.path.abspath(ingerir.__file__))
+AQUI = modulos
 sys.path.insert(0, os.path.join(AQUI, "parser"))
 import parsear, rtf_cuerpo
 

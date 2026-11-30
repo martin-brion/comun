@@ -346,6 +346,91 @@ class Capacidades(ConOutlook, unittest.TestCase):
         self.assertIn("cliente: outlook", out)
 
 
+class Huellas(unittest.TestCase):
+    """Las funciones de librería estables (CONTRATO §7.1): vectores fijos, y `mail.huellas` solo las reexporta."""
+
+    def test_asunto_sha1_vectores(self):
+        import hashlib
+        from mail.huellas import asunto_sha1
+        hola = "459567d3bde4418b7fe302ff9809c4b0befaf7dd"                 # sha1 de «hola mundo»
+        for asunto in ("RE: Fw:  Hola   Mundo", "re: RE: rv:Hola mundo", "HOLA MUNDO", "  Reenv: Res : hola\tmundo "):
+            self.assertEqual(asunto_sha1(asunto), hola, asunto)
+        self.assertEqual(asunto_sha1(""), hashlib.sha1(b"").hexdigest())
+        self.assertEqual(asunto_sha1(None), hashlib.sha1(b"").hexdigest())
+        self.assertEqual(asunto_sha1("Reenv: res : Cotización M8"), "e368b79293d47f3b4178eeaaca8b40c19f2ad71d")
+        self.assertEqual(asunto_sha1("Refacción"), hashlib.sha1("refacción".encode("utf-8")).hexdigest())
+
+    def test_asunto_sha1_con_surrogate_suelto_no_corta(self):
+        import hashlib
+        from mail.huellas import asunto_sha1
+        self.assertEqual(asunto_sha1("RE: \ud83dHola"),
+                         hashlib.sha1("\ud83dhola".encode("utf-8", "surrogatepass")).hexdigest())
+
+    def test_huella_cuerpo_vectores(self):
+        from mail.huellas import huella_cuerpo
+        self.assertEqual(huella_cuerpo("Hola https://x.test/y mundo, 2 veces"), {"palabras": 4})
+        self.assertEqual(huella_cuerpo("Hola <https://x.test/a> mailto:a@b.test chau"), {"palabras": 2})
+        self.assertEqual(huella_cuerpo(""), {"palabras": 0})
+        self.assertEqual(huella_cuerpo(None), {"palabras": 0})
+
+    def test_son_las_mismas_funciones_de_lectura(self):
+        from mail import huellas
+        for nombre in huellas.__all__:
+            self.assertIs(getattr(huellas, nombre), getattr(lectura, nombre), nombre)
+
+    def test_alias_de_carpetas_por_defecto(self):
+        self.assertIs(lectura.CARPETAS_POR_DEFECTO, lectura._CARPETAS_POR_DEFECTO)
+        self.assertEqual(lectura.CARPETAS_POR_DEFECTO, (3, 4, 5, 6, 16, 23))
+
+    def test_sustituir_en_lectura_no_cambia_lo_reexportado(self):
+        from unittest import mock
+        from mail import huellas
+        original = huellas.asunto_sha1
+        with mock.patch.object(lectura, "asunto_sha1", lambda s: "x"):
+            self.assertEqual(lectura.asunto_sha1("a"), "x")
+            self.assertIs(huellas.asunto_sha1, original)
+
+
+class StoresYProcesos(ConOutlook, unittest.TestCase):
+    def test_store_por_archivo_sobre_el_doble(self):
+        from mail.huellas import store_por_archivo
+        ns = self.app.ns
+        with tempfile.TemporaryDirectory() as d:
+            ruta = os.path.join(d, "archivo.pst")
+            self.assertIsNone(store_por_archivo(ns, ruta))
+            ns.AddStoreEx(ruta, 2)
+            st = store_por_archivo(ns, ruta)
+            self.assertIsNotNone(st)
+            self.assertEqual(st.DisplayName, "archivo")
+            self.assertIs(store_por_archivo(ns, os.path.join(d, ".", "archivo.pst")), st)
+            self.assertIsNone(store_por_archivo(ns, os.path.join(d, "otro.pst")))
+
+    def test_desmontar_pst_quita_el_store(self):
+        from mail.huellas import desmontar_pst, store_por_archivo
+        ns = self.app.ns
+        antes = len(ns.Stores)
+        with tempfile.TemporaryDirectory() as d:
+            ruta = os.path.join(d, "archivo.pst")
+            ns.AddStoreEx(ruta, 2)
+            self.assertEqual(len(ns.Stores), antes + 1)
+            desmontar_pst(ns, store_por_archivo(ns, ruta))
+            self.assertEqual(len(ns.Stores), antes)
+            self.assertIsNone(store_por_archivo(ns, ruta))
+
+    def test_outlook_pids_con_subprocess_doble(self):
+        import subprocess
+        from types import SimpleNamespace
+        from unittest import mock
+        from mail.huellas import outlook_pids
+        csv = ('"OUTLOOK.EXE","4321","Console","1","100 K"\r\n"outlook.exe","77","Console","1","9 K"\r\n'
+               '"otro.exe","5","x","1","1 K"\r\n')
+        with mock.patch.object(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=csv)):
+            self.assertEqual(outlook_pids(), [4321, 77])
+        sin = "INFORMACIÓN: no hay tareas en ejecución\r\n"
+        with mock.patch.object(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=sin)):
+            self.assertEqual(outlook_pids(), [])
+
+
 class Doble(unittest.TestCase):
     def test_el_adaptador_doble_anda_sin_outlook(self):
         from mail import abrir

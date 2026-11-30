@@ -251,6 +251,14 @@ def _diff(a, b, limite=LIMITE_DIFF):
     return list(difflib.unified_diff(_texto(a), _texto(b), "anterior", "nueva", lineterm="", n=1))[:limite]
 
 
+def _es_texto_de_script(v):
+    """Un argumento que es el texto de un script PowerShell: varias líneas que empiezan con `#` o con `param(`."""
+    if not isinstance(v, str) or chr(10) not in v.strip():
+        return False
+    primera = v.lstrip().split(chr(10), 1)[0].strip().lower()
+    return primera.startswith("#") or primera.startswith("param(")
+
+
 def _scripts(llamadas):
     """Los lugares donde hay un script en las llamadas: `(dict, clave, nombre)`."""
     for ll in llamadas or ():
@@ -259,6 +267,11 @@ def _scripts(llamadas):
         for v in (ll.get("variables") or {}).values():
             if isinstance(v, dict) and isinstance(v.get("script"), str):
                 yield v, "script", "script.ps1"
+        params = ll.get("params")
+        if isinstance(params, list):
+            for i, v in enumerate(params):
+                if _es_texto_de_script(v):
+                    yield params, i, "script.ps1"
 
 
 class Comparador:
