@@ -1,0 +1,455 @@
+# foto_pst_remoto.ps1 -- foto LOCAL de los archivos de datos (.pst) de un equipo del parque, primer paso de la carga
+# historica del archivo de correo cuando la casilla vive en otro equipo. Corre DENTRO del equipo: `foto_remota` lo manda
+# por el transporte y lee UN objeto JSON por stdout. ASCII a proposito (PS 5.1).
+#
+# Modos (parametros posicionales, en este orden: Modo, Pst, Destino, Sello, Proceso):
+#   relevar  SOLO LECTURA (el paso 0 del plan): .pst del disco, stores y casillas de los perfiles del cliente de correo,
+#            cliente abierto o no, sesiones, espacio libre, energia (si el equipo se suspende solo) y red.
+#   ensayo   los gates de 'aplicar', sin escribir nada.
+#   aplicar  copia cada .pst a <Destino>\<Sello>\ con SHA-256 en la misma pasada, comprueba que el origen no
+#            cambio (tamano y fecha) y relee la copia. Deja manifest_foto.json. Rehusa con el cliente abierto: NO lo
+#            cierra (matarlo puede danar el .pst). El origen se abre sin compartir escritura: si alguien abre el
+#            cliente durante la copia, falla el cliente, no la foto.
+#   limpiar  borra <Destino>\<Sello>\ (una foto ya subida al share): solo lo que lista su manifest_foto.json.
+#            El gate de que la subida este verificada lo impone `foto_remota` antes de llamar.
+#
+# Subida DIRECTA al share: el .pst va del equipo a la carpeta de lote del servidor de archivos sin copia local.
+# La sesion remota no puede abrir el share (doble salto), asi que copia una tarea SYSTEM, que sale a la red como la
+# cuenta de equipo (con una ACE temporal en cada carpeta de lote: lote-escritura-pc.ps1).
+#   programar  -Plan (base64 de JSON [{origen, destino}], destino = carpeta UNC del lote): deja plan y una copia de
+#              este script en <Destino>\<Sello>\, registra la tarea SYSTEM <prefijo><Sello> y la arranca.
+#   subir      (lo corre la tarea) de menor a mayor: copia y SHA-256 en una pasada con el origen sin compartir
+#              escritura, origen intacto, y al terminar TODAS las copias (el cliente ya se puede abrir) relee cada
+#              destino. Avance en estado.json, final en resultado.json. Mientras dura: pedido de energia y apagado de
+#              pantalla en 'nunca' (Modern Standby duerme el equipo al apagarla), restaurado al final.
+#   estado     la tarea, estado.json y resultado.json (sin escribir).
+#   retirar    borra la tarea y <Destino>\<Sello>\ (solo metadatos: el correo esta en el share). Rehusa si corre.
+#
+# -Pst     rutas separadas por '|' (vacio = todos los del relevamiento)
+# -Proceso SOLO tests: el proceso que bloquea la foto (default OUTLOOK)
+# Tamanos en GB decimales (1e9), como pst_copiar y foto_remota
+# -Pantalla SOLO tests: '0' = subir no toca el apagado de pantalla del equipo que corre la prueba
+param([string]$Modo = 'relevar', [string]$Pst = '', [string]$Destino = '{{s:outlook.pc.carpeta_foto}}',
+      [string]$Sello = '', [string]$Proceso = 'OUTLOOK', [string]$Plan = '', [string]$Pantalla = '1')
+
+$ErrorActionPreference = 'Stop'
+$ESTE = $MyInvocation.MyCommand.ScriptBlock.ToString()   # programar deja esta copia para la tarea SYSTEM
+$tocarPantalla = ($Pantalla -ne '0')
+$MANIFIESTO = 'manifest_foto.json'
+$r = [ordered]@{ pc = $env:COMPUTERNAME; modo = $Modo; momento_utc = (Get-Date).ToUniversalTime().ToString('s') + 'Z' }
+
+function Txt($v) {
+    # Los perfiles de Outlook guardan los textos MAPI como REG_BINARY UTF-16LE terminado en nulo
+    if ($v -is [byte[]]) { return ([Text.Encoding]::Unicode.GetString($v)).TrimEnd([char]0) }
+    return "$v"
+}
+function RutasPst($v) {
+    # Una ruta .pst dentro de un EntryID binario (Delivery Store EntryID): puede venir en UTF-16 o en ANSI
+    if (-not ($v -is [byte[]])) { return @() }
+    $out = @()
+    foreach ($t in [Text.Encoding]::Unicode.GetString($v), [Text.Encoding]::Default.GetString($v)) {
+        foreach ($m in [regex]::Matches($t, '(?i)([A-Z]:\\|\\\\)[^\x00-\x1f"<>|]*?\.pst')) { $out += $m.Value }
+    }
+    return @($out | Select-Object -Unique)
+}
+function OutlookAbierto {
+    # Por CIM y no por Get-Process: trae sesion y dueno de cada proceso, de cualquier usuario
+    # El dueno es informativo: un proceso que termina entre la lista y GetOwner da 'No encontrado' y no decide nada
+    @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "$Proceso.exe" } | ForEach-Object {
+        $u = try { $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; "$($o.Domain)\$($o.User)" } catch { '?' }
+        [ordered]@{ pid = $_.ProcessId; sesion = $_.SessionId; usuario = $u }
+    })
+}
+function Hex($bytes) { -join ($bytes | ForEach-Object { $_.ToString('x2') }) }
+function Utc($t) { $t.ToUniversalTime().ToString('s') + 'Z' }
+function Nativo([string]$linea) {
+    # Por cmd y con su stderr a nul: en PS 5.1, con ErrorActionPreference=Stop, una linea de stderr de un .exe corta
+    # el script (quser sin sesiones escribe ahi)
+    @(cmd /c "$linea 2>nul")
+}
+function Bloque($nombre, [scriptblock]$sb) {
+    # relevar: cada bloque es independiente; si uno falla queda su error en el JSON y los demas siguen
+    try { $script:r[$nombre] = & $sb } catch { $script:r[$nombre] = @{ error = $_.Exception.Message } }
+}
+
+function BuscarPst {
+    # C:\Users y los demas discos fijos enteros. Las carpetas sin permiso de listar (las junctions de compatibilidad
+    # de los perfiles) se cuentan en errores_busqueda: un .pst ahi lo muestran igual los perfiles de Outlook.
+    $raices = @('C:\Users') + @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' |
+        Where-Object { $_.DeviceID -ne 'C:' } | ForEach-Object { $_.DeviceID + '\' })
+    $errs = @()
+    $hall = foreach ($raiz in $raices) {
+        $e = $null
+        Get-ChildItem -LiteralPath $raiz -Recurse -Force -File -Filter '*.pst' -ErrorAction SilentlyContinue -ErrorVariable e |
+            Where-Object { -not $_.FullName.StartsWith($Destino, [StringComparison]::OrdinalIgnoreCase) }
+        $errs += @($e)
+    }
+    $script:erroresBusqueda = @($errs | ForEach-Object { "$($_.TargetObject)" } | Where-Object { $_ -notmatch '\\(Application Data|Datos de programa|Configuraci.n local|Local Settings|Mis documentos|My Documents|Cookies|NetHood|PrintHood|Recent|SendTo|Men. Inicio|Start Menu|Plantillas|Templates)$' })
+    @($hall | Sort-Object FullName)
+}
+
+function PerfilesOutlook {
+    $claves = @('Software\Microsoft\Office\*\Outlook\Profiles\*', 'Software\Microsoft\Windows NT\CurrentVersion\Windows Messaging Subsystem\Profiles\*')
+    $usuarios = @(Get-ChildItem 'Registry::HKEY_USERS' | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' })
+    foreach ($u in $usuarios) {
+        $sid = $u.PSChildName
+        $nombre = try { (New-Object Security.Principal.SecurityIdentifier $sid).Translate([Security.Principal.NTAccount]).Value } catch { $sid }
+        $idioma = @(Get-ChildItem "Registry::HKEY_USERS\$sid\Software\Microsoft\Office" -ErrorAction SilentlyContinue | ForEach-Object {
+            $lr = Get-ItemProperty "$($_.PSPath)\Common\LanguageResources" -ErrorAction SilentlyContinue
+            if ($lr) { "$($_.PSChildName): UILanguageTag=$($lr.UILanguageTag) UILanguage=$($lr.UILanguage)" }
+        })
+        $perfiles = foreach ($c in $claves) {
+            foreach ($p in @(Get-ChildItem "Registry::HKEY_USERS\$sid\$c" -ErrorAction SilentlyContinue | Where-Object { $_.PSIsContainer })) {
+                $stores = @(); $cuentas = @()
+                foreach ($k in @(Get-ChildItem $p.PSPath -ErrorAction SilentlyContinue)) {
+                    $v = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+                    if ($null -ne $v.'001f6700') { $stores += [ordered]@{ nombre = (Txt $v.'001f3001'); pst = (Txt $v.'001f6700') } }
+                    if ($k.PSChildName -eq '9375CFF0413111d3B88A00104B2A6676') {
+                        foreach ($a in @(Get-ChildItem $k.PSPath -ErrorAction SilentlyContinue)) {
+                            $av = Get-ItemProperty $a.PSPath -ErrorAction SilentlyContinue
+                            if ($null -eq $av.'Account Name') { continue }
+                            $cuentas += [ordered]@{
+                                cuenta = (Txt $av.'Account Name'); correo = (Txt $av.'Email')
+                                pop3 = (Txt $av.'POP3 Server'); imap = (Txt $av.'IMAP Server')
+                                entrega_pst = @(RutasPst $av.'Delivery Store EntryID')
+                            }
+                        }
+                    }
+                }
+                [ordered]@{ perfil = $p.PSChildName; clave = ($p.Name -replace '^HKEY_USERS\\[^\\]+\\', ''); stores = $stores; cuentas = $cuentas }
+            }
+        }
+        [ordered]@{ usuario = $nombre; sid = $sid; idioma_office = $idioma; perfiles = @($perfiles) }
+    }
+}
+
+function Energia {
+    # powercfg /qh (con los ajustes ocultos: sin la h la tapa no aparece): los dos ultimos 0x... de cada ajuste son
+    # el indice actual en AC y en DC, independiente del idioma
+    function Ajuste($sub, $set) {
+        $hex = @([regex]::Matches(((Nativo "powercfg /qh SCHEME_CURRENT $sub $set") -join ' '), '0x[0-9a-fA-F]{8}') | ForEach-Object { [Convert]::ToInt64($_.Value, 16) })
+        if ($hex.Count -lt 2) { return $null }
+        [ordered]@{ ac = $hex[-2]; dc = $hex[-1] }
+    }
+    # powercfg /a: la primera lista (hasta la primera linea vacia) son los estados DISPONIBLES
+    $disp = @(); foreach ($l in @(Nativo 'powercfg /a' | Select-Object -Skip 1)) { if (-not $l.Trim()) { break }; $disp += $l.Trim() }
+    $bat = @(Get-CimInstance Win32_Battery)
+    [ordered]@{
+        plan = ((Nativo 'powercfg /getactivescheme') -join ' ').Trim()
+        modern_standby = [bool]($disp -match 'S0')
+        estados = $disp
+        suspender_s = Ajuste 'SUB_SLEEP' 'STANDBYIDLE'; hibernar_s = Ajuste 'SUB_SLEEP' 'HIBERNATEIDLE'
+        pantalla_s = Ajuste 'SUB_VIDEO' 'VIDEOIDLE'
+        tapa = Ajuste 'SUB_BUTTONS' 'LIDACTION'
+        bateria = if ($bat.Count) { [ordered]@{ carga_pct = $bat[0].EstimatedChargeRemaining; enchufada = ($bat[0].BatteryStatus -eq 2) } } else { $null }
+        nota = 'segundos; 0 = nunca. tapa: 0 nada, 1 suspender, 2 hibernar, 3 apagar. Con modern_standby, apagar la pantalla (pantalla_s o la tapa) duerme la PC'
+    }
+}
+
+function ListaPst {
+    if ($Pst) { return @($Pst -split '\|' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    return @(BuscarPst | ForEach-Object { $_.FullName })
+}
+
+function Gates($lista, $dirSello) {
+    $problemas = @()
+    $abiertos = @(OutlookAbierto)
+    if ($abiertos.Count) {
+        $problemas += "Outlook abierto ($(@($abiertos | ForEach-Object { "$($_.usuario), sesion $($_.sesion)" }) -join '; ')): lo cierra la persona; no se fuerza"
+    }
+    if (-not $lista.Count) { $problemas += 'no hay .pst para copiar' }
+    $total = [int64]0; $items = @()
+    foreach ($p in $lista) {
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $problemas += "no existe: $p"; continue }
+        $f = Get-Item -LiteralPath $p -Force
+        $total += $f.Length
+        $items += [ordered]@{ origen = $f.FullName; archivo = $f.Name; bytes = $f.Length; origen_mtime_utc = (Utc $f.LastWriteTime)
+                              origen_mtime_ticks = $f.LastWriteTimeUtc.Ticks }
+    }
+    $dup = @($items | Group-Object { $_.archivo.ToLower() } | Where-Object Count -gt 1 | ForEach-Object Name)
+    if ($dup.Count) { $problemas += "dos .pst con el mismo nombre ($($dup -join ', ')): una corrida por cada uno con -Pst" }
+    $raiz = [IO.Path]::GetPathRoot($Destino)
+    $libre = (New-Object IO.DriveInfo $raiz).AvailableFreeSpace
+    if ($libre -lt [int64]($total * 1.1)) { $problemas += "espacio en ${raiz}: $([math]::Round($libre / 1e9, 1)) GB libres para $([math]::Round($total / 1e9, 1)) GB + 10 %" }
+    if (Test-Path -LiteralPath $dirSello) { $problemas += "ya existe la foto $dirSello" }
+    [ordered]@{ problemas = $problemas; outlook_abierto = $abiertos.Count; pst = $items; total_bytes = $total; libre_bytes = $libre; destino = $dirSello }
+}
+
+function CarpetaPrivada($ruta) {
+    # Solo SYSTEM, Administradores y quien corre la foto (quien da soporte, que la trae por \\PC\c$ aun sin token
+    # elevado): el correo de la persona no queda legible para otros usuarios de la PC mientras espera la subida.
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($s in 'S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $s), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    }
+    [void][IO.Directory]::CreateDirectory($ruta, $acl)
+}
+
+function Sha256 {
+    # El proveedor CNG (SHA-NI): SHA256::Create() y Get-FileHash dan SHA256Managed en PS 5.1, ~5 veces mas lento
+    New-Object Security.Cryptography.SHA256CryptoServiceProvider
+}
+function HashArchivo([string]$ruta) {
+    # De a 8 MB: ComputeHash(stream) lee de a 4 KB y por SMB sobre Wi-Fi cada lectura es un viaje (1,4 MB/s medido)
+    $sha = Sha256
+    $buf = New-Object byte[] (8MB)
+    $fs = [IO.File]::Open($ruta, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) { [void]$sha.TransformBlock($buf, 0, $n, $null, 0) }
+        [void]$sha.TransformFinalBlock($buf, 0, 0)
+        Hex $sha.Hash
+    } finally { $fs.Dispose() }
+}
+function Despierta([bool]$si) {
+    # Pedido de energia mientras dura la foto: sistema y pantalla requeridos. Con Modern Standby, que la pantalla se
+    # apague por inactividad duerme la PC a mitad de la copia. Se libera solo si el proceso termina.
+    if (-not ('FotoPst.Energia' -as [type])) {
+        Add-Type -Namespace FotoPst -Name Energia -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
+    }
+    $f = if ($si) { [uint32]'0x80000003' } else { [uint32]'0x80000000' }   # ES_CONTINUOUS (+ SYSTEM | DISPLAY)
+    [void][FotoPst.Energia]::SetThreadExecutionState($f)
+}
+function CopiarConHash([string]$desde, [string]$hacia, [scriptblock]$avance = $null) {
+    $sha = Sha256
+    $buf = New-Object byte[] (8MB)
+    $hecho = [int64]0; $aviso = [int64]1e9
+    $fi = [IO.File]::Open($desde, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $fo = [IO.File]::Open($hacia, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            while (($n = $fi.Read($buf, 0, $buf.Length)) -gt 0) {
+                [void]$sha.TransformBlock($buf, 0, $n, $null, 0)
+                $fo.Write($buf, 0, $n)
+                $hecho += $n
+                if ($avance -and $hecho -ge $aviso) { & $avance $hecho; $aviso += [int64]1e9 }
+            }
+            [void]$sha.TransformFinalBlock($buf, 0, 0)
+            $fo.Flush($true)
+        } finally { $fo.Dispose() }
+    } finally { $fi.Dispose() }
+    Hex $sha.Hash
+}
+
+function Escribir($ruta, $obj) {
+    [IO.File]::WriteAllText($ruta, ($obj | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+}
+function Leer($ruta) {
+    if (-not (Test-Path -LiteralPath $ruta)) { return $null }
+    Get-Content -LiteralPath $ruta -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+function SelloOk { if ($Sello -notmatch '^\d{8}_\d{6}$') { throw "Sello invalido '$Sello' (AAAAMMDD_HHMMSS)" } }
+function NombreTarea { "{{d:outlook.pc.tarea_prefijo}}$Sello" }
+function PantallaAc {
+    # indice actual en AC del apagado de pantalla (segundos), o $null si no se puede leer
+    $hex = @([regex]::Matches(((Nativo 'powercfg /qh SCHEME_CURRENT SUB_VIDEO VIDEOIDLE') -join ' '), '0x[0-9a-fA-F]{8}') | ForEach-Object { [Convert]::ToInt64($_.Value, 16) })
+    if ($hex.Count -lt 2) { return $null }
+    $hex[-2]
+}
+function FijarPantallaAc([int64]$seg) {
+    [void](Nativo "powercfg /setacvalueindex SCHEME_CURRENT SUB_VIDEO VIDEOIDLE $seg")
+    [void](Nativo 'powercfg /setactive SCHEME_CURRENT')
+}
+
+switch ($Modo) {
+    'relevar' {
+        Bloque 'equipo' {
+            $cs = Get-CimInstance Win32_ComputerSystem
+            [ordered]@{
+                dominio = $cs.Domain; en_dominio = $cs.PartOfDomain; usuario_interactivo = $cs.UserName
+                sesiones = @(Nativo 'quser' | Select-Object -Skip 1 | ForEach-Object { ($_ -replace '\s{2,}', ' | ').Trim() })
+                uptime_h = [math]::Round(((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalHours, 1)
+            }
+        }
+        Bloque 'outlook' {
+            $ol = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE' -ErrorAction SilentlyContinue).'(default)'
+            [ordered]@{
+                exe = $ol; version = if ($ol -and (Test-Path -LiteralPath $ol)) { (Get-Item -LiteralPath $ol).VersionInfo.FileVersion } else { $null }
+                abierto = @(OutlookAbierto)
+            }
+        }
+        Bloque 'pst' { @(BuscarPst | ForEach-Object { [ordered]@{ ruta = $_.FullName; gb = [math]::Round($_.Length / 1e9, 2); bytes = $_.Length; escrito_utc = (Utc $_.LastWriteTime) } }) }
+        $r.pst_total_gb = [math]::Round((@($r.pst | ForEach-Object { $_.bytes }) | Measure-Object -Sum).Sum / 1e9, 2)
+        $r.errores_busqueda = $script:erroresBusqueda
+        Bloque 'ost' { @(Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Outlook' -Filter '*.ost' -Force -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $([math]::Round($_.Length / 1e9, 2)) GB" }) }
+        Bloque 'perfiles_outlook' { @(PerfilesOutlook) }
+        Bloque 'discos' { @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { [ordered]@{ unidad = $_.DeviceID; libre_gb = [math]::Round($_.FreeSpace / 1e9, 1); total_gb = [math]::Round($_.Size / 1e9, 1) } }) }
+        Bloque 'energia' { Energia }
+        Bloque 'red' { @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object { [ordered]@{ nombre = $_.Name; descripcion = $_.InterfaceDescription; velocidad = $_.LinkSpeed; tipo = $_.MediaType } }) }
+        Bloque 'destino' { [ordered]@{ base = $Destino; existe = (Test-Path -LiteralPath $Destino); fotos = @(Get-ChildItem -LiteralPath $Destino -Directory -ErrorAction SilentlyContinue | ForEach-Object Name) } }
+    }
+    { $_ -in 'ensayo', 'aplicar' } {
+        if (-not $Sello) { $Sello = Get-Date -Format 'yyyyMMdd_HHmmss' }
+        if ($Sello -notmatch '^\d{8}_\d{6}$') { throw "Sello invalido '$Sello' (AAAAMMDD_HHMMSS)" }
+        $dirSello = Join-Path $Destino $Sello
+        $g = Gates (ListaPst) $dirSello
+        $r.sello = $Sello; $r.gates = $g
+        if ($Modo -eq 'ensayo' -or $g.problemas.Count) {
+            $r.resultado = if ($g.problemas.Count) { 'rehusa' } else { 'ensayo ok: nada escrito' }
+            break
+        }
+        $corte = Get-Date
+        $r.corte_utc = Utc $corte
+        if (-not (Test-Path -LiteralPath $Destino)) { [void](New-Item -ItemType Directory -Path $Destino) }
+        CarpetaPrivada $dirSello
+        Despierta $true
+        $hechos = @(); $error1 = $null
+        foreach ($it in $g.pst) {
+            $foto = Join-Path $dirSello $it.archivo
+            $parcial = "$foto.parcial"
+            $t0 = Get-Date
+            try {
+                if (@(OutlookAbierto).Count) { throw 'se abrio Outlook durante la foto: se corta antes de este .pst' }
+                $sha = CopiarConHash $it.origen $parcial
+                $o = Get-Item -LiteralPath $it.origen -Force
+                if ($o.Length -ne $it.bytes -or $o.LastWriteTimeUtc.Ticks -ne $it.origen_mtime_ticks) { throw "el origen cambio durante la copia: $($it.origen)" }
+                $relei = HashArchivo $parcial
+                if ($relei -ne $sha) { throw "HASH DISTINTO al releer: copia $sha / relectura $relei" }
+                Rename-Item -LiteralPath $parcial -NewName $it.archivo
+                $hechos += [ordered]@{ origen = $it.origen; archivo = $it.archivo; bytes = $it.bytes; origen_mtime_utc = $it.origen_mtime_utc
+                                       sha256 = $sha; foto = $foto; duracion_s = [math]::Round(((Get-Date) - $t0).TotalSeconds) }
+            } catch {
+                if (Test-Path -LiteralPath $parcial) { Remove-Item -LiteralPath $parcial -Force }
+                $error1 = "$($it.origen): $($_.Exception.Message)"
+                break
+            }
+        }
+        Despierta $false
+        $man = [ordered]@{ pc = $env:COMPUTERNAME; sello = $Sello; carpeta = $dirSello; corte_utc = (Utc $corte); fin_utc = (Utc (Get-Date))
+                           completo = (-not $error1 -and $hechos.Count -eq $g.pst.Count); error = $error1; pst = $hechos }
+        Escribir (Join-Path $dirSello $MANIFIESTO) $man
+        $r.manifiesto = $man
+        $r.resultado = if ($man.completo) { 'foto completa: Outlook ya se puede abrir' } else { "foto INCOMPLETA: $error1" }
+    }
+    'limpiar' {
+        if ($Sello -notmatch '^\d{8}_\d{6}$') { throw "Sello invalido '$Sello' (AAAAMMDD_HHMMSS)" }
+        $dirSello = Join-Path $Destino $Sello
+        $mf = Join-Path $dirSello $MANIFIESTO
+        if (-not (Test-Path -LiteralPath $mf)) { throw "no hay $MANIFIESTO en ${dirSello}: no se borra nada" }
+        $man = Get-Content -LiteralPath $mf -Raw -Encoding UTF8 | ConvertFrom-Json
+        $esperados = @(@($man.pst | ForEach-Object { $_.archivo }) + $MANIFIESTO)
+        $ajenos = @(Get-ChildItem -LiteralPath $dirSello -Force | Where-Object { $esperados -notcontains $_.Name } | ForEach-Object Name)
+        if ($ajenos.Count) { throw "hay archivos que el manifiesto no lista ($($ajenos -join ', ')): no se borra nada" }
+        foreach ($n in $esperados) { $f = Join-Path $dirSello $n; if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+        Remove-Item -LiteralPath $dirSello -Force
+        $r.borrado = $dirSello; $r.existe = (Test-Path -LiteralPath $dirSello)
+    }
+    'programar' {
+        SelloOk
+        if (-not $Plan) { throw 'programar exige -Plan' }
+        # ConvertFrom-Json (PS 5.1) entrega un array JSON como UN objeto: ForEach-Object lo desarma
+        $items = @([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Plan)) | ConvertFrom-Json | ForEach-Object { $_ })
+        if (-not $items.Count) { throw 'el plan no trae .pst' }
+        $dirSello = Join-Path $Destino $Sello
+        if (Test-Path -LiteralPath $dirSello) { throw "ya existe $dirSello" }
+        if (@(Get-ScheduledTask | Where-Object { $_.TaskName -eq (NombreTarea) }).Count) { throw "ya existe la tarea $(NombreTarea)" }
+        if (@(OutlookAbierto).Count) { throw 'Outlook abierto: no se programa la subida' }
+        foreach ($it in $items) { if (-not (Test-Path -LiteralPath $it.origen -PathType Leaf)) { throw "no existe $($it.origen)" } }
+        if (-not (Test-Path -LiteralPath $Destino)) { [void](New-Item -ItemType Directory -Path $Destino) }
+        CarpetaPrivada $dirSello
+        Escribir (Join-Path $dirSello 'plan.json') @($items)
+        $copia = Join-Path $dirSello 'foto_pst_remoto.ps1'
+        [IO.File]::WriteAllText($copia, $ESTE, [Text.Encoding]::ASCII)
+        $argumentos = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$copia`" -Modo subir -Destino `"$Destino`" -Sello $Sello -Proceso $Proceso"
+        $accion = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argumentos
+        $quien = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $ajustes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 16)
+        [void](Register-ScheduledTask -TaskName (NombreTarea) -TaskPath '{{s:outlook.pc.tarea_carpeta}}' -Action $accion -Principal $quien -Settings $ajustes)
+        Start-ScheduledTask -TaskName (NombreTarea) -TaskPath '{{s:outlook.pc.tarea_carpeta}}'
+        $r.tarea = NombreTarea; $r.carpeta = $dirSello; $r.plan = @($items)
+    }
+    'subir' {
+        SelloOk
+        $dirSello = Join-Path $Destino $Sello
+        $fEstado = Join-Path $dirSello 'estado.json'; $fRes = Join-Path $dirSello 'resultado.json'
+        if (Test-Path -LiteralPath $fRes) { throw 'ya hay resultado.json: la subida no se repite con el mismo sello' }
+        $items = @(Leer (Join-Path $dirSello 'plan.json') | ForEach-Object { $_ })
+        $corte = Get-Date
+        $lista = @(@(foreach ($it in $items) {
+            $f = Get-Item -LiteralPath $it.origen -Force
+            [ordered]@{ origen = $f.FullName; archivo = $f.Name; bytes = $f.Length; ticks = $f.LastWriteTimeUtc.Ticks; destino = (Join-Path $it.destino $f.Name) }
+        }) | Sort-Object { $_.bytes })
+        $est = [ordered]@{ fase = 'arrancando'; inicio_utc = (Utc $corte); pantalla_ac_previa = $(if ($tocarPantalla) { PantallaAc } else { $null })
+                           item = $null; hechos_bytes = [int64]0; total_bytes = [int64](@($lista | ForEach-Object { $_.bytes }) | Measure-Object -Sum).Sum
+                           actualizado_utc = (Utc (Get-Date)) }
+        Escribir $fEstado $est
+        $hechos = @(); $error1 = $null
+        $cambiarPantalla = ($null -ne $est.pantalla_ac_previa -and $est.pantalla_ac_previa -ne 0)
+        try {
+            Despierta $true
+            if ($cambiarPantalla) { FijarPantallaAc 0 }
+            try {
+                foreach ($it in $lista) {
+                    if (@(OutlookAbierto).Count) { throw "Outlook abierto: se corta antes de $($it.archivo)" }
+                    if (Test-Path -LiteralPath $it.destino) { throw "ya existe $($it.destino)" }
+                    $parcial = "$($it.destino).parcial"
+                    $base0 = [int64](@($hechos | ForEach-Object { $_.bytes }) | Measure-Object -Sum).Sum
+                    $est.fase = 'copiando'; $est.item = $it.archivo; $est.hechos_bytes = $base0; $est.actualizado_utc = Utc (Get-Date)
+                    Escribir $fEstado $est
+                    $t0 = Get-Date
+                    try {
+                        $sha = CopiarConHash $it.origen $parcial { param($b) $est.hechos_bytes = $base0 + $b; $est.actualizado_utc = Utc (Get-Date); Escribir $fEstado $est }
+                        $o = Get-Item -LiteralPath $it.origen -Force
+                        if ($o.Length -ne $it.bytes -or $o.LastWriteTimeUtc.Ticks -ne $it.ticks) { throw "el origen cambio durante la copia: $($it.origen)" }
+                        Rename-Item -LiteralPath $parcial -NewName $it.archivo
+                    } catch {
+                        if (Test-Path -LiteralPath $parcial) { Remove-Item -LiteralPath $parcial -Force }
+                        throw
+                    }
+                    $hechos += [ordered]@{ origen = $it.origen; archivo = $it.archivo; bytes = $it.bytes
+                                           origen_mtime_utc = (Utc ([datetime]::new($it.ticks, [DateTimeKind]::Utc))); sha256 = $sha
+                                           destino = $it.destino; copia_s = [math]::Round(((Get-Date) - $t0).TotalSeconds) }
+                }
+            } catch { $error1 = "$($_.Exception.Message)" }
+            # Relectura de lo copiado, con los origenes ya liberados (Outlook se puede abrir)
+            $est.fase = 'releyendo'; Escribir $fEstado $est
+            foreach ($h in $hechos) {
+                $t0 = Get-Date
+                $est.item = $h.archivo; $est.actualizado_utc = Utc (Get-Date); Escribir $fEstado $est
+                try { $h.releido_sha256 = HashArchivo $h.destino } catch { $h.releido_sha256 = $null; $h.error_relectura = "$($_.Exception.Message)" }
+                $h.relectura_s = [math]::Round(((Get-Date) - $t0).TotalSeconds)
+                $h.ok = ($h.releido_sha256 -eq $h.sha256)
+            }
+        } finally {
+            if ($cambiarPantalla) { FijarPantallaAc $est.pantalla_ac_previa }
+            Despierta $false
+        }
+        $malos = @($hechos | Where-Object { -not $_.ok } | ForEach-Object { $_.archivo })
+        $res = [ordered]@{ pc = $env:COMPUTERNAME; sello = $Sello; corte_utc = (Utc $corte); fin_utc = (Utc (Get-Date))
+                           completo = (-not $error1 -and $hechos.Count -eq $lista.Count -and -not $malos.Count)
+                           error = $error1; relectura_distinta = $malos; pst = $hechos }
+        Escribir $fRes $res
+        $est.fase = 'terminado'; $est.item = $null; $est.actualizado_utc = Utc (Get-Date); Escribir $fEstado $est
+        $r.resultado = $res
+    }
+    'estado' {
+        SelloOk
+        $dirSello = Join-Path $Destino $Sello
+        $t = @(Get-ScheduledTask | Where-Object { $_.TaskName -eq (NombreTarea) })
+        $r.tarea = if ($t.Count) { $i = $t[0] | Get-ScheduledTaskInfo; [ordered]@{ estado = "$($t[0].State)"; ultima = "$($i.LastRunTime)"; codigo = $i.LastTaskResult } } else { $null }
+        $r.estado = Leer (Join-Path $dirSello 'estado.json')
+        $r.resultado = Leer (Join-Path $dirSello 'resultado.json')
+        $r.pantalla_ac = PantallaAc
+    }
+    'retirar' {
+        SelloOk
+        $dirSello = Join-Path $Destino $Sello
+        $t = @(Get-ScheduledTask | Where-Object { $_.TaskName -eq (NombreTarea) })
+        if ($t.Count -and "$($t[0].State)" -eq 'Running') { throw 'la tarea sigue corriendo: no se retira' }
+        $est = Leer (Join-Path $dirSello 'estado.json')
+        if ($tocarPantalla -and $est -and $null -ne $est.pantalla_ac_previa -and $est.pantalla_ac_previa -ne 0 -and (PantallaAc) -eq 0) { FijarPantallaAc $est.pantalla_ac_previa }
+        if ($t.Count) { Unregister-ScheduledTask -TaskName (NombreTarea) -TaskPath '{{s:outlook.pc.tarea_carpeta}}' -Confirm:$false }
+        $propios = 'plan.json', 'estado.json', 'resultado.json', 'foto_pst_remoto.ps1'
+        if (Test-Path -LiteralPath $dirSello) {
+            $ajenos = @(Get-ChildItem -LiteralPath $dirSello -Force | Where-Object { $propios -notcontains $_.Name } | ForEach-Object Name)
+            if ($ajenos.Count) { throw "hay archivos que no son de la subida en ${dirSello}: $($ajenos -join ', ')" }
+            foreach ($n in $propios) { $f = Join-Path $dirSello $n; if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+            Remove-Item -LiteralPath $dirSello -Force
+        }
+        $r.tarea_existe = [bool]@(Get-ScheduledTask | Where-Object { $_.TaskName -eq (NombreTarea) }).Count
+        $r.carpeta_existe = (Test-Path -LiteralPath $dirSello)
+        $r.pantalla_ac = PantallaAc
+    }
+    default { throw "Modo desconocido '$Modo' (relevar | ensayo | aplicar | limpiar | programar | subir | estado | retirar)" }
+}
+$r | ConvertTo-Json -Depth 8

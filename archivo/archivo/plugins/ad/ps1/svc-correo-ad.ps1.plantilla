@@ -1,0 +1,30 @@
+param([switch]$Aplicar,[string]$Ou='{{s:directorio.ad.ou_cuentas_servicio}}',[System.Security.SecureString]$Clave)
+# Alta de la cuenta de servicio de la ingesta viva del archivo de correo. Cuenta con el minimo privilegio. Sin -Aplicar:
+# solo lectura. La clave llega como SecureString por el canal del transporte (cifrada por la sesion): nunca por argv ni
+# por pantalla. La genera quien administra los secretos y vive en su boveda; aca solo se fija en el directorio.
+# La cuenta NO entra a ningun grupo: su unico permiso son las ACE que pone svc-correo-acl.
+$ErrorActionPreference='Stop'
+Import-Module ActiveDirectory
+$sam='{{s:permisos.cuenta_servicio}}'
+$null=Get-ADObject -Identity $Ou   # la carpeta de las cuentas de servicio
+function Emit($obj) {
+    $json=$obj | ConvertTo-Json -Depth 6 -Compress
+    [regex]::Replace($json,'[^\x00-\x7F]',{param($m) '\u{0:x4}' -f [int][char]$m.Value})
+}
+function Leer {
+    $u=Get-ADUser -Filter "SamAccountName -eq '$sam'" -Properties Enabled,PasswordNeverExpires,CannotChangePassword,MemberOf,pwdLastSet
+    if(-not $u){return $null}
+    [ordered]@{Sam=$u.SamAccountName;SID=$u.SID.Value;DN=$u.DistinguishedName;Habilitada=$u.Enabled
+        PwdNoExpira=$u.PasswordNeverExpires;NoCambiaPwd=$u.CannotChangePassword;Grupos=@($u.MemberOf).Count
+        PwdLastSet=[long]$u.pwdLastSet}
+}
+$antes=Leer
+if(-not $Aplicar){Emit ([ordered]@{Mode='Ensayar';Writes=$false;Existe=[bool]$antes;Cuenta=$antes;Ou=$Ou});return}
+if($antes){throw "$sam ya existe ($($antes.DN)): no se toma una cuenta existente; releer el estado"}
+if(-not $Clave -or $Clave.Length -lt 24){throw 'Falta la clave generada (>= 24 caracteres)'}
+New-ADUser -Name $sam -SamAccountName $sam -UserPrincipalName ($sam+'@{{s:directorio.ad.dominio_dns}}') -Path $Ou `
+    -Description '{{s:directorio.ad.descripcion_cuenta_servicio}}' `
+    -AccountPassword $Clave -PasswordNeverExpires $true -CannotChangePassword $true -Enabled $true
+$d=Leer
+if(-not $d -or -not $d.Habilitada -or -not $d.PwdNoExpira -or $d.Grupos -ne 0){throw 'Releido: la cuenta no quedo como se pidio'}
+Emit ([ordered]@{Mode='Aplicar';Applied=$true;Cuenta=$d})

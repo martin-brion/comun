@@ -1,0 +1,149 @@
+param(
+    [Parameter(Mandatory=$true)][string]$Carpeta,
+    [string]$Modo = 'Estado',
+    [string]$Esperado = '',
+    [switch]$Aplicar
+)
+# Permiso TEMPORAL de solo lectura para la cuenta de servicio de la ingesta viva sobre UNA carpeta de lote de la base de
+# lotes (para que el servidor copie el archivo de datos por SMB dentro de la red, sin pasar por ninguna PC). Nada fuera
+# de esa carpeta, salvo el respaldo de su DACL en la carpeta de respaldos del archivo.
+#   Estado  : foto de la DACL (SDDL) de la carpeta y de cada archivo; ACE de la cuenta. No escribe.
+#   Agregar : -Esperado = la foto previa (JSON ruta -> SDDL), que tiene que seguir igual; rehusa si la cuenta ya tiene
+#             alguna ACE. Con -Aplicar: icacls /save /t a _acl, ACE ReadAndExecute heredable (CI|OI) en la carpeta y
+#             relectura (la carpeta la tiene explicita, cada archivo la hereda y, sin ella, todo igual que antes).
+#   Quitar  : -Esperado = la foto previa a Agregar. Con -Aplicar saca SOLO las ACE explicitas de la cuenta en la
+#             carpeta; el item que queda distinto de la foto SOLO por el flag AI vuelve a su SDDL exacta (FijarSddl);
+#             uno con otras ACE distintas no se toca y se informa. Relee: cada DACL tiene que ser la de -Esperado.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$base = '{{s:lotes.base_servidor}}\'
+$aclDir = '{{s:permisos.servidor.raiz_local}}\{{s:permisos.carpeta_respaldos}}'
+$cuenta = '{{s:permisos.dominio_netbios}}\{{s:permisos.cuenta_servicio}}'
+$derechos = [Security.AccessControl.FileSystemRights]'ReadAndExecute, Synchronize'
+$flags = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+$sidType = [Security.Principal.SecurityIdentifier]
+
+function Emit($obj) {
+    $json = $obj | ConvertTo-Json -Depth 6 -Compress
+    [regex]::Replace($json, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+function Foto {
+    $o = [ordered]@{}
+    $items = @(Get-Item -LiteralPath $Carpeta -Force) + @(Get-ChildItem -LiteralPath $Carpeta -Force -Recurse)
+    foreach ($i in $items) {
+        if ($i.FullName.TrimEnd('\') -eq $Carpeta) { $rel = '.' } else { $rel = $i.FullName.Substring($Carpeta.Length + 1) }
+        $o[$rel] = $i.GetAccessControl('Access').GetSecurityDescriptorSddlForm('Access')
+    }
+    $o
+}
+function SinCuenta([string]$sddl) { [regex]::Replace($sddl, '\([^()]*;' + [regex]::Escape($sid) + '\)', '') }
+# SetNamedSecurityInfo (lo que usa SetAccessControl) prende el flag de control AI (SE_DACL_AUTO_INHERITED) en la
+# carpeta y en cada archivo al propagar; los creados por NTFS no lo traen. No cambia ningun acceso, pero la DACL ya no
+# es la del respaldo: Quitar la devuelve tal cual con SetFileSecurityW (fija el descriptor de ESE item, sin propagar
+# ni pedir SeRestorePrivilege: alcanza WRITE_DAC). icacls /restore no sirve: exige SeRestorePrivilege.
+function SinAI([string]$sddl) { [regex]::Replace($sddl, '^D:([A-Z]*?)AI', 'D:$1') }
+function FijarSddl([string]$ruta, [string]$sddl) {
+    if (-not ('SdNat' -as [type])) {
+        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class SdNat { [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool SetFileSecurityW(string f, uint si, byte[] sd); }'
+    }
+    $raw = [Security.AccessControl.RawSecurityDescriptor]::new($sddl)
+    $bytes = New-Object byte[] $raw.BinaryLength
+    $raw.GetBinaryForm($bytes, 0)
+    if (-not [SdNat]::SetFileSecurityW($ruta, 4, $bytes)) { throw ("SetFileSecurityW fallo en $ruta (" + [Runtime.InteropServices.Marshal]::GetLastWin32Error() + ')') }
+}
+function Mapa($json) {
+    $h = [ordered]@{}
+    if ($json) { foreach ($p in ($json | ConvertFrom-Json).PSObject.Properties) { $h[$p.Name] = [string]$p.Value } }
+    $h
+}
+function Diferencias($a, $b) {
+    $d = @()
+    foreach ($k in $a.Keys) { if (-not $b.Contains($k)) { $d += "falta $k" } elseif ($a[$k] -ne $b[$k]) { $d += "distinta $k" } }
+    foreach ($k in $b.Keys) { if (-not $a.Contains($k)) { $d += "sobra $k" } }
+    ,$d
+}
+function Explicitas {
+    @((Get-Item -LiteralPath $Carpeta -Force).GetAccessControl('Access').GetAccessRules($true, $false, $sidType) |
+      Where-Object { $_.IdentityReference.Value -eq $sid } |
+      ForEach-Object { [string]$_.FileSystemRights + '|' + [string]$_.InheritanceFlags + '|' + [string]$_.AccessControlType })
+}
+
+$Carpeta = $Carpeta.TrimEnd('\')
+if (-not $Carpeta.StartsWith($base, [StringComparison]::OrdinalIgnoreCase) -or $Carpeta.Substring($base.Length).Contains('\') -or
+    $Carpeta.Length -le $base.Length) { throw "Solo una carpeta de lote directamente bajo $base" }
+if (-not (Test-Path -LiteralPath $Carpeta -PathType Container)) { throw "No existe $Carpeta" }
+if (-not (Test-Path -LiteralPath (Join-Path $Carpeta 'manifest_lote.json'))) { throw "$Carpeta no tiene manifest_lote.json: no es una carpeta de lote" }
+$sid = ([Security.Principal.NTAccount]$cuenta).Translate($sidType).Value
+$sidObj = [Security.Principal.SecurityIdentifier]::new($sid)
+$antes = Foto
+$conCuenta = @($antes.Keys | Where-Object { $antes[$_].Contains($sid) })
+
+if ($Modo -eq 'Estado') {
+    Emit ([ordered]@{ Modo = 'Estado'; Writes = $false; Cuenta = $cuenta; Sid = $sid; Foto = $antes; ConCuenta = $conCuenta; Explicitas = @(Explicitas) })
+    return
+}
+$esperadoMapa = Mapa $Esperado
+if (-not $esperadoMapa.Count) { throw "$Modo exige -Esperado (la foto previa de la DACL)" }
+
+if ($Modo -eq 'Agregar') {
+    $dif = Diferencias $esperadoMapa $antes
+    if ($dif.Count) { throw ("La DACL cambio desde la foto: " + ($dif -join '; ')) }
+    if ($conCuenta.Count) { throw ("La cuenta ya tiene ACE en: " + ($conCuenta -join '; ') + ': revisar a mano') }
+    if (-not $Aplicar) { Emit ([ordered]@{ Modo = 'Agregar'; Writes = $false; Cuenta = $cuenta; Sid = $sid; Items = $antes.Count; Agregaria = 'ReadAndExecute|ContainerInherit, ObjectInherit|Allow en la carpeta' }); return }
+    if (-not (Test-Path -LiteralPath $aclDir -PathType Container)) { throw "No existe $aclDir" }
+    $resp = Join-Path $aclDir ((Get-Date -Format 'yyyyMMdd_HHmmss') + '_lote-svc-lectura.aclbackup')
+    $null = & icacls.exe "$Carpeta" /save "$resp" /t /c /q
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resp)) { throw 'No pude guardar la DACL previa (icacls /save)' }
+    $di = Get-Item -LiteralPath $Carpeta -Force
+    $acl = $di.GetAccessControl('Access')
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sidObj, $derechos, $flags, 'None', 'Allow'))
+    $di.SetAccessControl($acl)
+    $despues = Foto
+    $problemas = @()
+    foreach ($k in $antes.Keys) { if (-not $despues.Contains($k)) { $problemas += "falta $k" } }
+    $conAI = @()
+    foreach ($k in $despues.Keys) {
+        $propia = SinCuenta $despues[$k]
+        if ((SinAI $antes[$k]) -ne (SinAI $propia)) { $problemas += "fuera de la ACE cambio $k" }
+        elseif ($antes[$k] -ne $propia) { $conAI += $k }
+        if ($k -eq '.') { if (-not $despues[$k].Contains('(A;OICI;0x1200a9;;;' + $sid + ')')) { $problemas += 'la carpeta no tiene la ACE explicita' } }
+        elseif (-not $despues[$k].Contains(';ID;0x1200a9;;;' + $sid + ')')) { $problemas += "$k no hereda la ACE" }
+    }
+    $restaurar = 'icacls "' + (Split-Path -Parent $Carpeta) + '" /restore "' + $resp + '" /c'
+    Emit ([ordered]@{ Modo = 'Agregar'; Applied = $true; Cuenta = $cuenta; Sid = $sid; Respaldo = $resp; Restaurar = $restaurar
+                      Items = $despues.Count; Explicitas = @(Explicitas); Problemas = $problemas; SoloFlagAI = $conAI; Foto = $despues })
+    return
+}
+
+if ($Modo -eq 'Quitar') {
+    $quitaria = @(Explicitas)
+    $prevista = [ordered]@{}
+    foreach ($k in $antes.Keys) { $prevista[$k] = SinCuenta $antes[$k] }
+    $prevSinAI = [ordered]@{}; foreach ($k in $prevista.Keys) { $prevSinAI[$k] = SinAI $prevista[$k] }
+    $espSinAI = [ordered]@{}; foreach ($k in $esperadoMapa.Keys) { $espSinAI[$k] = SinAI $esperadoMapa[$k] }
+    $difPrevista = Diferencias $espSinAI $prevSinAI
+    if (-not $Aplicar) { Emit ([ordered]@{ Modo = 'Quitar'; Writes = $false; Cuenta = $cuenta; Quitaria = $quitaria; ConCuenta = $conCuenta; DiferenciasPrevistasFueraDeAI = $difPrevista }); return }
+    if ($quitaria.Count) {
+        $di = Get-Item -LiteralPath $Carpeta -Force
+        $acl = $di.GetAccessControl('Access')
+        $acl.PurgeAccessRules($sidObj)
+        $di.SetAccessControl($acl)
+    }
+    $medio = Foto
+    $refijados = @(); $distintas = @()
+    foreach ($k in $esperadoMapa.Keys) {
+        if (-not $medio.Contains($k) -or $medio[$k] -eq $esperadoMapa[$k]) { continue }
+        if ((SinAI $medio[$k]) -eq (SinAI $esperadoMapa[$k])) {
+            if ($k -eq '.') { $ruta = $Carpeta } else { $ruta = Join-Path $Carpeta $k }
+            FijarSddl $ruta $esperadoMapa[$k]
+            $refijados += $k
+        } else { $distintas += $k }
+    }
+    $despues = Foto
+    $dif = Diferencias $esperadoMapa $despues
+    $resto = @($despues.Keys | Where-Object { $despues[$_].Contains($sid) })
+    Emit ([ordered]@{ Modo = 'Quitar'; Applied = $true; Cuenta = $cuenta; Quitadas = $quitaria; Igual = (-not $dif.Count -and -not $resto.Count)
+                      RefijadosSoloAI = $refijados; DistintasNoTocadas = $distintas; Diferencias = $dif; ConCuenta = $resto; Items = $despues.Count })
+    return
+}
+throw "Modo desconocido: $Modo (Estado | Agregar | Quitar)"

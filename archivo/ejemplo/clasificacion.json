@@ -1,0 +1,12 @@
+{
+ "_": "Clasificación inventada (CONTRATO §5.4): qué carpetas del cliente son no deseado, eliminados, borradores y enviados.",
+ "carpetas": {
+  "no_deseado": ["Correo no deseado"],
+  "eliminados": ["Elementos eliminados"],
+  "borrador": ["Borradores"],
+  "enviados": ["Elementos enviados"]
+ },
+ "spam": {"spamassassin_umbral": 5.0, "rspamd_umbral": 15.0},
+ "boletin": {"precedence": ["bulk", "list"]},
+ "dominios_sensibles": []
+}

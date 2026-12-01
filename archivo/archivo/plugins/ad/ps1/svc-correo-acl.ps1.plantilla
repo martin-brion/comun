@@ -1,0 +1,51 @@
+param([Parameter(Mandatory=$true)][string]$Sid,[switch]$Aplicar)
+# ACE de la cuenta de la ingesta viva en el archivo de correo: Modificar + cambiar permisos, heredable, SOLO en store,
+# _indice, _vistas, _cuarentena y _log. Nunca en la raiz ni en la carpeta de respaldos. Cuenta con control total solo
+# sobre el servidor de archivos. Antes de escribir guarda la DACL (icacls /save) en la carpeta de respaldos.
+# Sin -Aplicar: solo lectura (que ACE de esa cuenta hay hoy en cada carpeta).
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$root='{{s:permisos.servidor.raiz_local}}'
+$subs=@('store','_indice','_vistas','_cuarentena','_log')
+$derechos=[Security.AccessControl.FileSystemRights]'Modify, ChangePermissions'
+$flags=[Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+$sidObj=[Security.Principal.SecurityIdentifier]::new($Sid)
+$sidType=[Security.Principal.SecurityIdentifier]
+function Emit($obj) {
+    $json=$obj | ConvertTo-Json -Depth 6 -Compress
+    [regex]::Replace($json,'[^\x00-\x7F]',{param($m) '\u{0:x4}' -f [int][char]$m.Value})
+}
+function Suyas($ruta) {
+    @((Get-Acl -LiteralPath $ruta).GetAccessRules($true,$false,$sidType) | Where-Object { $_.IdentityReference.Value -eq $Sid } |
+      ForEach-Object { [string]$_.FileSystemRights + '|' + [string]$_.InheritanceFlags + '|' + [string]$_.AccessControlType })
+}
+function Estado {
+    $o=[ordered]@{}
+    foreach($s in $subs){ $o[$s]=@(Suyas (Join-Path $root $s)) }
+    foreach($s in @('.','{{s:permisos.carpeta_respaldos}}')){ $o[$s]=@(Suyas (Join-Path $root $s)) }
+    $o
+}
+$cuenta=$sidObj.Translate([Security.Principal.NTAccount]).Value
+if($cuenta -notmatch '\\{{s:permisos.cuenta_servicio}}$'){throw "El SID $Sid es de $cuenta, no de {{d:permisos.cuenta_servicio}}"}
+foreach($s in $subs){ if(-not (Test-Path -LiteralPath (Join-Path $root $s))){throw "Falta $s en $root"} }
+$antes=Estado
+if(-not $Aplicar){Emit ([ordered]@{Mode='Ensayar';Writes=$false;Cuenta=$cuenta;Antes=$antes});return}
+if($antes['.'].Count -or $antes['{{s:permisos.carpeta_respaldos}}'].Count){throw 'La cuenta ya tiene ACE explicitas en la raiz o en {{s:permisos.carpeta_respaldos}}: revisar a mano'}
+$resp=Join-Path $root ('{{s:permisos.carpeta_respaldos}}\' + (Get-Date -Format 'yyyyMMdd_HHmmss') + '_svc-correo.aclbackup')
+$null=& icacls.exe "$root" /save "$resp" /c /q
+if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resp)){throw 'No pude guardar la DACL previa (icacls /save)'}
+foreach($s in $subs){
+    $ruta=Join-Path $root $s
+    $acl=Get-Acl -LiteralPath $ruta
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sidObj,$derechos,$flags,'None','Allow'))
+    Set-Acl -LiteralPath $ruta -AclObject $acl
+}
+$despues=Estado
+foreach($s in $subs){
+    $ok=@((Get-Acl -LiteralPath (Join-Path $root $s)).GetAccessRules($true,$false,$sidType) | Where-Object {
+        $_.IdentityReference.Value -eq $Sid -and $_.AccessControlType -eq 'Allow' -and $_.InheritanceFlags -eq $flags -and
+        (($_.FileSystemRights -band $derechos) -eq $derechos) })
+    if(-not $ok.Count){ throw "Releido: falta la ACE en $s ($(@($despues[$s]) -join ';'))" }
+}
+if($despues['.'].Count -or $despues['{{s:permisos.carpeta_respaldos}}'].Count){throw 'Releido: aparecio una ACE en la raiz o en {{s:permisos.carpeta_respaldos}}'}
+Emit ([ordered]@{Mode='Aplicar';Applied=$true;Cuenta=$cuenta;Respaldo=$resp;Despues=$despues})

@@ -1,0 +1,57 @@
+; Perfil aislado de la regeneración (plugin `outlook` del componente archivo): una cuenta IMAP contra el Dovecot local
+; (WSL, 127.0.0.1). No toca el perfil de uso diario. Se arma con la configuración de la instalación y se importa con
+; `outlook.exe /importprf <el .prf armado>`.
+
+[General]
+Custom=1
+ProfileName={{l:outlook.perfil}}
+DefaultProfile=No
+OverwriteProfile=Yes
+ModifyDefaultProfileIfPresent=FALSE
+
+[Service List]
+
+[Internet Account List]
+Account1=I_Mail
+
+[Account1]
+UniqueService=No
+AccountName={{l:outlook.nombre_cuenta}}
+DisplayName={{l:outlook.nombre_cuenta}}
+EmailAddress={{l:outlook.cuenta}}
+ReplyEmailAddress={{l:outlook.cuenta}}
+IMAPServer=127.0.0.1
+IMAPUserName={{l:outlook.usuario}}
+IMAPUseSPA=0
+IMAPPort=143
+IMAPSecureConnection=0
+SMTPServer=127.0.0.1
+SMTPPort=25
+SMTPUseAuth=0
+SMTPSecureConnection=0
+ConnectionType=0
+ServerTimeOut=60
+
+[I_Mail]
+AccountType=IMAP
+AccountName=PT_UNICODE,0x0002
+DisplayName=PT_UNICODE,0x000B
+EmailAddress=PT_UNICODE,0x000C
+IMAPServer=PT_UNICODE,0x0100
+IMAPUserName=PT_UNICODE,0x0101
+IMAPUseSPA=PT_LONG,0x0108
+Organization=PT_UNICODE,0x0107
+ReplyEmailAddress=PT_UNICODE,0x0103
+IMAPPort=PT_LONG,0x0104
+IMAPSecureConnection=PT_LONG,0x020A
+IMAPRootFolder=PT_UNICODE,0x0110
+SMTPServer=PT_UNICODE,0x0200
+SMTPUseAuth=PT_LONG,0x0203
+SMTPAuthMethod=PT_LONG,0x0208
+SMTPUserName=PT_UNICODE,0x0204
+SMTPUseSPA=PT_LONG,0x0207
+ConnectionType=PT_LONG,0x000F
+ConnectionOID=PT_UNICODE,0x0010
+SMTPPort=PT_LONG,0x0201
+SMTPSecureConnection=PT_LONG,0x020A
+ServerTimeOut=PT_LONG,0x0209

@@ -1,0 +1,65 @@
+param([switch]$Aplicar)
+# Bootstrap de la raiz del archivo de correo: crea la raiz con la DACL PROTEGIDA (no hereda de su carpeta padre) y solo
+# SYSTEM, Administradores y el grupo de administradores del archivo con control total, mas las subcarpetas. El resto de
+# la base (lectura de la raiz, areas y buckets) lo pone acl-correo, que solo AGREGA ACE y no puede cortar herencia: por
+# eso esto. Cuenta con control total solo sobre el servidor de archivos. Sin -Aplicar: solo lectura.
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+Import-Module ActiveDirectory
+$root='{{s:permisos.servidor.raiz_local}}'
+$padre='{{s:permisos.servidor.padre_local}}'
+$subs=@('store','store\colectivo','store\reservado','_indice','_indice\colectivo','_indice\reservado',
+        '_vistas','_cuarentena','_log','{{s:permisos.carpeta_respaldos}}')
+$sidType=[Security.Principal.SecurityIdentifier]
+function Emit($obj) {
+    $json=$obj | ConvertTo-Json -Depth 8 -Compress
+    [regex]::Replace($json,'[^\x00-\x7F]',{param($m) '\u{0:x4}' -f [int][char]$m.Value})
+}
+function Nombre($sid) { try { ([Security.Principal.SecurityIdentifier]$sid).Translate([Security.Principal.NTAccount]).Value } catch { $sid } }
+function Reglas($ruta) {
+    @((Get-Acl -LiteralPath $ruta).GetAccessRules($true,$true,$sidType) | ForEach-Object {
+        [pscustomobject]@{Quien=(Nombre $_.IdentityReference.Value); SID=$_.IdentityReference.Value; Derechos=[string]$_.FileSystemRights;
+                          Hereda=[string]$_.InheritanceFlags; Heredada=$_.IsInherited}})
+}
+
+$fsAdmins=(Get-ADGroup -Identity '{{s:permisos.grupo_admins}}').SID.Value
+$base=@('S-1-5-18','S-1-5-32-544',$fsAdmins)
+# La cuenta que corre tiene que seguir entrando despues de cortar la herencia.
+$yo=[Security.Principal.WindowsIdentity]::GetCurrent()
+$misSids=@($yo.User.Value) + @($yo.Groups | ForEach-Object { $_.Value })
+$conservaAcceso=[bool](@($base | Where-Object { $_ -in $misSids }).Count)
+
+$existe=Test-Path -LiteralPath $root
+$estado=[ordered]@{Raiz=$root; Existe=$existe; Protegida=$null; ReglasActuales=@(); Faltan=@();
+    CuentaQueCorre=$yo.Name; ConservaAcceso=$conservaAcceso;
+    BaseQueQueda=@($base | ForEach-Object { Nombre $_ });
+    HerenciaQueSeCorta=@(Reglas $padre | Where-Object { $_.Hereda -ne 'None' } | ForEach-Object { $_.Quien+' '+$_.Derechos })}
+if ($existe) {
+    $estado.Protegida=(Get-Acl -LiteralPath $root).AreAccessRulesProtected
+    $estado.ReglasActuales=@(Reglas $root)
+}
+$estado.Faltan=@($subs | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_)) })
+if (-not $Aplicar) { $estado.Mode='Ensayar'; $estado.Writes=$false; Emit $estado; return }
+
+if (-not $conservaAcceso) { throw "La cuenta $($yo.Name) no es SYSTEM, Administradores ni {{d:permisos.grupo_admins}}: perderia el acceso al cortar la herencia" }
+if ($existe -and -not $estado.Protegida) { throw "La raiz ya existe y hereda de $padre`: no se toma una carpeta existente (revisar a mano)" }
+if (-not $existe) {
+    $sec=[Security.AccessControl.DirectorySecurity]::new()
+    $sec.SetAccessRuleProtection($true,$false)
+    foreach ($sid in $base) {
+        $sec.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),
+            'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    $null=[IO.Directory]::CreateDirectory($root,$sec)
+}
+foreach ($s in $estado.Faltan) { $null=New-Item -ItemType Directory -Path (Join-Path $root $s) }
+
+# relectura
+$acl=Get-Acl -LiteralPath $root
+$quedan=@($acl.GetAccessRules($true,$true,$sidType) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+if (-not $acl.AreAccessRulesProtected) { throw 'Releido: la raiz sigue heredando' }
+$extra=@($quedan | Where-Object { $_ -notin $base })
+if ($extra.Count -and -not $existe) { throw "Releido: la raiz nueva tiene ACE fuera de la base: $($extra -join ',')" }
+$faltan=@($subs | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_)) })
+if ($faltan.Count) { throw "Releido: faltan subcarpetas: $($faltan -join ',')" }
+Emit ([ordered]@{Mode='Aplicar'; Applied=$true; Creada=(-not $existe); Protegida=$true; Reglas=@(Reglas $root); Subcarpetas=$subs})

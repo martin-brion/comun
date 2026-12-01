@@ -1,0 +1,145 @@
+param(
+    [Parameter(Mandatory=$true)][string]$PlanArchivo,
+    [Parameter(Mandatory=$true)][string]$PlanSha256,
+    [ValidateSet('Ensayar','Aplicar','Verificar')][string]$Modo='Ensayar'
+)
+# ACL del archivo de correo. UNA corrida cubre TODO el plan (raiz + estructurales + areas + buckets): los archivos
+# heredan del bucket, nunca tienen ACE propia, asi que ni ensayar ni aplicar bajan a los archivos -- por eso escala a
+# cientos de buckets sin el costo de un snapshot recursivo completo.
+# Cuenta con control total solo sobre el servidor de archivos, nunca administrador del dominio.
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+Import-Module ActiveDirectory
+
+$root='{{s:permisos.servidor.raiz_local}}'
+$backupDir=Join-Path $root '{{s:permisos.carpeta_respaldos}}'
+$sidType=[Security.Principal.SecurityIdentifier]
+
+if (-not (Test-Path -LiteralPath $PlanArchivo)) { throw "No existe el plan subido: $PlanArchivo" }
+$bytes=[IO.File]::ReadAllBytes($PlanArchivo)
+$hasher=[Security.Cryptography.SHA256]::Create()
+$shaReal=(($hasher.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
+if ($shaReal -ne $PlanSha256) { throw "El plan subido no coincide con su SHA-256 esperado ($PlanSha256 vs $shaReal): upload corrupto o incompleto" }
+$plan=[Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+if (-not (Test-Path -LiteralPath $root)) { throw "No existe la raiz del archivo de correo: $root (bootstrap manual pendiente)" }
+
+function Bloques($p) {
+    $todos=[Collections.Generic.List[object]]::new()
+    [void]$todos.Add($p.raiz)
+    foreach ($e in @($p.estructurales)) { [void]$todos.Add($e) }
+    foreach ($e in @($p.areas)) { [void]$todos.Add($e) }
+    foreach ($e in @($p.buckets)) { [void]$todos.Add($e) }
+    foreach ($e in @($p.vistas)) { if ($e) { [void]$todos.Add($e) } }
+    return $todos
+}
+$bloques=Bloques $plan
+
+# --- resolver nombre de grupo -> SID, una sola vez para todo el plan ---
+$dominioSid=(Get-ADDomain).DomainSID.Value
+$nombres=[Collections.Generic.HashSet[string]]::new()
+foreach ($b in $bloques) { foreach ($ace in @($b.aces)) { [void]$nombres.Add($ace.grupo) } }
+$sidDe=@{}
+foreach ($nombre in $nombres) {
+    $sidDe[$nombre]=switch ($nombre) {
+        {{p:permisos.principales_conocidos}}
+        # grupo; si no, usuario (las vistas del piloto las lee el doble, una cuenta de usuario)
+        default { $g=@(Get-ADGroup -Filter "SamAccountName -eq '$nombre'"); if ($g.Count) { $g[0].SID.Value } else { (Get-ADUser -Identity $nombre).SID.Value } }
+    }
+}
+
+function RutaCompleta($relativa) {
+    $candidata=if ([string]::IsNullOrEmpty($relativa)) { $root } else { Join-Path $root $relativa }
+    $completa=[IO.Path]::GetFullPath($candidata)
+    if ($completa -ne $root -and -not $completa.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) {
+        throw "Ruta del plan se sale de la raiz del archivo de correo: $relativa"
+    }
+    return $completa
+}
+function Reglas($acl) { @($acl.GetAccessRules($true,$true,$sidType)) }
+function TieneACE($acl, $sid, $mascara, $heredaFlag) {
+    $inheritance=if ($heredaFlag -eq 'None') { [Security.AccessControl.InheritanceFlags]::None } else { [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
+    foreach ($r in (Reglas $acl)) {
+        if ($r.IdentityReference.Value -eq $sid -and $r.AccessControlType -eq 'Allow' -and
+            ([int64]$r.FileSystemRights -band $mascara) -eq $mascara -and $r.InheritanceFlags -eq $inheritance) { return $true }
+    }
+    return $false
+}
+function Mascara($n) {
+    switch ([int64]$n) {
+        2032127 { 'F' }
+        197055 { 'M' }
+        131241 { 'RX' }
+        default { throw "Mascara sin equivalente icacls: $n" }
+    }
+}
+function HerenciaIcacls($h) { if ($h -eq 'None') { '' } else { '(OI)(CI)' } }
+function Emit($obj) {
+    $json=$obj | ConvertTo-Json -Depth 10 -Compress
+    [regex]::Replace($json,'[^\x00-\x7F]',{param($m) '\u{0:x4}' -f [int][char]$m.Value})
+}
+
+# --- lectura: UNA pasada por todas las carpetas del plan, sin bajar a los archivos ---
+$diagnostico=[Collections.Generic.List[object]]::new()
+$faltantes=[Collections.Generic.List[object]]::new()
+foreach ($b in $bloques) {
+    $ruta=RutaCompleta $b.ruta
+    if (-not (Test-Path -LiteralPath $ruta)) {
+        $diagnostico.Add([pscustomobject]@{Ruta=$b.ruta; Existe=$false; Faltan=@($b.aces | ForEach-Object {$_.grupo})})
+        continue
+    }
+    $acl=Get-Acl -LiteralPath $ruta
+    $faltanAca=@()
+    foreach ($ace in @($b.aces)) {
+        $sid=$sidDe[$ace.grupo]
+        if (-not (TieneACE $acl $sid ([int64]$ace.mascara) $ace.herencia)) {
+            $faltanAca+=$ace.grupo
+            $faltantes.Add([pscustomobject]@{Ruta=$ruta; RutaRelativa=$b.ruta; Grupo=$ace.grupo; SID=$sid; Mascara=[int64]$ace.mascara; Herencia=$ace.herencia})
+        }
+    }
+    $diagnostico.Add([pscustomobject]@{Ruta=$b.ruta; Existe=$true; Faltan=$faltanAca})
+}
+$conFaltantes=@($diagnostico | Where-Object {(-not $_.Existe) -or $_.Faltan.Count -gt 0}).Count
+
+if ($Modo -eq 'Ensayar' -or $Modo -eq 'Verificar') {
+    Emit ([pscustomobject]@{Mode=$Modo; Bloques=$bloques.Count; ConFaltantes=$conFaltantes; Diagnostico=$diagnostico; Writes=$false})
+    return
+}
+
+# --- Modo Aplicar: respaldo -> escritura idempotente -> relectura y verificacion ---
+if (@($diagnostico | Where-Object {-not $_.Existe}).Count) {
+    throw 'Hay rutas del plan que todavia no existen (correr `ensayar` para verlas): acl.py no crea carpetas, solo ACLs'
+}
+if ($faltantes.Count -eq 0) {
+    Emit ([pscustomobject]@{Mode='Aplicar'; Applied=$true; Backup=$null; Cambios=0; Diagnostico=$diagnostico})
+    return
+}
+if (-not (Test-Path -LiteralPath $backupDir)) { [IO.Directory]::CreateDirectory($backupDir) | Out-Null }
+$sello=[DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss')
+$backupFile=Join-Path $backupDir ($sello+'_correo.aclbackup')
+$icaclsSave=& icacls $root /save $backupFile /T /C 2>&1
+if ($LASTEXITCODE -ne 0) { throw "icacls /save fallo (respaldo obligatorio antes de escribir): $icaclsSave" }
+if (-not (Test-Path -LiteralPath $backupFile)) { throw 'icacls /save no genero el archivo de respaldo' }
+
+foreach ($f in $faltantes) {
+    $spec='*'+$f.SID+':'+(HerenciaIcacls $f.Herencia)+'('+(Mascara $f.Mascara)+')'
+    $salida=& icacls $f.Ruta /grant $spec 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "icacls /grant fallo en $($f.RutaRelativa) / $($f.Grupo) (backup en $backupFile): $salida" }
+}
+
+$post=[Collections.Generic.List[object]]::new()
+$siguenFaltando=[Collections.Generic.List[object]]::new()
+foreach ($b in $bloques) {
+    $ruta=RutaCompleta $b.ruta
+    $acl=Get-Acl -LiteralPath $ruta
+    $faltanAca=@()
+    foreach ($ace in @($b.aces)) {
+        $sid=$sidDe[$ace.grupo]
+        if (-not (TieneACE $acl $sid ([int64]$ace.mascara) $ace.herencia)) { $faltanAca+=$ace.grupo }
+    }
+    if ($faltanAca.Count) { $siguenFaltando.Add([pscustomobject]@{Ruta=$b.ruta; Faltan=$faltanAca}) }
+    $post.Add([pscustomobject]@{Ruta=$b.ruta; Existe=$true; Faltan=$faltanAca})
+}
+if ($siguenFaltando.Count) {
+    throw "Aplique pero la relectura sigue sin ver algunas ACE (backup en $backupFile): $(($siguenFaltando | ForEach-Object {$_.Ruta+': '+($_.Faltan -join ',')}) -join ' | ')"
+}
+Emit ([pscustomobject]@{Mode='Aplicar'; Applied=$true; Backup=$backupFile; Cambios=$faltantes.Count; Diagnostico=$post})
