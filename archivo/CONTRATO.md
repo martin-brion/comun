@@ -277,6 +277,7 @@ archivo de datos de otro equipo del dominio).
 | `limpiar` | `restaurar` | `(opciones) -> dict` | | Vacía lo efímero que usó la restauración |
 | `verbos` | — | `dict[str, (armar_parser, correr)]` | Verbos propios que el motor suma a `reconstruir` (`outlook`: `pst`, `imap`; `thunderbird`: `thunderbird`) | El motor tiene el orden de los subverbos escrito en código, con un lugar reservado para cada verbo de destino conocido: `arbol`, `pst`, `comparar`, `excepciones`, `esperado`, `aprobar`, `imap`. Un verbo de destino sin lugar reservado va al final. Así `--help` y `usage` salen en el mismo orden que hoy |
 | `capacidades` | — | `frozenset[str]` | `{"restaurar", "huellas"}` o un subconjunto | |
+| `verificar_antes_de_aprobar` | `huellas` (opcional) | `(referencia, datos, comparacion, opciones) -> list[str]` | Los motivos para no aprobar; `[]` si el destino sigue como en la comparación verde | Solo lectura. Lo tiene un destino vivo (`thunderbird`: vuelve a tomar las huellas de la casilla y a compararlas); `aprobar` lo llama antes de escribir la aprobación |
 
 Plugins: `outlook` (un archivo de datos nuevo armado por un IMAP local efímero y un perfil aparte), `thunderbird`
 (`reconstruir thunderbird` restaura con `mail importar` a una casilla del Thunderbird de quien lo corre, ensayo por
@@ -809,7 +810,7 @@ El de la herramienta en uso: `ok`, `error`, `generado`, `arbol`, `pst {archivo, 
 `subida`, `sync`, `acomodo`, `conteo`, `outlook {perfil, abierto_por_mi, perfil_previo, reabierto, dialogos_clave}`,
 `tiempos`.
 
-Del destino `thunderbird` (`thunderbird.json`, en la carpeta del árbol): `ok`, `aplicar`, `generado`, `arbol`,
+Del destino `thunderbird` (`thunderbird.json`, en la carpeta del árbol; si `mail importar` dejaría afuera un mail del árbol por tomarlo como repetido de otro, `ok` es falso y el motivo va a `importar.errores`): `ok`, `aplicar`, `generado`, `arbol`,
 `cuenta`, `raiz` (los niveles bajo la raíz de la casilla) y `importar` (el informe de `mail importar --json`: por
 carpeta, sus `niveles` del árbol, `especial` y `destino`). `huellas` lo lee para traducir las carpetas de Thunderbird
 a las del árbol: `∕` vuelve a `/` y la carpeta especial a la que se fusionó una del árbol vuelve a su nombre.

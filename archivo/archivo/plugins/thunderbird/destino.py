@@ -97,9 +97,27 @@ def _resumen(informe, progreso=print):
         progreso(f"  !! {e}")
 
 
+def _descartados(informe):
+    """Mails del árbol que `mail importar` no importó ni encontró ya en la casilla (por ejemplo, dos mails distintos
+    del archivo que su clave de dedupe toma por el mismo): cada `.eml` del árbol es un mail distinto del archivo."""
+    t = informe.get("totales") or {}
+    hechos = t.get("importados", t.get("entrarian", 0)) + t.get("ya_estan", 0)
+    return max(0, t.get("en_arbol", 0) - hechos)
+
+
+def _con_descartes(informe):
+    n = _descartados(informe)
+    if n:
+        informe = dict(informe, ok=False,
+                       errores=list(informe.get("errores") or ()) + [
+                           f"{n} mail(s) del árbol quedarían afuera (Thunderbird los toma por repetidos de otro del "
+                           "árbol): el árbol trae cada mail una sola vez"])
+    return informe
+
+
 def ensayo(arbol, opciones):
     """Lo que haría `restaurar`, sin tocar la casilla: 0 si no hay errores, 1 si los hay."""
-    informe = _importar(arbol, opciones, aplicar=False)
+    informe = _con_descartes(_importar(arbol, opciones, aplicar=False))
     _resumen(informe)
     print("ENSAYO: no se importó nada." + (" Repetir con --aplicar." if informe.get("ok") else " Hay errores: NO seguir."))
     return 0 if informe.get("ok") else 1
@@ -107,7 +125,7 @@ def ensayo(arbol, opciones):
 
 def restaurar(arbol, opciones, progreso=print):
     """Importa el árbol a la casilla y deja `thunderbird.json` en la carpeta del árbol. Devuelve el registro."""
-    informe = _importar(arbol, opciones, aplicar=True, progreso=progreso)
+    informe = _con_descartes(_importar(arbol, opciones, aplicar=True, progreso=progreso))
     reg = _registro(arbol, opciones, informe)
     _r()._json(os.path.join(arbol, REGISTRO), reg)
     return reg
@@ -144,6 +162,21 @@ verbos = {"thunderbird": (_parser_thunderbird, cmd_thunderbird)}
 # =========================================================================================
 # huellas
 # =========================================================================================
+
+def verificar_antes_de_aprobar(referencia, datos, comp, opciones):
+    """La casilla es un destino vivo: antes de aprobar se le toman otra vez las huellas y se comparan con el árbol
+    (con las mismas excepciones). `[]` si sigue igual que en la comparación verde; si no, el motivo."""
+    r = _r()
+    excepciones = None
+    exc = comp.get("excepciones") or {}
+    if exc.get("archivo"):
+        excepciones, _sha = r.cargar_excepciones(exc["archivo"], datos)
+    h = huellas(referencia, opciones, progreso=lambda *_: None)
+    otra = r.comparar_huellas(datos["esperado"]["items"], datos["carpetas"]["carpetas"], h, excepciones)
+    if otra.get("verde") is not True or otra.get("totales") != comp.get("totales"):
+        return ["la casilla de Thunderbird cambió desde que se comparó: volver a correr comparar"]
+    return []
+
 
 def _traductor(reg):
     """niveles de Thunderbird (bajo la raíz) -> niveles del árbol: la carpeta especial a la que se fusionó una carpeta

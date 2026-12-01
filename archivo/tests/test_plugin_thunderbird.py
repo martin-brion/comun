@@ -142,6 +142,18 @@ class Comparar(ConThunderbird):
         self.assertEqual(comp["reglas"], {"carpeta_por_defecto_pst": 1})
         self.assertIn("casilla de Thunderbird", comp["reglas_descripcion"]["carpeta_por_defecto_pst"])
 
+    def test_aprobar_vuelve_a_mirar_la_casilla(self):
+        self.restaurar("--aplicar")
+        rc, out, err = self.comparar()
+        self.assertEqual(rc, 0, out + err)
+        bandeja = next(c["id"] for c in self.tb.carpetas if c["ruta"] == "/Clientes/Bandeja de entrada")
+        del self.tb.mensajes[next(i for i, m in self.tb.mensajes.items() if m["carpeta"] == bandeja)]
+        rc, out, err = tr.correr(self.r, "aprobar", "--arbol", self.ruta("arbol"), "--pst",
+                                 self.ruta("arbol/thunderbird.json"), "--aprobado-por", "ANA")
+        self.assertNotEqual(rc, 0, out + err)
+        self.assertIn("cambió desde que se comparó", out + err)
+        self.assertFalse(os.path.exists(self.ruta("arbol/aprobacion_regeneracion.json")))
+
     def test_un_registro_de_ensayo_no_compara(self):
         self.restaurar()
         with open(self.ruta("arbol/thunderbird.json"), "w", encoding="utf-8") as fh:
@@ -149,6 +161,23 @@ class Comparar(ConThunderbird):
         rc, _, err = self.comparar()
         self.assertEqual(rc, 2)
         self.assertIn("es de un ensayo", err)
+
+
+class Descartes(unittest.TestCase):
+    """Un mail del árbol que `mail importar` toma por repetido de otro del árbol no queda «ok» (CONTRATO §5.14)."""
+
+    def setUp(self):
+        self.dest = importlib.import_module("archivo.plugins.thunderbird.destino")
+
+    def test_un_descarte_es_un_error(self):
+        inf = self.dest._con_descartes({"ok": True, "errores": [], "totales": {"en_arbol": 2, "ya_estan": 0,
+                                                                              "importados": 1, "repetidos": 1}})
+        self.assertFalse(inf["ok"])
+        self.assertIn("1 mail(s) del árbol quedarían afuera", inf["errores"][0])
+
+    def test_sin_descartes_no_cambia(self):
+        inf = {"ok": True, "errores": [], "totales": {"en_arbol": 3, "ya_estan": 1, "entrarian": 2}}
+        self.assertIs(self.dest._con_descartes(inf), inf)
 
 
 class Reglas(unittest.TestCase):

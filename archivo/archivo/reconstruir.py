@@ -639,11 +639,11 @@ def puede_leer(sam, rol, fila, padron, cache_cadenas):
     """lectores(M) del Modelo §3 contra el registro: Gerencia lee todo; Mandos Medios, lo colectivo; todos,
     lo de la cadena de cada participante. Un área dudosa (columna y ruta no dicen colectivo las dos) se
     trata como reservado: fail-closed."""
-    if rol == "socio":
+    if rol == modelo.ROL_DIRECCION:
         return True
     partes = [p for p in re.split(r"[\\/]+", fila.get("archivo") or "") if p]
     colectivo = fila.get("area") == "colectivo" and len(partes) > 1 and partes[1] == "colectivo"
-    if rol == "mm" and colectivo:
+    if rol == modelo.ROL_MANDO_MEDIO and colectivo:
         return True
     for p in fila.get("identidades") or ():
         if p not in cache_cadenas:
@@ -1580,6 +1580,10 @@ def cmd_aprobar(a):
         if sha != (comp.get("pst") or {}).get("sha256"):
             problemas.append("el PST cambió desde que se comparó (¿se abrió en Outlook? para el chequeo humano se "
                              "abre una COPIA): volver a correr comparar")
+    # Un destino vivo (una casilla, no un archivo cerrado) puede cambiar después de comparar: el suyo lo vuelve a mirar.
+    reverificar = getattr(dest, "verificar_antes_de_aprobar", None)
+    if reverificar is not None and not problemas and comp.get("verde") is True:
+        problemas.extend(reverificar({"archivo": pst}, datos, comp, a))
     doc = {"lote": lote, "pst_regenerado_sha256": sha, "aprobado_por": a.aprobado_por, "fecha": _ahora_iso(),
            "comparar": "verde" if comp.get("verde") is True else "rojo", "cuadre_sha256": sha_cuadre,
            "pst_regenerado": pst, "pst_regenerado_bytes": n_bytes, "comparacion_sha256": sha_comp,

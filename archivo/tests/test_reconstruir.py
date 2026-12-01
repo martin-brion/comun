@@ -227,6 +227,14 @@ class ArbolPorPersona(Mundo):
         self.assertEqual(rc, 1)
         self.assertIn("no es una persona del padrón", err)
 
+    def test_los_roles_de_lectura_salen_de_la_configuracion(self):
+        from archivo.nucleo import modelo
+        fila = {"archivo": "store\\colectivo\\ventas\\aa\\x.eml", "area": "colectivo", "identidades": ["ZED"]}
+        padron = {"_personas": {}}
+        self.assertTrue(self.r.puede_leer("ANA", modelo.ROL_DIRECCION, fila, padron, {}))
+        self.assertTrue(self.r.puede_leer("BEA", modelo.ROL_MANDO_MEDIO, fila, padron, {"ZED": set()}))
+        self.assertFalse(self.r.puede_leer("DAN", modelo.ROL_OPERATIVO, fila, padron, {"ZED": set()}))
+
 
 class CompararExcepcionesAprobar(Mundo):
     def setUp(self):
