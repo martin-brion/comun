@@ -36,6 +36,7 @@ def correr(coro):
 
 class EjecutorTest(unittest.TestCase):
     def setUp(self):
+        importlib.import_module("scripts_kb_prueba.ensayos")._GUARDADOS.clear()     # dev.4: el ensayo de otra prueba no cuenta
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.raiz = Path(self.tmp.name)

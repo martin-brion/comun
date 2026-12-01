@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import re
 
-from . import catalogo, contrato, lote, motor
+from . import catalogo, contrato, ensayos, lote, motor
 
 FUNCION = "scripts_kb"
 SALIDA_MAX = 8000
@@ -119,9 +119,13 @@ async def lote_a_script(ctx, args):
                                            + ["--lote", args["lote_id"], "--carpeta", str(carpeta)], False,
                                            op["dependencias"], **_declarado(op))
     motor.auditar("script_lote", ctx, operacion=op["nombre"], lote=args["lote_id"], archivos=len(filas), rc=rc)
+    escrituras = catalogo.escrituras_de(motor.catalogo(), op)
+    camino = (" (" + ", ".join(f"«{e}»" for e in escrituras) + ", por script_operacion)" if escrituras else "")
     return {"rc": rc, "salida": salida[-SALIDA_MAX:], "archivos": filas, "carpeta": str(carpeta),
-            "nota": "Fue un ensayo del script de lotes. El efecto se aplica con la operación de escritura del catálogo y "
-                    "su única tarjeta, en este mismo turno (la carpeta es la de trabajo del turno)."}
+            "nota": "Fue un ensayo del script de lotes. El efecto se aplica con la operación de escritura del catálogo"
+                    f"{camino} y su única tarjeta, en este mismo turno (la carpeta es la de trabajo del turno), con los "
+                    "MISMOS args con que ensayaste (script_ensayar) y el verbo primero; el flag de aplicar y la huella del "
+                    "ensayo los pone la herramienta."}
 
 
 # ------------------------------------------------------------------------------------------------------- PDF
@@ -246,8 +250,13 @@ async def _paso(ctx, cfg, raiz, paso, n):
         raise OperacionError(f"Paso {n}: indicá operacion y args (lista).")
     op = _operacion(paso.get("operacion"))
     if not op["aplicar"]:
-        raise OperacionError(f"Paso {n}: la operación «{op['nombre']}» no declara con qué flag se aplica: va por la "
-                             "operación de escritura del catálogo.")
+        escrituras = catalogo.escrituras_de(cfg, op)
+        camino = (f"script_operacion con «{escrituras[0]}»" if len(escrituras) == 1 else
+                  "script_operacion con una de " + ", ".join(f"«{e}»" for e in escrituras) if escrituras else
+                  "script_aplicar (si el script tiene su bot.json)")
+        raise OperacionError(f"Paso {n}: la operación «{op['nombre']}» no escribe (no declara con qué flag se aplica). Para "
+                             f"escribir con ese script: {camino}, con los MISMOS args del ensayo (el verbo primero). El "
+                             "flag de aplicar y la huella del ensayo los pone la herramienta.")
     argv = _argv(op, paso.get("args"), [])
     base = catalogo.argv_base(op, argv)
     # Al día antes de medir: el motor sincroniza antes de correr y la huella tiene que ser la del código que va a correr.
@@ -256,14 +265,21 @@ async def _paso(ctx, cfg, raiz, paso, n):
     archivo = raiz / op["repo"] / op["script"]
     if not archivo.is_file() or archivo.is_symlink():
         raise OperacionError(f"Paso {n}: no encuentro el script de «{op['nombre']}» en tu copia de {op['repo']}.")
-    raices = [raiz, motor.carpeta_del_turno(ctx)]
+    turno = motor.carpeta_del_turno(ctx)
+    raices = [raiz, turno]
     contrato.confinar_rutas(base, archivo.parent, raices)
+    # 0.1.0-dev.4: el ensayo de esta misma corrida (script_ensayar con estos args), si lo hay: la tarjeta lo muestra y la
+    # aplicación lleva su huella
+    clave = ensayos.clave(ctx.user.login, op["repo"], op["script"], base, contrato.sha_archivo(archivo),
+                          contrato.commit_de(raiz / op["repo"]), contrato.archivos_de_argv(archivo.parent, base, raices))
+    ensayo = ensayos.buscar(ctx.user.login, clave)
+    extra = ["--huella", ensayo["huella"]] if ensayo and ensayo["huella"] else []
     commits = {r: contrato.commit_de(raiz / r) for r in [op["repo"]] + op["dependencias"]}
     declarada = hashlib.sha256(json.dumps(cfg["operaciones"][op["nombre"]], sort_keys=True).encode()).hexdigest()
-    huella = contrato.huella(ctx.user.login, op["repo"], op["script"], base + [op["aplicar"]],
+    huella = contrato.huella(ctx.user.login, op["repo"], op["script"], base + extra + [op["aplicar"]],
                              contrato.sha_archivo(archivo), declarada, commits,
                              contrato.archivos_de_argv(archivo.parent, base, raices))
-    return {"op": op, "base": base, "huella": huella}
+    return {"op": op, "base": base + extra, "huella": huella, "clave": clave, "ensayo": ensayo, "turno": turno}
 
 
 async def preparar_pasos(ctx, args):
@@ -295,14 +311,28 @@ async def huella_operacion(ctx, args):
 async def resumen_operacion(ctx, args, tecnico):
     """La tarjeta: cada paso entero, con su huella corta y cómo se corrige. Si no entra entera, no corre."""
     pasos, _ = await preparar_pasos(ctx, args)
-    filas = []
+    filas, ensayados = [], []
     for n, p in enumerate(pasos, 1):
         op = p["op"]
-        _, linea = contrato.resumen(op["repo"], op["script"], p["base"], op["aplicar"])
+        _, linea = contrato.resumen(op["repo"], op["script"], p["base"], op["aplicar"], turno=p["turno"])
         filas.append(f"{n}. {linea}\n   huella {p['huella'][:12]} · {_linea_correccion(op)}")
+        if p["ensayo"] is not None:
+            ensayados.append((n, p["ensayo"]["salida"]))
     cuerpo = "\n".join(filas)
     if len(cuerpo) > CUERPO_MAX:
         raise OperacionError("Los pasos no entran enteros en una tarjeta: partí el pedido en dos.")
+    if ensayados:
+        # 0.1.0-dev.4: lo que mostró el ensayo va PRIMERO (es lo que la persona entiende); la corrida, al final
+        arriba = []
+        for n, salida in ensayados:
+            texto = ensayos.texto_para_tarjeta(salida)
+            rotulo = "Lo que mostró el ensayo" + (f" del paso {n}" if len(pasos) > 1 else "")
+            if len(texto) > min(contrato.ENSAYO_TARJETA_MAX, contrato.CUERPO_TARJETA_MAX - len(cuerpo) - 80) // len(ensayados):
+                arriba.append(f"{rotulo} es largo ({len(texto)} caracteres) y no entra en esta tarjeta: pedile al "
+                              "asistente que te lo muestre entero antes de aprobar. Se aplica esa misma propuesta, sin cambios.")
+            else:
+                arriba.append(f"{rotulo}:\n" + ensayos.bloque(texto or "(nada)"))
+        cuerpo = "\n\n".join(arriba) + "\n\n" + ("Corrida:\n" if len(pasos) == 1 else "Corridas:\n") + cuerpo
     nombres = ", ".join(f"«{p['op']['nombre']}»" for p in pasos)
     return (f"Aplicar {nombres}" if len(pasos) == 1 else f"Aplicar {len(pasos)} pasos: {nombres}"), cuerpo
 
@@ -361,6 +391,8 @@ async def aplicar_operacion(ctx, args):
         raise OperacionError("Falta tu OK a estos pasos exactos, o algo cambió desde la tarjeta (un script, la operación "
                              "o el repo). Pedilo de nuevo.")
     hechos, lineas = [], []
+    for p in pasos:
+        ensayos.gastar(ctx.user.login, p["clave"])      # se gasta salga como salga: repetir pide ensayar de nuevo
     for n, p in enumerate(pasos, 1):
         op = p["op"]
         try:

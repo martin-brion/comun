@@ -145,3 +145,17 @@ def invalidas(cfg):
 def argv_base(op, args_pedido):
     """Los argumentos del script: el verbo (si la operación lo usa), los del pedido ya validados y los fijos."""
     return ([op["nombre"]] if op["verbo"] else []) + list(args_pedido) + list(op["fijos"])
+
+
+def escrituras_de(cfg, op):
+    """0.1.0-dev.4: los nombres de las operaciones del catálogo que aplican el MISMO script que `op` (para decirle al agente
+    cuál es el camino de escritura cuando pide aplicar una que no escribe, o cuando ensaya). Las que no valen, no cuentan."""
+    nombres = []
+    for nombre in sorted(((cfg or {}).get("operaciones") or {})):
+        try:
+            otra = operacion(cfg, nombre)
+        except CatalogoError:
+            continue
+        if otra["aplicar"] and (otra["repo"], otra["script"]) == (op["repo"], op["script"]):
+            nombres.append(nombre)
+    return nombres
