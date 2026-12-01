@@ -86,7 +86,9 @@ async def _preparar(ctx, args, *, para_aplicar=False):
         contrato.resumen(repo, script, argv + extra, "" if modo == contrato.SIEMPRE else modo)   # entera, o no corre
     elif modo == contrato.SIEMPRE:
         raise contrato.ContratoError("Ese script escribe siempre: no tiene ensayo. Va directo con tu confirmación.")
-    p["huella"] = contrato.huella(ctx.user.login, repo, script, argv + extra, medida["sha"],
+    # La huella ata también QUÉ ensayo mostró la tarjeta (o que no mostró ninguno): si se pierde, la aprobada no aplica.
+    marca = ["#ensayo=" + ensayos.identidad(ensayo)] if para_aplicar else []
+    p["huella"] = contrato.huella(ctx.user.login, repo, script, argv + extra + marca, medida["sha"],
                                   contrato.sha_archivo(archivo_contrato), medida["commits"], medida["archivos"])
     p["extra"], p["ensayo"] = extra, ensayo
     return p
@@ -120,10 +122,15 @@ async def huella(ctx, args):
 
 async def resumen(ctx, args, tecnico):
     p = await _preparar(ctx, args, para_aplicar=True)
+    try:
+        tarjeta = contrato.resumen(p["repo"], p["script"], p["argv"] + p["extra"],
+                                   "" if p["aplicar"] == contrato.SIEMPRE else p["aplicar"], ensayo=p["ensayo"],
+                                   turno=p["turno"])
+    except contrato.TarjetaLarga as exc:
+        raise motor.tarjeta_no_entra(str(exc)) from None
     if p["ensayo"] is not None:
         ensayos.fijar(ctx.user.login, p["clave"])       # llegó a una tarjeta: no vence mientras ella espera
-    return contrato.resumen(p["repo"], p["script"], p["argv"] + p["extra"],
-                            "" if p["aplicar"] == contrato.SIEMPRE else p["aplicar"], ensayo=p["ensayo"], turno=p["turno"])
+    return tarjeta
 
 
 async def aplicar(ctx, args):

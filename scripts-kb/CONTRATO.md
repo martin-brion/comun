@@ -71,11 +71,15 @@ de su misma carpeta (ejemplo: `ejemplo/bot.json`). Lo escriben los mantenedores 
   ruta. Si el ensayo imprimió en su propia línea `huella: <hex de 64>` (el contrato común de ensayo y aplicación de los
   toolbelts), la aplicación lleva `--huella <hex>`: lo pone la herramienta (el modelo no puede: es reservado) y entra en la
   huella de la tarjeta. Si un archivo de los argumentos cambia después del ensayo, no hay ensayo de esa corrida: la tarjeta
-  sale sin él y sin `--huella` (el script que la pide no escribe) y su huella es otra. Un ensayo que no entra en la tarjeta
-  terminada (medida en UTF-16, con sus cercos) no se recorta: la tarjeta lo dice. Un ensayo sin tarjeta vence a los 30 min;
-  uno que llegó a una tarjeta queda fijado mientras ella espera (hasta 16 por persona) y se gasta al aplicar. Tras un
-  reinicio no hay ensayo guardado: la tarjeta pendiente se mide sin él, su huella es otra y no se aplica; hay que ensayar de
-  nuevo.
+  sale sin él y sin `--huella` (el script que la pide no escribe) y su huella es otra. La huella de la tarjeta ata también
+  QUÉ ensayo mostró (o que no mostró ninguno): si ese ensayo se pierde o lo reemplaza un reensayo que muestra otra cosa, la
+  aprobada no se aplica y el agente la vuelve a proponer. Un ensayo que no entra entero en la tarjeta terminada (medida en
+  UTF-16, con sus cercos) no se recorta ni hay tarjeta: el motor le dice al agente que no entra y que parta la corrida
+  (`TarjetaNoEntra`, no «cambió»). Un ensayo sin tarjeta vence a los 30 min; uno que llegó a una tarjeta queda fijado mientras
+  ella espera (hasta 16 por persona): no lo desfija un reensayo que muestra lo mismo ni lo borra uno que falla, y se gasta al
+  aplicar. Tras un reinicio no hay ensayo guardado: la tarjeta pendiente no se aplica; hay que ensayar de nuevo.
+- **`script_operacion` vuelve a medir cada paso justo antes de correrlo** (desde el segundo): si un paso anterior cambió lo
+  que usa, para ahí y dice qué quedó hecho.
 - **El camino de escritura se dice donde el agente se equivoca.** Un flag de aplicar o `--huella` escritos por el modelo,
   una operación que no escribe pedida en `script_operacion` (nombra la de escritura del mismo script) y un «invalid choice»
   del script (el verbo va primero) devuelven un texto que dice el único camino: ensayar y aplicar con los mismos argumentos.

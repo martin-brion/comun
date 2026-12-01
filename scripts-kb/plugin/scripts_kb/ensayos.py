@@ -83,12 +83,17 @@ def _vigentes(login):
 
 
 def guardar(login, clave_ensayo, salida, rc):
-    """El ensayo de esa corrida, si terminó bien; uno que falló borra el anterior (no hay propuesta vigente)."""
+    """El ensayo de esa corrida, si terminó bien; uno que falló borra el anterior (no hay propuesta vigente). Uno fijado (su
+    tarjeta espera) no lo borra un reensayo que falla ni lo desfija uno que muestra lo mismo; uno que muestra otra cosa lo
+    reemplaza, y la tarjeta que esperaba, atada al que mostró (identidad), ya no se aplica: el agente la vuelve a proponer."""
     datos = _vigentes(login)
+    previo = datos.get(clave_ensayo)
+    salida = str(salida or "")
+    if previo is not None and previo["fijado"] and (rc != 0 or previo["salida"] == salida[:SALIDA_MAX]):
+        return
     if rc != 0:
         datos.pop(clave_ensayo, None)
         return
-    salida = str(salida or "")
     datos[clave_ensayo] = {"huella": huella_de_salida(salida), "salida": salida[:SALIDA_MAX],
                            "recortada": len(salida) > SALIDA_MAX, "ts": time.time(), "fijado": False}
     libres = sorted((kv for kv in datos.items() if not kv[1]["fijado"]), key=lambda kv: kv[1]["ts"])
@@ -110,6 +115,14 @@ def fijar(login, clave_ensayo):
     fijados = sorted((kv for kv in datos.items() if kv[1]["fijado"]), key=lambda kv: kv[1]["ts"])
     for k, _ in fijados[:max(0, len(fijados) - TOPE_FIJADOS)]:
         datos.pop(k, None)
+
+
+def identidad(ensayo):
+    """Qué ensayo mostró la tarjeta: entra en su huella. Sin ensayo, "sin-ensayo": si la tarjeta lo mostró y después se perdió
+    (un reinicio), la huella es otra y no se aplica."""
+    if not ensayo:
+        return "sin-ensayo"
+    return hashlib.sha256(json.dumps([ensayo["huella"], ensayo["salida"], ensayo["recortada"]]).encode()).hexdigest()
 
 
 def gastar(login, clave_ensayo):
@@ -138,14 +151,15 @@ def largo(texto):
     return len(texto.encode("utf-16-le")) // 2
 
 
+NO_ENTRA = ("lo que mostró el ensayo no entra entero en la tarjeta y la persona no puede aprobar lo que no ve: partí la "
+            "corrida (menos comprobantes o registros por vez), ensayá cada parte y proponelas de a una")
+
+
 def seccion(rotulo, ensayo, presupuesto):
-    """La sección de la tarjeta con lo que mostró el ensayo: entera si entra en `presupuesto` (medida terminada, con el
-    bloque), o una línea que dice que no entra. Nunca recortada."""
+    """La sección de la tarjeta con lo que mostró el ensayo, entera, si entra en `presupuesto` (medida terminada, con el
+    bloque); si no entra (o se guardó recortado), None: no hay tarjeta (quien llama levanta NO_ENTRA). Nunca recortada."""
     if ensayo.get("recortada"):
-        return f"{rotulo}: es más largo de lo que guarda el bot y no se puede mostrar entero. Ensayá una corrida más chica."
+        return None
     texto = texto_para_tarjeta(ensayo.get("salida", ""))
     entera = f"{rotulo}:\n" + bloque(texto or "(no mostró nada)")
-    if largo(entera) <= presupuesto:
-        return entera
-    return (f"{rotulo} es largo ({len(texto)} caracteres) y no entra en esta tarjeta: pedile al asistente que te lo muestre "
-            "entero antes de aprobar. Se aplica esa misma propuesta, sin cambios.")
+    return entera if largo(entera) <= presupuesto else None

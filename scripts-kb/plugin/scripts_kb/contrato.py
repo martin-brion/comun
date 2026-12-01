@@ -96,6 +96,11 @@ class ContratoError(ValueError):
     """Rechazo de la política; el texto es para la persona y no lleva rutas del servidor."""
 
 
+class TarjetaLarga(ContratoError):
+    """0.1.0-dev.4: lo que mostró el ensayo no entra entero en la tarjeta (quien arma la tarjeta lo pasa al motor como
+    «no entra», no como «cambió»)."""
+
+
 def repo_valido(repo):
     return isinstance(repo, str) and bool(REPO.fullmatch(repo)) and ".." not in repo
 
@@ -450,4 +455,7 @@ def resumen(repo, script, argv, flag, ensayo=None, turno=None):
     if ensayo is None:
         return titulo, linea
     abajo = f"\n\nCorrida: {linea}"
-    return titulo, ensayos.seccion("Lo que mostró el ensayo", ensayo, CUERPO_TARJETA_MAX - ensayos.largo(abajo)) + abajo
+    arriba = ensayos.seccion("Lo que mostró el ensayo", ensayo, CUERPO_TARJETA_MAX - ensayos.largo(abajo))
+    if arriba is None:
+        raise TarjetaLarga(ensayos.NO_ENTRA)
+    return titulo, arriba + abajo

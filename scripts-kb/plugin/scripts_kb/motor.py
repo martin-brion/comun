@@ -132,6 +132,18 @@ def resultado(texto, error=False, publico=None):
     return broker._ok(texto, publico=publico) if publico else broker._ok(texto)
 
 
+def tarjeta_no_entra(motivo):
+    """0.1.0-dev.4: el error de una tarjeta que no entra entera, para levantarlo desde `Tool.resumen`. VISTA:
+    `broker.TarjetaNoEntra` (core._confirmar lo lleva al agente como «no entra» con este motivo, para que parta lo que
+    propone; un ValueError cualquiera le llegaría como «cambió»). Sin el motor, un ValueError con el mismo texto."""
+    try:
+        from bot import broker
+        clase = getattr(broker, "TarjetaNoEntra", None)
+    except ImportError:
+        clase = None
+    return clase(motivo) if clase is not None else ValueError(motivo)
+
+
 def auditar(evento, ctx, **datos):
     """VISTA: `audit.log(evento, login, canal=, ...)` (la usan el motor y los plugins para su auditoría)."""
     from bot import audit
