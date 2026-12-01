@@ -319,12 +319,21 @@ class SinIMAP(unittest.TestCase):
 
 
 class IMAPConBorrado:
-    """Doble de IMAP con lo que usa `purgar`: list, status, select, uid FETCH, STORE y EXPUNGE, y capabilities."""
+    """Doble de IMAP con lo que usa `purgar`: list, status, select, uid FETCH, STORE, EXPUNGE y SEARCH UID, y las
+    capacidades del saludo y las de después del login."""
 
     def __init__(self, msgs, uidplus=True):
         self.msgs = dict(msgs)
-        self.capabilities = ("IMAP4REV1", "UIDPLUS") if uidplus else ("IMAP4REV1",)
+        # como Dovecot: el saludo (lo que imaplib deja en `capabilities`) no trae UIDPLUS; lo anuncia el CAPABILITY ya
+        # autenticado
+        self.capabilities = ("IMAP4REV1", "AUTH=PLAIN")
+        self._post_login = "IMAP4rev1 IDLE MOVE" + (" UIDPLUS" if uidplus else "")
         self.borrados, self.marcados, self.readonly = [], set(), True
+        self.fetch_cuerpos = 0
+        self.expunges = 0
+
+    def capability(self):
+        return "OK", [self._post_login.encode()]
 
     def list(self):
         return "OK", [b'(\\HasNoChildren) "." "INBOX"']
@@ -343,6 +352,7 @@ class IMAPConBorrado:
                 return "OK", [f"{i} (UID {u} RFC822.SIZE {len(b)})".encode()
                               for i, (u, b) in enumerate(sorted(self.msgs.items()), 1)]
             u = int(args[0])
+            self.fetch_cuerpos += 1
             return "OK", [(f"1 (UID {u} BODY[] {{{len(self.msgs[u])}}}".encode(), self.msgs[u]), b")"]
         if comando == "STORE":
             assert not self.readonly, "STORE con la carpeta en solo lectura"
@@ -354,7 +364,11 @@ class IMAPConBorrado:
             for u in uids:
                 del self.msgs[u]
                 self.borrados.append(u)
+            self.expunges += 1
             return "OK", []
+        if comando == "SEARCH" and args[0] == "UID":
+            pedidos = {int(x) for x in args[1].split(",")}
+            return "OK", [" ".join(str(u) for u in sorted(pedidos & set(self.msgs))).encode()]
         return "NO", []
 
     def logout(self):
@@ -434,6 +448,20 @@ class Purgar(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self._purgar(imap, True)
         self.assertEqual((imap.borrados, imap.marcados), ([], set()))
+        self.assertEqual(imap.fetch_cuerpos, 0, "sin UIDPLUS rehúsa antes de bajar cuerpos")
+
+    def test_uidplus_anunciado_recien_tras_login(self):
+        # el saludo no trae UIDPLUS y la purga rehusaba; vale el CAPABILITY autenticado
+        imap = IMAPConBorrado(self.msgs)
+        self.assertNotIn("UIDPLUS", imap.capabilities)
+        self.assertEqual(self._purgar(imap, True), 0)
+        self.assertEqual(sorted(imap.borrados), [101, 102])
+
+    def test_borra_en_tandas(self):
+        imap = IMAPConBorrado(self.msgs)
+        with mock.patch.object(captura, "TANDA_PURGA", 1):
+            self.assertEqual(self._purgar(imap, True), 0)
+        self.assertEqual((sorted(imap.borrados), imap.expunges), ([101, 102], 2))
 
     def test_los_dias_salen_de_la_configuracion(self):
         self.assertEqual(captura.DIAS_PURGA, 7)

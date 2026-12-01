@@ -257,8 +257,27 @@ def _tope_hasta(hasta):
         return None
 
 
-def _filtros(desde, hasta, de, para, clase):
-    """Fragmento SQL (" AND ...") y params de los filtros, iguales en las dos fases."""
+#: Los filtros por atributo de `buscar`, además de `desde`, `hasta`, `de`, `para` y `clase`. Todos opcionales: sin
+#: ninguno, la consulta es la de siempre.
+FILTROS_EXTRA = ("asunto", "cc", "adjunto", "con_adjuntos", "message_id", "casilla", "carpeta", "lote")
+
+
+def _message_id(valor):
+    """Un Message-ID como lo guarda el índice: sin espacios y entre `<...>`."""
+    v = re.sub(r"\s+", "", str(valor or "")).strip("<>")
+    return f"<{v}>" if v else None
+
+
+def _en_fuentes(campo):
+    return (" AND EXISTS (SELECT 1 FROM json_each(mensajes.fuentes) "
+            f"WHERE json_extract(json_each.value, '$.{campo}') LIKE ?)")
+
+
+def _filtros(desde, hasta, de, para, clase, asunto=None, cc=None, adjunto=None, con_adjuntos=False,
+             message_id=None, casilla=None, carpeta=None, lote=None):
+    """Fragmento SQL (" AND ...") y params de los filtros, iguales en las dos fases. Los de texto son subcadenas sin
+    distinguir mayúsculas (`LIKE`); `message_id` es exacto; `adjunto` busca en el nombre de cada adjunto; `casilla`,
+    `carpeta` y `lote`, en las fuentes (de qué casilla, carpeta y lote vino el mail)."""
     sql, params = "", []
     if desde:
         sql += " AND mensajes.fecha_utc >= ?"; params.append(desde)
@@ -274,10 +293,25 @@ def _filtros(desde, hasta, de, para, clase):
         sql += " AND mensajes.para LIKE ?"; params.append(f"%{para}%")
     if clase:
         sql += " AND mensajes.clase = ?"; params.append(clase)
+    if asunto:
+        sql += " AND mensajes.asunto LIKE ?"; params.append(f"%{asunto}%")
+    if cc:
+        sql += " AND mensajes.cc LIKE ?"; params.append(f"%{cc}%")
+    if adjunto:
+        sql += (" AND EXISTS (SELECT 1 FROM json_each(mensajes.adjuntos) "
+                "WHERE json_extract(json_each.value, '$.nombre') LIKE ?)")
+        params.append(f"%{adjunto}%")
+    if con_adjuntos:
+        sql += " AND mensajes.adjuntos IS NOT NULL AND mensajes.adjuntos NOT IN ('', '[]')"
+    if message_id:
+        sql += " AND mensajes.message_id = ?"; params.append(_message_id(message_id))
+    for campo, valor in (("casilla", casilla), ("carpeta", carpeta), ("lote", lote)):
+        if valor:
+            sql += _en_fuentes(campo); params.append(f"%{valor}%")
     return sql, params
 
 
-def _buscar_en_shard(abrir_sqlite, ruta, q, desde, hasta, de, para, clase, limite):
+def _buscar_en_shard(abrir_sqlite, ruta, q, desde, hasta, de, para, clase, limite, extra=None):
     """Filas de un shard, de la mas nueva a la mas vieja, cada una con `fragmento`. `[]` si el
     shard no abre; `ErrorShard` si abrio y no se pudo consultar (lo cuenta quien llama).
     Dos fases (ver docstring del modulo): la (a) elige los `rowid` sin leer cuerpos; la (b) trae
@@ -287,7 +321,7 @@ def _buscar_en_shard(abrir_sqlite, ruta, q, desde, hasta, de, para, clase, limit
         return []
     try:
         consulta_fts = _consulta_fts(q)
-        filtros, params = _filtros(desde, hasta, de, para, clase)
+        filtros, params = _filtros(desde, hasta, de, para, clase, **(extra or {}))
         if consulta_fts:
             origen = "FROM texto JOIN mensajes ON mensajes.rowid = texto.rowid WHERE texto MATCH ?"
             previos = [consulta_fts]
@@ -401,13 +435,19 @@ def _con_procedencia(respuesta, fuentes, fallidas):
 
 
 def buscar(q, *, desde=None, hasta=None, de=None, para=None, clase=None, limite=20,
-          raiz=RAIZ_DEFAULT, sam=None, abrir_texto=None, abrir_sqlite=None, recortar=True):
+          raiz=RAIZ_DEFAULT, sam=None, abrir_texto=None, abrir_sqlite=None, recortar=True, **filtros):
     """FTS5 sobre todas las fuentes que la identidad en curso puede abrir (el modelo de acceso),
     mezcladas por `clave` y ordenadas por `fecha_utc` descendente. Un `hasta` de solo
     fecha incluye ese dia entero. `sam` (quien consulta) lo pasa el test o el cliente que sirve la consulta,
     con la identidad leida del directorio: NUNCA el modelo ni el pedido; en el cliente local no se pasa (`mi_sam`).
     `abrir_texto`/`abrir_sqlite` son la costura de fuentes (ver docstring del modulo);
-    `recortar=False` devuelve la respuesta antes del recorte de `LIMITE_CARACTERES`."""
+    `recortar=False` devuelve la respuesta antes del recorte de `LIMITE_CARACTERES`.
+    `filtros`: los de `FILTROS_EXTRA` (asunto, cc, adjunto, con_adjuntos, message_id, casilla, carpeta, lote); uno
+    desconocido es `TypeError`."""
+    desconocidos = sorted(set(filtros) - set(FILTROS_EXTRA))
+    if desconocidos:
+        raise TypeError(f"buscar: filtro desconocido: {', '.join(desconocidos)}")
+    extra = {k: v for k, v in filtros.items() if v}
     sam = sam or mi_sam()
     abrir_sqlite = abrir_sqlite or abrir_sqlite_local
     fuentes = resolver_fuentes(raiz, sam, abrir_texto)
@@ -423,7 +463,7 @@ def buscar(q, *, desde=None, hasta=None, de=None, para=None, clase=None, limite=
                 continue
             try:
                 filas = _buscar_en_shard(abrir_sqlite, carpeta / nombre, q, desde, hasta, de, para,
-                                         clase, limite)
+                                         clase, limite, extra)
             except ErrorShard:
                 fallidas += 1
                 continue

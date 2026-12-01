@@ -467,6 +467,7 @@ def cmd_bajar(a):
 # =========================================================================================
 
 DIAS_PURGA = config.valor("captura.dias_purga", 7)
+TANDA_PURGA = 500       # UID por STORE/EXPUNGE
 
 
 def _registro_ro(store):
@@ -526,6 +527,21 @@ def _uid_tamanos(M):
     return out
 
 
+def _capacidades(M):
+    """Las capacidades del server DESPUES del login. imaplib deja en `M.capabilities` las del saludo, antes de
+    autenticar, y Dovecot anuncia UIDPLUS recien autenticado: con un saludo como `IMAP4REV1 SASL-IR
+    LOGIN-REFERRALS ID ENABLE IDLE LITERAL+ AUTH=PLAIN AUTH=LOGIN` la purga rehusaba siempre."""
+    try:
+        typ, dat = M.capability()
+        if typ == "OK" and dat:
+            ult = dat[-1]
+            txt = ult.decode(errors="replace") if isinstance(ult, bytes) else str(ult)
+            return {c.upper() for c in txt.split()}
+    except (imaplib.IMAP4.error, OSError, AttributeError):
+        pass
+    return {c.upper() for c in (getattr(M, "capabilities", ()) or ())}
+
+
 def cmd_purgar(a):
     casilla = (a.casilla or "").strip().lower()
     motivo = store_fs.validar_raiz(a.store, permitir_local=getattr(a, "permitir_store_local", False))
@@ -559,6 +575,10 @@ def _purgar(a, con, casilla, ahora):
     M, user = conectar(casilla, *_origen(a))
     borrados, encontrados = [], set()
     try:
+        # antes de bajar nada: sin UIDPLUS no se borra, y verificar ~10 mil mensajes es bajar GB para nada
+        if a.aplicar and "UIDPLUS" not in _capacidades(M):
+            sys.exit("purgar: el server no anuncia UIDPLUS: sin UID EXPUNGE no se borra nada (un EXPUNGE "
+                     "pelado se llevaria cualquier otro mensaje marcado)")
         for nombre, _sep in _carpetas(M):
             uv = _uidvalidity(M, nombre)
             if M.select(_q(nombre), readonly=True)[0] != "OK":
@@ -580,23 +600,28 @@ def _purgar(a, con, casilla, ahora):
                   + ("" if a.aplicar else " (ensayo: no se borra)"))
             if not a.aplicar:
                 continue
-            if "UIDPLUS" not in {c.upper() for c in (getattr(M, "capabilities", ()) or ())}:
-                sys.exit("purgar: el server no anuncia UIDPLUS: sin UID EXPUNGE no se borra nada (un EXPUNGE "
-                         "pelado se llevaria cualquier otro mensaje marcado)")
             if M.select(_q(nombre), readonly=False)[0] != "OK" or _uidvalidity(M, nombre) != uv:
                 sys.exit(f"purgar: {nombre} cambio entre la lectura y el borrado (UIDVALIDITY): no se borra nada")
-            conjunto = ",".join(str(u) for u, _s in a_borrar)
-            if M.uid("STORE", conjunto, "+FLAGS.SILENT", r"(\Deleted)")[0] != "OK":
-                sys.exit(f"purgar: STORE \\Deleted fallo en {nombre}")
-            if M.uid("EXPUNGE", conjunto)[0] != "OK":
-                sys.exit(f"purgar: UID EXPUNGE fallo en {nombre} (quedaron marcados \\Deleted: revisar a mano)")
-            M.select(_q(nombre), readonly=True)
-            quedan = set(_uid_tamanos(M)) & {u for u, _s in a_borrar}
-            if quedan:
-                sys.exit(f"purgar: despues del EXPUNGE siguen {len(quedan)} UID en {nombre}")
-            borrados.extend(u for u, _s in a_borrar)
-            # por carpeta, apenas se verificó: si una carpeta siguiente falla, lo ya borrado queda anotado
-            bitacora.marcar_purgado(con, casilla, sorted({s for _u, s in a_borrar}), ahora.isoformat(timespec="seconds"))
+            # en tandas: miles de UID en un solo comando quedan cerca del tope de linea de Dovecot (64 KB). Cada tanda
+            # se relee y se anota apenas se verifico: si una siguiente falla, lo ya borrado queda anotado y lo que
+            # falta se reintenta en la corrida siguiente
+            for i in range(0, len(a_borrar), TANDA_PURGA):
+                tanda = a_borrar[i:i + TANDA_PURGA]
+                conjunto = ",".join(str(u) for u, _s in tanda)
+                if M.uid("STORE", conjunto, "+FLAGS.SILENT", r"(\Deleted)")[0] != "OK":
+                    sys.exit(f"purgar: STORE \\Deleted fallo en {nombre}")
+                if M.uid("EXPUNGE", conjunto)[0] != "OK":
+                    sys.exit(f"purgar: UID EXPUNGE fallo en {nombre} (quedaron marcados \\Deleted: revisar a mano)")
+                typ, dat = M.uid("SEARCH", "UID", conjunto)
+                if typ != "OK" or not dat:
+                    sys.exit(f"purgar: no se pudo releer {nombre} despues del EXPUNGE (quedan sin anotar)")
+                ult = dat[-1] or b""
+                quedan = (ult.decode(errors="replace") if isinstance(ult, bytes) else str(ult)).split()
+                if quedan:
+                    sys.exit(f"purgar: despues del EXPUNGE siguen {len(quedan)} UID en {nombre}")
+                borrados.extend(u for u, _s in tanda)
+                bitacora.marcar_purgado(con, casilla, sorted({s for _u, s in tanda}),
+                                        ahora.isoformat(timespec="seconds"))
     finally:
         try:
             M.logout()

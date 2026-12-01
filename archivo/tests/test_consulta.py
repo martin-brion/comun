@@ -502,6 +502,65 @@ class HastaInclusivo(unittest.TestCase):
         self.assertEqual(self._claves(hasta="2026-02-31"), [])
 
 
+def _fila_completa(clave, *, asunto="x", cc="", adjuntos=(), fuentes=(), message_id=None):
+    return (clave, message_id or f"<{clave}@ejemplo.test>", "2026-03-01T10:00:00Z", "de@ejemplo.test",
+            "para@ejemplo.test", cc, asunto, "cuerpo", "negocio", "colectivo", "b1", f"store/colectivo/b1/00/{clave}.eml",
+            json.dumps([{"nombre": n, "tipo": t} for n, t in adjuntos]), json.dumps(list(fuentes)))
+
+
+class FiltrosPorAtributo(unittest.TestCase):
+    """Los filtros de `FILTROS_EXTRA`: cada uno elige lo suyo, se combinan con AND y sin ninguno nada cambia."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        f1 = {"casilla": "ana@ejemplo.test", "carpeta": "Bandeja de entrada/Obras", "lote": "L1"}
+        f2 = {"casilla": "dan@ejemplo.test", "carpeta": "Elementos enviados", "lote": "C7"}
+        self.raiz = _armar_fuente(self._tmp.name, ("_vistas", "OPE"), {2026: [
+            _fila_completa("a1", asunto="Presupuesto tablero", cc="jefa@ejemplo.test",
+                           adjuntos=[("presupuesto.pdf", "application/pdf")], fuentes=[f1]),
+            _fila_completa("a2", asunto="RE: Presupuesto tablero", fuentes=[f2]),
+            _fila_completa("a3", asunto="Planos", adjuntos=[("plano_A.dwg", "application/acad")], fuentes=[f1, f2],
+                           message_id="<Planos.1@cliente.test>"),
+            _fila_completa("a4", asunto="Sin nada")]})
+
+    def _claves(self, q="", **kw):
+        r = consulta.buscar(q, raiz=self.raiz, sam="OPE", limite=50, **kw)
+        self.assertEqual(r["estado"], "ok")
+        return _claves(r)
+
+    def test_cada_filtro(self):
+        self.assertEqual(self._claves(), ["a1", "a2", "a3", "a4"])
+        self.assertEqual(self._claves(asunto="presupuesto"), ["a1", "a2"])
+        self.assertEqual(self._claves(cc="jefa"), ["a1"])
+        self.assertEqual(self._claves(adjunto=".pdf"), ["a1"])
+        self.assertEqual(self._claves(adjunto="application"), [], "busca en el nombre, no en el tipo")
+        self.assertEqual(self._claves(con_adjuntos=True), ["a1", "a3"])
+        self.assertEqual(self._claves(message_id="Planos.1@cliente.test"), ["a3"])
+        self.assertEqual(self._claves(message_id=" <Planos.1@cliente.test> "), ["a3"])
+        self.assertEqual(self._claves(casilla="dan@"), ["a2", "a3"])
+        self.assertEqual(self._claves(carpeta="obras"), ["a1", "a3"])
+        self.assertEqual(self._claves(lote="C7"), ["a2", "a3"])
+
+    def test_se_combinan_entre_si_y_con_el_texto(self):
+        self.assertEqual(self._claves(asunto="presupuesto", casilla="ana@"), ["a1"])
+        self.assertEqual(self._claves("tablero", con_adjuntos=True), ["a1"])
+        self.assertEqual(self._claves(con_adjuntos=True, carpeta="enviados"), ["a3"])
+
+    def test_vacios_o_falsos_no_filtran_y_uno_desconocido_es_error(self):
+        self.assertEqual(self._claves(asunto="", con_adjuntos=False, message_id=None), ["a1", "a2", "a3", "a4"])
+        with self.assertRaises(TypeError):
+            consulta.buscar("", raiz=self.raiz, sam="OPE", remitente="x")
+
+    def test_el_verbo_los_pasa(self):
+        salida = io.StringIO()
+        with mock.patch.dict(os.environ, {"USERNAME": "OPE"}), contextlib.redirect_stdout(salida), \
+                mock.patch.object(sys, "argv", ["consultar.py", "--raiz", str(self.raiz), "buscar", "--adjunto", "plano",
+                                                "--carpeta", "enviados", "--con-adjuntos"]):
+            self.assertEqual(consultar.main(), 0)
+        self.assertEqual(sorted(f["clave"] for f in json.loads(salida.getvalue())["resultados"]), ["a3"])
+
+
 class _ConexionFalsa(consulta.Conexion):
     """Sin SQLite: contesta segun la forma del SQL (fase a / fase b / leer) y anota todo."""
 

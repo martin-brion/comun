@@ -602,7 +602,7 @@ códigos que el módulo del mismo nombre de la herramienta en uso (§8). Ensayo 
 | `baja` | `--raiz --clave (repetible) --trabajo --aplicar` | 1 si quedan rastros o el cuadre no da |
 | `reemplazar` | `--tar --store --trabajo --aplicar` | 0 sin rechazados, si no 1 |
 | `verificar` | `acceso --como --raiz --padron --buckets --filas --muestra` | 0 sin discrepancias |
-| `consultar` | `--raiz`; `buscar [q] --desde --hasta --de --para --clase --limite --huella`; `leer <id>`; `cobertura` | 0 si `estado == "ok"` |
+| `consultar` | `--raiz`; `buscar [q] --desde --hasta --de --para --cc --asunto --adjunto --con-adjuntos --message-id --casilla --carpeta --lote --clase --limite --huella`; `leer <id>`; `cobertura` | 0 si `estado == "ok"` |
 | `acl` | `plan --padron --buckets [--sombra] --salida [--vistas]`; `ensayar \| aplicar \| verificar --plan`; `bootstrap [--aplicar] [--evidencia]` | 0; 1 con faltantes o rechazo |
 | `acl-smb` | `--padron --buckets [--vistas] [--sombra] --authfile [--servidor --share] [--aplicar]` | 1 con `faltan` o `sin_grupo` |
 | `grupos` | `ensayo --padron --buckets [--sombra] --plan`; `aplicar --plan` | 3 con un directorio que no administra grupos |
@@ -917,7 +917,10 @@ del paquete interno de la herramienta, `comun.<modulo>`); y que una prueba pueda
   del parser, los `.ps1`, la configuración del IMAP efímero) salen de la configuración, o del componente si son suyas.
 
 **Cambia:** una traza de Python muestra los archivos del componente; `__file__` de un módulo es el del componente.
-Nada más a propósito.
+Y `consultar buscar` (`consulta.buscar`) suma filtros por atributo, todos opcionales: `--asunto`, `--cc`, `--adjunto`
+(nombre de un adjunto), `--con-adjuntos`, `--message-id` (exacto), `--casilla`, `--carpeta` y `--lote` (de las
+fuentes del mail). Sin ninguno, la consulta, la respuesta y los códigos son los de siempre; la ayuda del verbo los
+lista. Nada más a propósito.
 
 > `[SUPUESTO — a confirmar por quien decide el componente]` Ante una falla inesperada, la traza que imprime un verbo
 > (`traceback.print_exc`) apunta a los archivos del componente y no a los de la instalación. El comparador normaliza
