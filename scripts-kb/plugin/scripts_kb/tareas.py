@@ -10,8 +10,9 @@ Una tarea se declara en dos lugares, a propósito:
 
 Lo que este módulo garantiza, con su prueba negativa:
 - una tarea declarada sin aprobación no corre (y se informa al owner);
-- el KB no puede cambiar el script ni los argumentos aprobados, bajar del intervalo mínimo ni avisar a una sala de
-  otro repo;
+- el KB no puede cambiar el script ni los argumentos aprobados ni bajar del intervalo mínimo, y avisa solo en una sala
+  de flujo activa que el owner aprobó en `salas`: la de su mismo repo o, si el repo es del baseline (lo lee todo el que
+  usa el bot), cualquiera de esas (dev.5). Un aviso nunca llega a quien no lee el repo de la tarea;
 - una corrida que toca su propio código o algo fuera de las rutas aprobadas no publica nada (descartar el commit es
   del motor, que no lo sube: acá se decide, no se revierte). Desde el motor 0.6.36 la tarea ve sus repos de solo
   lectura y `cambios` llega siempre vacío: `puede_escribir` se sigue validando, por compatibilidad, pero ya no tiene
@@ -114,17 +115,22 @@ def _aprobacion(clave, a):
             "identidad": "bot", **listas}
 
 
-def planificar(declaradas, aprobadas, salas_de_flujo=None):
+def planificar(declaradas, aprobadas, salas_de_flujo=None, baseline=None):
     """Cruza lo que piden los repos con lo que aprobó el owner.
 
     declaradas: {repo: {nombre: declaración} | None} leído de cada `apps/bot/tareas.json` (None: ilegible; un repo que
                 falta no está en la vista del bot).
     aprobadas:  {"<repo>/<nombre>": aprobación} de la configuración de la instancia.
-    salas_de_flujo: {nombre_sala: repo_de_su_carpeta}; una sala solo sirve a las tareas de su mismo repo.
+    salas_de_flujo: {nombre_sala: repo_de_su_carpeta} de las salas de flujo activas.
+    baseline:   los repos del baseline, los que lee todo el que usa el bot (dev.5). La sala del aviso tiene que estar en
+                `salas` de la aprobación y ser una sala de flujo activa. Si el repo de la tarea es del baseline, vale
+                cualquiera de esas: quien está en la sala ya lee el repo. Si no, solo una sala de su misma carpeta, la regla de
+                siempre. None: ningún repo cuenta como del baseline.
     Devuelve (corren, rechazadas): `corren` es la lista de tareas listas; `rechazadas`, [(clave, motivo)] para el owner.
     """
     corren, rechazadas = [], []
     salas_de_flujo = salas_de_flujo or {}
+    del_baseline = {str(r).casefold() for r in baseline or ()}
     for clave in sorted(aprobadas or {}):
         if clave.split("/", 1)[0] not in (declaradas or {}):
             rechazadas.append((clave, "aprobada, pero su repo no está en la vista del bot (baseline) o no es un repo "
@@ -152,8 +158,16 @@ def planificar(declaradas, aprobadas, salas_de_flujo=None):
                     rechazadas.append((clave, "el KB pide otros argumentos que los aprobados: no corre"))
                     continue
                 sala = d["sala"]
-                if sala and (sala not in a["salas"] or salas_de_flujo.get(sala) != repo):
-                    rechazadas.append((clave, f"la sala «{sala}» no está aprobada o no es una sala de {repo}: no corre"))
+                if sala and sala not in a["salas"]:
+                    rechazadas.append((clave, f"la sala «{sala}» no está entre las salas aprobadas para la tarea: no corre"))
+                    continue
+                if sala and sala not in salas_de_flujo:
+                    rechazadas.append((clave, f"la sala «{sala}» no es una sala de flujo activa: no corre"))
+                    continue
+                if sala and salas_de_flujo[sala] != repo and repo.casefold() not in del_baseline:
+                    # el aviso nunca llega a quien no lee el repo de la tarea: fuera del baseline, solo su misma carpeta
+                    rechazadas.append((clave, f"la sala «{sala}» no es una sala de {repo}, y {repo} no es del baseline: "
+                                              "no corre"))
                     continue
             except TareaError as exc:
                 rechazadas.append((clave, str(exc)))

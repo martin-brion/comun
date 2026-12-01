@@ -297,7 +297,8 @@ async def publicar(destino, texto, clave):
 
     Sala: PÚBLICA `flow_events.send_fixed(canal, flujo, room_id, texto, transaction, mentions=())` (API_PLUGINS.md,
     «Un servicio de fondo puede usar...»): exige una sala cifrada y activa de un flujo habilitado que se atienda con
-    `atender`, y con la misma transacción Matrix no repite la entrega. El canal se toma con VISTA `core.canal_de`
+    `atender` o, desde el motor 0.6.44, una sala de solo avisos (`SALAS_AVISOS`), y con la misma transacción Matrix no
+    repite la entrega. El canal se toma con VISTA `core.canal_de`
     (`"matrix:"`), como lo toma el motor para el circuito de mail. Sin menciones: el texto ya sale plano (tareas.py).
     Persona: ESPERA AL MOTOR (CONTRATO.md §8): no hay una API pública para dejar un aviso fijo en el chat privado de
     alguien desde un servicio de fondo; un aviso a una persona se descarta, nunca se manda por otro medio."""

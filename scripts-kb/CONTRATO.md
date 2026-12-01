@@ -4,7 +4,8 @@ Las herramientas genéricas con que un bot corre los workflows del KB sin un plu
 circuito vive en el toolbelt y en el workflow de su repo; el bot solo necesita correr esos scripts con la identidad de la
 persona, llevarles material del chat, entregar lo que producen y avisar lo que dejan. Probado contra el motor
 `v0.6.36` (candidata, commit `4a48ab0907087cf46ec1ede4dd9341476466729e`, corrida del 261129: `tests/` 130 en verde, `tests_motor/` 30 en verde y 1
-salteada) (§8). Pide la `v0.6.36`: el ejecutor aislado y la identidad de servicio. Ejemplos exclusivamente inventados.
+salteada) (§8). Pide la `v0.6.36`: el ejecutor aislado y la identidad de servicio; la sala de solo avisos de una tarea, la
+`v0.6.44` (§10). Ejemplos exclusivamente inventados.
 
 ## 1. Carga y registro
 
@@ -250,6 +251,9 @@ miden con la carpeta del turno que propuso la escritura (`Ctx.heredar_carpeta`);
 corrida cuyos argumentos nombran un archivo de la carpeta del turno se rechaza siempre como «cambió» (`tests_motor`,
 `TarjetaConLaCarpetaDelTurnoRealTest`, lo reproduce y se saltea el resto). Con la 0.6.39 o posterior, el mail no se arma
 sin el ejecutor aislado: `tests_motor` lo comprueba así (el camino con el ejecutor lo prueba el motor).
+0.1.0-dev.5 se probó contra el motor `v0.6.44`: una tarea del baseline avisa en una sala de solo avisos de otra carpeta
+(`SalaDeAvisosRealTest`, con las salas de flujo, la corrida de servicio y `flow_events.send_fixed` reales; con un motor
+sin `SALAS_AVISOS` se saltea).
 
 | Función | Del motor | Clase |
 |---|---|---|
@@ -313,7 +317,17 @@ mínimo de 5 minutos o más, tope diario de avisos). `destinos` y `entorno` sigu
 carpeta de la corrida) y van en el dict de la tarea a `bot.servicio.correr`; sin aprobarlos, ninguno: solo el Odoo de la
 instancia si la tarea lleva su credencial. Lo que no coincide no corre y se avisa una vez. El script deja `{"avisos": [{"clave", "texto",
 "para"}], "commit"}` con `--resultado-bot`; cada aviso sale una vez por clave, como texto plano, solo a la sala aprobada
-(una sala activa de un flujo habilitado, de la misma carpeta) o a un mail de un dominio aprobado.
+o a un mail de un dominio aprobado.
+
+**La sala del aviso (0.1.0-dev.5).** Tiene que estar en `salas` de la aprobación y ser una sala activa de un flujo
+habilitado. Si el repo de la tarea es del baseline, vale cualquiera de esas, también de otra carpeta: el baseline lo lee
+todo el que usa el bot, así que quien está en la sala ya lee el repo de la tarea. Las tareas se leen solo del baseline
+(`tareas_declaradas` no devuelve otros repos), así que hoy es el caso de todas. Para un repo que no es del baseline sigue
+la regla de siempre: solo una sala de su misma carpeta. La garantía no cambia: un aviso nunca llega a quien no lee el repo
+de la tarea. Lo que trae el aviso lo arma el script con lo que lee (también con sus credenciales): el owner aprueba la sala
+sabiendo quién está en ella. Desde el motor 0.6.44, la sala puede ser una de **solo avisos** declarada por la configuración
+de la instancia (`SALAS_AVISOS`), sin un plugin; con un motor anterior, solo la de un flujo que se atiende con `atender`.
+Una sala que falta en `salas`, o que no es una sala de flujo activa, no corre, y el owner recibe el motivo una vez.
 
 **Corre con la identidad de servicio del motor** (`bot.servicio`, desde la 0.6.36), que sigue la regla de oro de lo que
 corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su propio alcance y no saca nada hacia afuera.

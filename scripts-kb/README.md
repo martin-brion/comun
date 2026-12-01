@@ -12,7 +12,7 @@ componente las trae, como un plugin de instancia del motor. Mecanismo, sin negoc
 | `script_pdf` | Adjunta en el chat privado el PDF que arma una operación con `entrega: "pdf"` | `pdf` | Probada contra el motor |
 | `script_mail` | El mail que arma una operación con `entrega: "mail"`: texto completo, OK a esa versión, despacho del mismo `.eml` | `mail` | Probada contra el motor |
 | `script_operacion` | Aplica uno o varios pasos del catálogo con UNA tarjeta y un solo OK; el aviso de «listo» dice cómo se corrige cada uno | `operacion` | Probada contra el motor |
-| reloj de tareas | Corre por reloj los scripts aprobados, con la identidad de servicio del motor, y publica lo que dejan. El destino lo da la instancia: un flag reservado en la tarea no corre | `tareas` | Política probada; corre desde el motor `v0.6.36` (con uno anterior, no corre nada) |
+| reloj de tareas | Corre por reloj los scripts aprobados, con la identidad de servicio del motor, y publica lo que dejan. El destino lo da la instancia: un flag reservado en la tarea no corre. Una tarea del baseline avisa en cualquier sala de flujo que el owner aprobó (dev.5), también una de solo avisos (motor `v0.6.44`) | `tareas` | Política probada; corre desde el motor `v0.6.36` (con uno anterior, no corre nada) |
 
 Lo demás que un workflow necesita ya lo da el motor: el catálogo (`toolbelt_read` / `toolbelt_write`), Odoo con tarjeta,
 el fileserver, el archivo de correo, los generadores, el mail libre y guardar en el KB.

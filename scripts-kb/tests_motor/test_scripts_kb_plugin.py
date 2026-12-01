@@ -697,5 +697,79 @@ class ServicioRealTest(_Banco):
         self.assertTrue(any("lo da la instancia" in x for x in self.owner), self.owner)
 
 
+class SalaDeAvisosRealTest(ServicioRealTest):
+    """dev.5 con el motor 0.6.44: una tarea de un repo del baseline avisa en una sala de solo avisos de OTRA carpeta, declarada por
+    configuración (SALAS_AVISOS) y aprobada en `salas`. Todo real: las tareas declaradas, las salas de flujo del motor, la corrida con
+    la identidad de servicio y `flow_events.send_fixed`; solo el canal Matrix es de mentira (anota el envío)."""
+    SALA_ID = "!avisos:ejemplo.test"
+
+    def setUp(self):
+        super().setUp()
+        if not hasattr(config, "SALAS_AVISOS") or not TIENE_SERVICIO:
+            self.skipTest("el motor no trae las salas de solo avisos (0.6.44)")
+        from bot import grupos
+        self.addCleanup(grupos._con_avisos)
+        for nombre, valor in (("SALAS_AVISOS", ("avisos_admin:carpeta-avisos",)), ("GRUPOS_REPOS", ["carpeta-avisos"]),
+                              ("GRUPOS_DIR", Path(self.tmp.name) / "grupos")):
+            p = patch.object(config, nombre, valor)
+            p.start()
+            self.addCleanup(p.stop)
+        grupos._con_recepciones()
+        grupos.registrar(self.SALA_ID, "administracion", "Administración", "_consola", repo="carpeta-avisos", ruta="registros",
+                         flujo="avisos_admin", administrada=True, pedido_por="_consola",
+                         miembros={"@tester:ejemplo.test": LOGIN})
+        import asyncio
+        from types import SimpleNamespace as NS
+        listo = asyncio.Event()
+        listo.set()
+        self.canal = NS(listo=listo, client=NS(rooms={self.SALA_ID: NS(encrypted=True)},
+                                               room_send=AsyncMock(return_value=NS(event_id="$aviso"))),
+                        _ignorar_no_verificados=AsyncMock(return_value=False))
+        p = patch.dict(core.adaptadores, {"matrix:": self.canal})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def baseline_con_sala(self):
+        self.baseline(["--pendientes"])
+        tareas_json = config.BASELINE_DIR / "repo-a" / "apps/bot/tareas.json"
+        d = json.loads(tareas_json.read_text(encoding="utf-8"))
+        d["pendientes"]["aviso"]["sala"] = "administracion"
+        tareas_json.write_text(json.dumps(d), encoding="utf-8")
+
+    def sondeo_real(self, salas):
+        self.owner = []
+        aprobadas = {"repo-a/pendientes": {"script": ["repo-a", "apps/local/tarea/tarea.py"], "args": ["--pendientes"],
+                                           "salas": salas, "cada_min_minimo": 15}}
+        return PAQUETE.fondo.Sondeo(leer_cfg=lambda: {"habilitado": True, "aprobadas": aprobadas},
+                                    avisar_owner=self.owner.append, estado=PAQUETE.fondo.Estado())
+
+    async def test_la_sala_de_avisos_de_otra_carpeta_recibe_el_aviso_una_vez(self):
+        self.baseline_con_sala()
+        self.assertEqual(PAQUETE.motor.salas_de_flujo(), {"administracion": "carpeta-avisos"})
+        s = self.sondeo_real(["administracion"])
+        await s.consultar()
+        await s.consultar()
+        self.assertEqual(self.owner, [])
+        self.canal.client.room_send.assert_awaited_once()
+        args, kw = self.canal.client.room_send.call_args
+        self.assertEqual((args[0], args[2]["body"]), (self.SALA_ID, "Listo el pendiente 1"))
+        self.assertTrue(kw["tx_id"].startswith("scripts-kb-"))
+
+    async def test_sin_aprobarla_no_corre_y_el_owner_lo_sabe(self):
+        self.baseline_con_sala()
+        s = self.sondeo_real([])
+        await s.consultar()
+        self.canal.client.room_send.assert_not_awaited()
+        self.assertEqual(self.owner, ["Tarea repo-a/pendientes: la sala «administracion» no está entre las salas aprobadas "
+                                      "para la tarea: no corre."])
+
+    # (lo heredado de ServicioRealTest ya corrió en su clase)
+    test_sin_ejecutor_aislado_ni_ok_expreso_no_corre = None
+    test_sin_identidad_de_servicio_rehusa = None
+    test_lee_del_baseline_corre_como_servicio_y_publica = None
+    test_sin_la_credencial_de_servicio_en_la_boveda_no_corre = None
+    test_un_flag_reservado_no_corre = None
+
+
 if __name__ == "__main__":
     unittest.main()
