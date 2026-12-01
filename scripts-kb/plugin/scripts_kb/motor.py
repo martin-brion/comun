@@ -277,11 +277,15 @@ async def tareas_declaradas(repos):
 
 
 def salas_de_flujo():
-    """{slug: carpeta} de las salas ACTIVAS de los flujos que habilita el perfil: a qué sala puede avisar una tarea.
-    PÚBLICA: `plugins.flujos_sala_vigentes()` y `plugins.salas_de_flujo(flujo)` (API_PLUGINS.md, salas de flujo)."""
+    """{slug: carpeta} de las salas ACTIVAS de los flujos que habilita el perfil y que aceptan un aviso fijo: a qué sala puede
+    avisar una tarea. PÚBLICA: `plugins.flujos_sala_vigentes()` y `plugins.salas_de_flujo(flujo)` (API_PLUGINS.md, salas de
+    flujo). Solo los flujos que `send_fixed` acepta: con `atender`, o de solo avisos (`FlujoSala.solo_avisos`, motor 0.6.44);
+    una sala de otro flujo no se ofrece (la tarea no corre y el owner lo sabe, en lugar de correr y no poder avisar)."""
     from bot import plugins
     salas = {}
     for flujo in plugins.flujos_sala_vigentes():
+        if getattr(flujo, "atender", None) is None and not getattr(flujo, "solo_avisos", False):
+            continue
         for sala in plugins.salas_de_flujo(flujo.nombre).values():
             if sala.get("slug"):
                 salas[sala["slug"]] = sala.get("carpeta", "")

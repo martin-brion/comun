@@ -327,7 +327,8 @@ la regla de siempre: solo una sala de su misma carpeta. La garantía no cambia: 
 de la tarea. Lo que trae el aviso lo arma el script con lo que lee (también con sus credenciales): el owner aprueba la sala
 sabiendo quién está en ella. Desde el motor 0.6.44, la sala puede ser una de **solo avisos** declarada por la configuración
 de la instancia (`SALAS_AVISOS`), sin un plugin; con un motor anterior, solo la de un flujo que se atiende con `atender`.
-Una sala que falta en `salas`, o que no es una sala de flujo activa, no corre, y el owner recibe el motivo una vez.
+Una sala que falta en `salas`, o que no es una sala de flujo activa que acepta un aviso fijo (un flujo con `atender` o de
+solo avisos), no corre, y el owner recibe el motivo una vez.
 
 **Corre con la identidad de servicio del motor** (`bot.servicio`, desde la 0.6.36), que sigue la regla de oro de lo que
 corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su propio alcance y no saca nada hacia afuera.
