@@ -66,9 +66,10 @@ class Base(unittest.TestCase):
         self.cfg = {"ejecutor": {"habilitado": True}, "operacion": {"habilitado": True}, "lote": {"habilitado": True}}
         self.catalogo = {"operaciones": {
             "gastos_ensayo": {"script": ["repo-a", SCRIPT], "recibe_lote": True},
-            "gastos_escribir": {"script": ["repo-a", SCRIPT], "escribe": True, "aplicar": "--aplicar"}}}
+            "gastos_escribir": {"script": ["repo-a", SCRIPT], "escribe": True, "aplicar": "--aplicar",
+                                "credenciales": ["ODOO_LOGIN", "ODOO_API_KEY"], "destinos": []}}}
         self.corridas, self.aprobado, self.huella_ensayo, self.deja = [], "", H, None
-        self.rc = 0
+        self.rc, self.durante = 0, None
         self.ctx = NS(user=NS(login="ana"), canal="matrix", trabajo_tmp=str(self.turno))
 
         async def correr_script(ctx, repo, script, argv, aplicar, deps=(), credenciales=None, destinos=None,
@@ -78,6 +79,8 @@ class Base(unittest.TestCase):
                 return 0, "Cargado."
             if self.deja:
                 self.deja.write_text("plan")
+            if self.durante:
+                self.durante()
             salida = ("Comprobante 1: Ferretería Ejemplo, $ 100,00\n"
                       f"ENSAYO: no escribi nada. Para aplicar, el mismo comando con --apply --huella {self.huella_ensayo}\n"
                       f"huella: {self.huella_ensayo}\n")
@@ -157,14 +160,74 @@ class ScriptAplicar(Base):
 
     def test_un_ensayo_largo_no_se_recorta(self):
         texto = "x" * 5000
-        cuerpo = contrato.resumen("repo-a", SCRIPT, ["--id", "7"], "--aplicar", ensayo=texto)[1]
+        cuerpo = contrato.resumen("repo-a", SCRIPT, ["--id", "7"], "--aplicar", ensayo={"salida": texto})[1]
         self.assertIn("no entra en esta tarjeta", cuerpo)
         self.assertNotIn("xxxxxxxxxx", cuerpo)
 
     def test_lo_invisible_del_ensayo_se_ve_escrito(self):
-        cuerpo = contrato.resumen("repo-a", SCRIPT, [], "--aplicar", ensayo="monto‮001\n````\nfin\r")[1]
+        cuerpo = contrato.resumen("repo-a", SCRIPT, [], "--aplicar", ensayo={"salida": "monto‮001\n````\nfin\r"})[1]
         self.assertIn("monto\\u202e001", cuerpo)
         self.assertTrue(cuerpo.startswith("Lo que mostró el ensayo:\n`````\n"), cuerpo)
+
+
+class LoQueSeñalóAstra(Base):
+    """Primera pasada de Astra sobre dev.4."""
+
+    def test_la_entrada_que_cambia_durante_el_ensayo_no_deja_ensayo(self):
+        # el ensayo leyó $100; antes de medir al final la propuesta ya dice $900: no se guarda ese texto bajo la clave de $900
+        self.durante = lambda: self.propuesta.write_text('{"comprobantes": [{"monto": 900}]}')
+        r = correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertIn("no quedó como ensayo de esta corrida", r["nota"])
+        self.assertNotIn("Lo que mostró el ensayo", correr(ejecutor.resumen(self.ctx, self.args, False))[1])
+
+    def test_una_dependencia_que_cambia_deja_la_corrida_sin_ensayo(self):
+        (self.raiz / "repo-comun" / ".git").mkdir(parents=True)
+        (self.raiz / "repo-comun" / ".git" / "HEAD").write_text("c" * 40)
+        self.cfg["ejecutor"]["dependencias"] = ["repo-comun"]
+        correr(ejecutor.ensayar(self.ctx, self.args))
+        self.assertIn("Lo que mostró el ensayo", correr(ejecutor.resumen(self.ctx, self.args, False))[1])
+        (self.raiz / "repo-comun" / ".git" / "HEAD").write_text("d" * 40)
+        self.assertNotIn("Lo que mostró el ensayo", correr(ejecutor.resumen(self.ctx, self.args, False))[1])
+
+    def test_lo_que_recibe_el_script_entra_en_la_clave(self):
+        correr(ejecutor.ensayar(self.ctx, self.args))
+        self.catalogo["operaciones"]["gastos_escribir"]["destinos"] = ["tablero.ejemplo.test:443"]
+        cuerpo = correr(operaciones.resumen_operacion(self.ctx, self.pasos, False))[1]
+        self.assertNotIn("Lo que mostró el ensayo", cuerpo, "otro destino: no es la corrida que se ensayó")
+
+    def test_la_tarjeta_que_espera_conserva_su_ensayo(self):
+        correr(ejecutor.ensayar(self.ctx, self.args))
+        h = correr(ejecutor.huella(self.ctx, self.args))
+        correr(ejecutor.resumen(self.ctx, self.args, False))         # la tarjeta se mostró
+        for n in range(ensayos.TOPE_POR_PERSONA + 3):                # muchos ensayos después
+            correr(ejecutor.ensayar(self.ctx, dict(self.args, args=["preparar", "--id", str(n)])))
+        with patch.object(ensayos.time, "time", lambda: 10 ** 12):    # y mucho tiempo después
+            self.assertEqual(correr(ejecutor.huella(self.ctx, self.args)), h)
+            self.aprobado = h
+            correr(ejecutor.aplicar(self.ctx, self.args))
+        self.assertEqual(self.corridas[-1][-3:], ["--huella", H, "--aplicar"])
+
+    def test_solo_se_saca_la_linea_de_una_huella_de_verdad(self):
+        texto = ensayos.texto_para_tarjeta(f"Huella: pendiente de revisión manual\nhuella: {H}\nENSAYO: otra cosa --huella x\n")
+        self.assertIn("Huella: pendiente de revisión manual", texto)
+        self.assertIn("ENSAYO: otra cosa --huella x", texto)
+        self.assertNotIn(H, texto)
+
+    def test_un_ensayo_recortado_no_se_muestra_como_entero(self):
+        ensayos.guardar("ana", "k", "y" * (ensayos.SALIDA_MAX + 10), 0)
+        cuerpo = contrato.resumen("repo-a", SCRIPT, [], "--aplicar", ensayo=ensayos.buscar("ana", "k"))[1]
+        self.assertIn("no se puede mostrar entero", cuerpo)
+        self.assertNotIn("yyyyyyyyyy", cuerpo)
+
+    def test_la_tarjeta_terminada_entra_en_el_tope(self):
+        for n in (100, 1500, 2600, 2900, 3100):
+            for emoji in ("", "🧾"):
+                with self.subTest(n=n, emoji=emoji):
+                    salida = (emoji + "z") * (n // 2) if emoji else "z" * n
+                    cuerpo = contrato.resumen("repo-a", SCRIPT, ["--id", "7"], "--aplicar",
+                                              ensayo={"salida": salida, "recortada": False})[1]
+                    self.assertLessEqual(ensayos.largo(cuerpo), contrato.CUERPO_TARJETA_MAX)
+                    self.assertTrue(cuerpo.endswith("Corrida: repo-a/" + SCRIPT + " --id 7 --aplicar"))
 
 
 class ScriptOperacion(Base):
@@ -195,7 +258,8 @@ class ElCaminoDeEscritura(Base):
         pasos = {"pasos": [{"operacion": "gastos_ensayo", "args": self.args["args"]}]}
         with self.assertRaises(operaciones.OperacionError) as e:
             correr(operaciones.huella_operacion(self.ctx, pasos))
-        self.assertIn("script_operacion con «gastos_escribir», con los MISMOS args del ensayo", str(e.exception))
+        self.assertIn("script_operacion con «gastos_escribir», con args tales que la corrida sea la MISMA del ensayo",
+                      str(e.exception))
 
     def test_sin_el_verbo_lo_dice(self):
         async def invalid(ctx, repo, script, argv, aplicar, deps=(), **kw):

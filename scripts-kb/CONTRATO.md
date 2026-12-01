@@ -60,17 +60,22 @@ de su misma carpeta (ejemplo: `ejemplo/bot.json`). Lo escriben los mantenedores 
   archivo de más de 20 MiB rehúsan la corrida). Se aplica solo con esa huella aprobada, una vez. Un código de salida
   distinto de cero es un error, con un texto para la persona que dice que puede haber quedado algo escrito.
 - **El ensayo llega a la tarjeta y a la aplicación (0.1.0-dev.4).** El ensayo de una corrida (`script_ensayar`) queda
-  guardado en la memoria del proceso (30 min, se gasta al aplicar) con la clave de la corrida: persona, repo, script,
-  argumentos, el contenido del script, el commit de su repo y el contenido de cada archivo de los argumentos, medidos
-  **después** del ensayo. La tarjeta de la misma corrida (`script_aplicar`, o `script_operacion` con una operación de
-  escritura sobre el mismo script y los mismos argumentos) muestra **primero** lo que mostró el ensayo (sin la línea de su
-  huella ni la de «para aplicar, el mismo comando con `--huella`», con lo invisible escrito) y la corrida **al final**, con
-  la carpeta del turno nombrada «(carpeta del turno)» y no con su ruta. Si el ensayo imprimió en su propia línea
-  `huella: <hex de 64>` (el contrato común de ensayo y aplicación de los toolbelts), la aplicación lleva `--huella <hex>`:
-  lo pone la herramienta (el modelo no puede: es reservado) y entra en la huella de la tarjeta. Si un archivo de los
-  argumentos cambia después del ensayo, no hay ensayo de esa corrida: la tarjeta sale sin él y sin `--huella` (el script
-  que la pide no escribe) y su huella es otra. Un ensayo que no entra en la tarjeta no se recorta: la tarjeta lo dice.
-  Tras un reinicio no hay ensayo guardado: hay que ensayar de nuevo.
+  guardado en la memoria del proceso con la clave de la corrida: persona, repo, script, argumentos, el contenido del script,
+  el commit de su repo y de sus dependencias, lo que recibe en el ejecutor (credenciales, destinos y entorno efectivos) y el
+  contenido de cada archivo de los argumentos. Los archivos que ya estaban se miden **antes** del ensayo y tienen que seguir
+  iguales al terminar (si cambiaron mientras corría, no queda: no se sabe con qué contenido corrió); los que el ensayo creó,
+  como quedaron; el código y los commits, iguales antes y después. La tarjeta de la misma corrida (`script_aplicar`, o
+  `script_operacion` con una operación de escritura sobre el mismo script, la misma corrida y lo mismo que recibe) muestra
+  **primero** lo que mostró el ensayo (sin la línea de su huella ni la de «para aplicar, el mismo comando con `--huella`»,
+  con lo invisible escrito) y la corrida **al final**, con la carpeta del turno nombrada «(carpeta del turno)» y no con su
+  ruta. Si el ensayo imprimió en su propia línea `huella: <hex de 64>` (el contrato común de ensayo y aplicación de los
+  toolbelts), la aplicación lleva `--huella <hex>`: lo pone la herramienta (el modelo no puede: es reservado) y entra en la
+  huella de la tarjeta. Si un archivo de los argumentos cambia después del ensayo, no hay ensayo de esa corrida: la tarjeta
+  sale sin él y sin `--huella` (el script que la pide no escribe) y su huella es otra. Un ensayo que no entra en la tarjeta
+  terminada (medida en UTF-16, con sus cercos) no se recorta: la tarjeta lo dice. Un ensayo sin tarjeta vence a los 30 min;
+  uno que llegó a una tarjeta queda fijado mientras ella espera (hasta 16 por persona) y se gasta al aplicar. Tras un
+  reinicio no hay ensayo guardado: la tarjeta pendiente se mide sin él, su huella es otra y no se aplica; hay que ensayar de
+  nuevo.
 - **El camino de escritura se dice donde el agente se equivoca.** Un flag de aplicar o `--huella` escritos por el modelo,
   una operación que no escribe pedida en `script_operacion` (nombra la de escritura del mismo script) y un «invalid choice»
   del script (el verbo va primero) devuelven un texto que dice el único camino: ensayar y aplicar con los mismos argumentos.

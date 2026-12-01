@@ -22,10 +22,16 @@ def _cfg():
     return (motor.config_funcion(FUNCION).get("ejecutor") or {})
 
 
-def clave_de_ensayo(ctx, repo, script, argv, raiz, archivo, raices):
-    """La clave de la corrida para el ensayo guardado (ensayos.clave), medida ahora."""
-    return ensayos.clave(ctx.user.login, repo, script, argv, contrato.sha_archivo(archivo), contrato.commit_de(raiz / repo),
-                         contrato.archivos_de_argv(archivo.parent, argv, raices))
+def medir(raiz, repos, archivo, argv, raices):
+    """Lo que ata un ensayo, medido ahora: el contenido del script, el commit de su repo y de sus dependencias (`repos`) y el
+    contenido de cada archivo que nombra un argumento."""
+    return {"sha": contrato.sha_archivo(archivo), "commits": {r: contrato.commit_de(raiz / r) for r in repos},
+            "archivos": contrato.archivos_de_argv(archivo.parent, argv, raices)}
+
+
+def _clave(ctx, p, archivos):
+    m = p["medida"]
+    return ensayos.clave(ctx.user.login, p["repo"], p["script"], p["argv"], m["sha"], m["commits"], p["recibe"], archivos)
 
 
 async def _preparar(ctx, args, *, para_aplicar=False):
@@ -62,26 +68,28 @@ async def _preparar(ctx, args, *, para_aplicar=False):
     turno = motor.carpeta_del_turno(ctx)
     raices = [raiz, turno]
     contrato.confinar_rutas(argv, archivo.parent, raices)
-    clave = clave_de_ensayo(ctx, repo, script, argv, raiz, archivo, raices)
+    recibe = {"credenciales": credenciales, "destinos": declarado["destinos"], "entorno": declarado["entorno"] or None}
+    medida = medir(raiz, [repo] + dependencias, archivo, argv, raices)
+    p = {"repo": repo, "script": script, "argv": argv, "aplicar": modo, "turno": turno, "raiz": raiz, "archivo": archivo,
+         "raices": raices, "dependencias": dependencias, "declarado": recibe, "medida": medida,
+         "recibe": ensayos.efectivo(recibe["credenciales"], recibe["destinos"], recibe["entorno"],
+                                    contrato.CREDENCIALES_DE_PERSONA)}
+    p["clave"] = _clave(ctx, p, medida["archivos"])
     ensayo = None
     extra = []
     if para_aplicar:
         if modo is None:
             raise contrato.ContratoError("Ese script está declarado sin escritura: no hay nada que aplicar.")
-        ensayo = ensayos.buscar(ctx.user.login, clave) if modo != contrato.SIEMPRE else None
+        ensayo = ensayos.buscar(ctx.user.login, p["clave"]) if modo != contrato.SIEMPRE else None
         if ensayo and ensayo["huella"]:
             extra = ["--huella", ensayo["huella"]]       # la del ensayo de ESTA corrida: el modelo no la escribe
         contrato.resumen(repo, script, argv + extra, "" if modo == contrato.SIEMPRE else modo)   # entera, o no corre
     elif modo == contrato.SIEMPRE:
         raise contrato.ContratoError("Ese script escribe siempre: no tiene ensayo. Va directo con tu confirmación.")
-    commits = {r: contrato.commit_de(raiz / r) for r in [repo] + dependencias}
-    huella = contrato.huella(ctx.user.login, repo, script, argv + extra, contrato.sha_archivo(archivo),
-                             contrato.sha_archivo(archivo_contrato), commits,
-                             contrato.archivos_de_argv(archivo.parent, argv, raices))
-    return {"repo": repo, "script": script, "argv": argv, "extra": extra, "aplicar": modo, "huella": huella,
-            "clave": clave, "ensayo": ensayo, "turno": turno, "raiz": raiz, "archivo": archivo, "raices": raices,
-            "dependencias": dependencias, "declarado": {"credenciales": credenciales, "destinos": declarado["destinos"],
-                                                         "entorno": declarado["entorno"] or None}}
+    p["huella"] = contrato.huella(ctx.user.login, repo, script, argv + extra, medida["sha"],
+                                  contrato.sha_archivo(archivo_contrato), medida["commits"], medida["archivos"])
+    p["extra"], p["ensayo"] = extra, ensayo
+    return p
 
 
 def _con_pista(rc, salida):
@@ -93,12 +101,17 @@ async def ensayar(ctx, args):
     rc, salida = await motor.correr_script(ctx, p["repo"], p["script"], p["argv"], False, p["dependencias"],
                                            **p["declarado"])
     motor.auditar("script_kb", ctx, repo=p["repo"], script=p["script"], rc=rc, aplicar=False)
+    nota = "Solo lectura."
     if p["aplicar"]:
-        # medido DESPUÉS del ensayo: si dejó un archivo de los argumentos, la tarjeta lo ve como quedó
-        clave = clave_de_ensayo(ctx, p["repo"], p["script"], p["argv"], p["raiz"], p["archivo"], p["raices"])
-        ensayos.guardar(ctx.user.login, clave, salida, rc)
-    return {"rc": rc, "salida": _con_pista(rc, salida)[-SALIDA_MAX:], "escribe_con": p["aplicar"],
-            "nota": ("Fue un ensayo: no escribió nada. " + PARA_APLICAR) if p["aplicar"] else "Solo lectura."}
+        nota = "Fue un ensayo: no escribió nada. " + PARA_APLICAR
+        # Los archivos que ya estaban, medidos ANTES (con eso corrió) y tienen que seguir iguales; los que creó, como quedaron.
+        ok, archivos = ensayos.estable(p["medida"], medir(p["raiz"], [p["repo"]] + p["dependencias"], p["archivo"],
+                                                           p["argv"], p["raices"]))
+        if ok:
+            ensayos.guardar(ctx.user.login, _clave(ctx, p, archivos), salida, rc)
+        else:
+            nota = f"Fue un ensayo: no escribió nada, pero no quedó como ensayo de esta corrida: {archivos}. Ensayá de nuevo."
+    return {"rc": rc, "salida": _con_pista(rc, salida)[-SALIDA_MAX:], "escribe_con": p["aplicar"], "nota": nota}
 
 
 async def huella(ctx, args):
@@ -107,9 +120,10 @@ async def huella(ctx, args):
 
 async def resumen(ctx, args, tecnico):
     p = await _preparar(ctx, args, para_aplicar=True)
+    if p["ensayo"] is not None:
+        ensayos.fijar(ctx.user.login, p["clave"])       # llegó a una tarjeta: no vence mientras ella espera
     return contrato.resumen(p["repo"], p["script"], p["argv"] + p["extra"],
-                            "" if p["aplicar"] == contrato.SIEMPRE else p["aplicar"],
-                            ensayo=(p["ensayo"] or {}).get("salida"), turno=p["turno"])
+                            "" if p["aplicar"] == contrato.SIEMPRE else p["aplicar"], ensayo=p["ensayo"], turno=p["turno"])
 
 
 async def aplicar(ctx, args):

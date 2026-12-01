@@ -135,8 +135,9 @@ PLUGINS = (
                      {'operacion': str, 'args': list, 'para': list, 'cc': list, 'asunto': str, 'cuerpo': str,
                       'pais': str}, _resultado(_mail), oculta_input=True),
         plugins.Tool('script_operacion', 'Aplicar una o varias operaciones de ESCRITURA del catálogo (las que declaran '
-                     'con qué flag se aplican; una que solo ensaya no va acá). Con los MISMOS args con que ensayaste, sin el '
-                     'flag de aplicar ni la huella: los pone la herramienta. pasos = lista de {operacion, args}: si el pedido lleva varios actos seguidos, van todos '
+                     'con qué flag se aplican; una que solo ensaya no va acá). La corrida tiene que ser la MISMA que ensayaste '
+                     '(sin repetir el verbo ni los fijos que ya pone la operación), sin el flag de aplicar ni la huella: '
+                     'los pone la herramienta. pasos = lista de {operacion, args}: si el pedido lleva varios actos seguidos, van todos '
                      'en UNA llamada y una sola tarjeta los muestra, cada uno con su huella.' + UNICO_OK + ' El resultado '
                      'dice cómo se corrige cada paso. Una corrección es otra llamada: se muestra de nuevo en su '
                      'tarjeta y lleva su propio OK; un «ok» escrito en el pedido de corrección no la aprueba.',
