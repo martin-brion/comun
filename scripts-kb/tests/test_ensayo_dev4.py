@@ -261,6 +261,14 @@ class LoQueSeñalóAstra(Base):
         with patch.object(ensayos.time, "time", lambda: 10 ** 12):
             self.assertEqual(correr(ejecutor.huella(self.ctx, self.args)), h)
 
+    def test_un_reensayo_que_solo_cambia_despues_del_tope_no_conserva_el_fijado(self):
+        ensayos.guardar("ana", "k", "a" * ensayos.SALIDA_MAX, 0)
+        ensayos.fijar("ana", "k")
+        antes = ensayos.identidad(ensayos.buscar("ana", "k"))
+        ensayos.guardar("ana", "k", "a" * ensayos.SALIDA_MAX + "\nuna línea más", 0)
+        self.assertNotEqual(ensayos.identidad(ensayos.buscar("ana", "k")), antes)
+        self.assertTrue(ensayos.buscar("ana", "k")["recortada"])
+
     def test_un_reensayo_que_muestra_otra_cosa_deja_la_tarjeta_vieja_sin_valor(self):
         correr(ejecutor.ensayar(self.ctx, self.args))
         h = correr(ejecutor.huella(self.ctx, self.args))
@@ -288,6 +296,44 @@ class ScriptOperacion(Base):
         self.assertIn("cambió después de la tarjeta", str(e.exception))
         self.assertIn("quedaron hechos: «gastos_escribir»", str(e.exception))
         self.assertEqual(len([c for c in self.corridas if "--aplicar" in c]), 1)
+
+    def test_el_primer_paso_tambien_se_vuelve_a_medir(self):
+        self.aprobado = correr(operaciones.huella_operacion(self.ctx, self.pasos))
+        real = operaciones._paso
+        veces = []
+
+        async def cambia_al_medir(ctx, cfg, raiz, paso, n):
+            veces.append(n)
+            if len(veces) == 2:                       # entre la preparación y la corrida del paso 1
+                self.propuesta.write_text('{"comprobantes": [{"monto": 999}]}')
+            return await real(ctx, cfg, raiz, paso, n)
+        with patch.object(operaciones, "_paso", cambia_al_medir), self.assertRaises(operaciones.OperacionError) as e:
+            correr(operaciones.aplicar_operacion(self.ctx, self.pasos))
+        self.assertIn("no llegó a correr", e.exception.publico)
+        self.assertFalse(any("--aplicar" in c for c in self.corridas))
+
+    def test_un_error_al_volver_a_medir_dice_lo_que_quedo_hecho(self):
+        otra = self.turno / "lote-L1-trabajo" / "otra.json"
+        otra.write_text("{}")
+        pasos = {"pasos": [{"operacion": "gastos_escribir", "args": ["preparar", "--propuesta", str(self.propuesta)]},
+                           {"operacion": "gastos_escribir", "args": ["preparar", "--propuesta", str(otra)]}]}
+        self.aprobado = correr(operaciones.huella_operacion(self.ctx, pasos))
+        real = operaciones._paso
+
+        async def falla_en_el_segundo(ctx, cfg, raiz, paso, n):
+            if n == 2 and any("--aplicar" in c for c in self.corridas):
+                raise OSError("disco")
+            return await real(ctx, cfg, raiz, paso, n)
+        with patch.object(operaciones, "_paso", falla_en_el_segundo), self.assertRaises(operaciones.OperacionError) as e:
+            correr(operaciones.aplicar_operacion(self.ctx, pasos))
+        self.assertIn("Quedaron hechos: «gastos_escribir»", e.exception.publico)
+        self.assertIn("no llegó a correr", e.exception.publico)
+
+    def test_dos_pasos_con_el_mismo_ensayo_no_tienen_tarjeta(self):
+        correr(ejecutor.ensayar(self.ctx, self.args))
+        dos = {"pasos": self.pasos["pasos"] * 2}
+        with self.assertRaises(operaciones.OperacionError):
+            correr(operaciones.huella_operacion(self.ctx, dos))
 
     def test_si_los_ensayos_no_entran_no_hay_tarjeta(self):
         self.salida_larga = True

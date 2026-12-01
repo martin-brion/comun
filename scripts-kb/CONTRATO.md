@@ -78,8 +78,9 @@ de su misma carpeta (ejemplo: `ejemplo/bot.json`). Lo escriben los mantenedores 
   (`TarjetaNoEntra`, no «cambió»). Un ensayo sin tarjeta vence a los 30 min; uno que llegó a una tarjeta queda fijado mientras
   ella espera (hasta 16 por persona): no lo desfija un reensayo que muestra lo mismo ni lo borra uno que falla, y se gasta al
   aplicar. Tras un reinicio no hay ensayo guardado: la tarjeta pendiente no se aplica; hay que ensayar de nuevo.
-- **`script_operacion` vuelve a medir cada paso justo antes de correrlo** (desde el segundo): si un paso anterior cambió lo
-  que usa, para ahí y dice qué quedó hecho.
+- **`script_operacion` vuelve a medir cada paso justo antes de correrlo** (también el primero): si algo cambió lo que usa
+  (un paso anterior, o lo que pasó entre la tarjeta y la corrida), o no se puede medir, ese paso no corre y el error dice
+  qué quedó hecho. Dos pasos que son la misma corrida con el mismo ensayo no tienen tarjeta.
 - **El camino de escritura se dice donde el agente se equivoca.** Un flag de aplicar o `--huella` escritos por el modelo,
   una operación que no escribe pedida en `script_operacion` (nombra la de escritura del mismo script) y un «invalid choice»
   del script (el verbo va primero) devuelven un texto que dice el único camino: ensayar y aplicar con los mismos argumentos.

@@ -88,14 +88,17 @@ def guardar(login, clave_ensayo, salida, rc):
     reemplaza, y la tarjeta que esperaba, atada al que mostró (identidad), ya no se aplica: el agente la vuelve a proponer."""
     datos = _vigentes(login)
     previo = datos.get(clave_ensayo)
-    salida = str(salida or "")
-    if previo is not None and previo["fijado"] and (rc != 0 or previo["salida"] == salida[:SALIDA_MAX]):
-        return
+    fijado = previo is not None and previo["fijado"]
     if rc != 0:
-        datos.pop(clave_ensayo, None)
+        if not fijado:
+            datos.pop(clave_ensayo, None)
         return
-    datos[clave_ensayo] = {"huella": huella_de_salida(salida), "salida": salida[:SALIDA_MAX],
-                           "recortada": len(salida) > SALIDA_MAX, "ts": time.time(), "fijado": False}
+    salida = str(salida or "")
+    nuevo = {"huella": huella_de_salida(salida), "salida": salida[:SALIDA_MAX], "recortada": len(salida) > SALIDA_MAX,
+             "ts": time.time(), "fijado": False}
+    if fijado and identidad(nuevo) == identidad(previo):
+        return                                  # el mismo ensayo (la misma identidad que ata la tarjeta): sigue fijado
+    datos[clave_ensayo] = nuevo
     libres = sorted((kv for kv in datos.items() if not kv[1]["fijado"]), key=lambda kv: kv[1]["ts"])
     for k, _ in libres[:max(0, len(libres) - TOPE_POR_PERSONA)]:
         datos.pop(k, None)

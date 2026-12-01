@@ -301,6 +301,10 @@ async def preparar_pasos(ctx, args):
         raise OperacionError(f"Un pedido lleva de 1 a {PASOS_MAX} pasos.")
     cfg, raiz = motor.catalogo(), motor.raiz_clon(ctx)
     preparados = [await _paso(ctx, cfg, raiz, paso, n) for n, paso in enumerate(pasos, 1)]
+    claves = [p["clave"] for p in preparados if p["ensayo"] is not None]
+    if len(claves) != len(set(claves)):
+        # el primero gastaría el ensayo del segundo y el segundo pararía a mitad: no se ofrece esa tarjeta
+        raise OperacionError("Dos pasos son la misma corrida con el mismo ensayo: pedí cada una una sola vez.")
     total = hashlib.sha256(json.dumps(["script_operacion/1", [p["huella"] for p in preparados]]).encode()).hexdigest()
     return preparados, total
 
@@ -326,7 +330,7 @@ async def resumen_operacion(ctx, args, tecnico):
             ensayados.append((n, p))
     cuerpo = "\n".join(filas)
     if len(cuerpo) > CUERPO_MAX:
-        raise OperacionError("Los pasos no entran enteros en una tarjeta: partí el pedido en dos.")
+        raise motor.tarjeta_no_entra("los pasos no entran enteros en una tarjeta: partí el pedido en dos")
     if ensayados:
         # 0.1.0-dev.4: lo que mostró el ensayo va PRIMERO (es lo que la persona entiende); la corrida, al final. Cada ensayo
         # entra entero o la tarjeta dice que no entra; la medida es sobre la tarjeta terminada.
@@ -381,9 +385,9 @@ def _publico(lineas):
     return texto[:PUBLICO_MAX]
 
 
-def _falla(n, op, hechos, motivo, incierto):
+def _falla(n, op, hechos, motivo, incierto, corrio=True):
     hecho = ", ".join(f"«{h['operacion']}»" for h in hechos) or "ninguno"
-    estado = ("no sé si llegó a escribir" if incierto else "no terminó bien")
+    estado = ("no sé si llegó a escribir" if incierto else "no terminó bien" if corrio else "no llegó a correr")
     error = OperacionError(f"El paso {n} («{op['nombre']}») {estado}; quedaron hechos: {hecho}. {motivo}"[:1400])
     error.publico = (f"El paso {n} («{op['nombre']}») {estado}. Quedaron hechos: {hecho}. Revisalo antes de pedirlo de "
                      "nuevo: repetirlo entero puede duplicar lo que ya quedó hecho.")[:PUBLICO_MAX]
@@ -404,18 +408,18 @@ async def aplicar_operacion(ctx, args):
     cfg, raiz = motor.catalogo(), motor.raiz_clon(ctx)
     for n, p in enumerate(pasos, 1):
         op = p["op"]
-        if n > 1:
-            # Medido otra vez justo antes de correr: un paso anterior pudo cambiar la entrada de este. Si ya no es lo que se
-            # aprobó, para acá y dice qué quedó hecho.
-            try:
-                ahora = await _paso(ctx, cfg, raiz, args["pasos"][n - 1], n)
-            except (OperacionError, contrato.ContratoError, catalogo.CatalogoError) as exc:
-                raise _falla(n, op, hechos, f"No lo pude volver a medir: {exc}", incierto=False) from None
-            if ahora["huella"] != p["huella"]:
-                motor.auditar("script_operacion", ctx, operacion=op["nombre"], paso=n, de=len(pasos), rc=None,
-                              huella=p["huella"][:16], cambio=True)
-                raise _falla(n, op, hechos, "Lo que usa este paso cambió después de la tarjeta (un paso anterior lo "
-                                            "modificó): no lo corrí.", incierto=False)
+        # Medido otra vez justo antes de correr (también el primero): un paso anterior, o algo entre la tarjeta y ahora, pudo
+        # cambiar lo que usa. Si ya no es lo aprobado, para acá, no lo corre y dice qué quedó hecho.
+        try:
+            ahora = await _paso(ctx, cfg, raiz, args["pasos"][n - 1], n)
+        except Exception as exc:                   # noqa: BLE001 - lo que sea: este paso no corrió, lo hecho se dice
+            raise _falla(n, op, hechos, f"No lo pude volver a medir y no lo corrí: {str(exc)[:300] or type(exc).__name__}",
+                         incierto=False, corrio=False) from None
+        if ahora["huella"] != p["huella"]:
+            motor.auditar("script_operacion", ctx, operacion=op["nombre"], paso=n, de=len(pasos), rc=None,
+                          huella=p["huella"][:16], cambio=True)
+            raise _falla(n, op, hechos, "Lo que usa este paso cambió después de la tarjeta: no lo corrí.", incierto=False,
+                         corrio=False)
         ensayos.gastar(ctx.user.login, p["clave"])      # se gasta salga como salga: repetir pide ensayar de nuevo
         try:
             if op["aplicar"] == "--apply":
