@@ -59,6 +59,31 @@ de su misma carpeta (ejemplo: `ejemplo/bot.json`). Lo escriben los mantenedores 
   dependencias, y el contenido de cada archivo que nombra un argumento (también en la carpeta del turno; un enlace o un
   archivo de más de 20 MiB rehúsan la corrida). Se aplica solo con esa huella aprobada, una vez. Un código de salida
   distinto de cero es un error, con un texto para la persona que dice que puede haber quedado algo escrito.
+- **El ensayo llega a la tarjeta y a la aplicación (0.1.0-dev.4).** El ensayo de una corrida (`script_ensayar`) queda
+  guardado en la memoria del proceso con la clave de la corrida: persona, repo, script, argumentos, el contenido del script,
+  el commit de su repo y de sus dependencias, lo que recibe en el ejecutor (credenciales, destinos y entorno efectivos) y el
+  contenido de cada archivo de los argumentos. Los archivos que ya estaban se miden **antes** del ensayo y tienen que seguir
+  iguales al terminar (si cambiaron mientras corría, no queda: no se sabe con qué contenido corrió); los que el ensayo creó,
+  como quedaron; el código y los commits, iguales antes y después. La tarjeta de la misma corrida (`script_aplicar`, o
+  `script_operacion` con una operación de escritura sobre el mismo script, la misma corrida y lo mismo que recibe) muestra
+  **primero** lo que mostró el ensayo (sin la línea de su huella ni la de «para aplicar, el mismo comando con `--huella`»,
+  con lo invisible escrito) y la corrida **al final**, con la carpeta del turno nombrada «(carpeta del turno)» y no con su
+  ruta. Si el ensayo imprimió en su propia línea `huella: <hex de 64>` (el contrato común de ensayo y aplicación de los
+  toolbelts), la aplicación lleva `--huella <hex>`: lo pone la herramienta (el modelo no puede: es reservado) y entra en la
+  huella de la tarjeta. Si un archivo de los argumentos cambia después del ensayo, no hay ensayo de esa corrida: la tarjeta
+  sale sin él y sin `--huella` (el script que la pide no escribe) y su huella es otra. La huella de la tarjeta ata también
+  QUÉ ensayo mostró (o que no mostró ninguno): si ese ensayo se pierde o lo reemplaza un reensayo que muestra otra cosa, la
+  aprobada no se aplica y el agente la vuelve a proponer. Un ensayo que no entra entero en la tarjeta terminada (medida en
+  UTF-16, con sus cercos) no se recorta ni hay tarjeta: el motor le dice al agente que no entra y que parta la corrida
+  (`TarjetaNoEntra`, no «cambió»). Un ensayo sin tarjeta vence a los 30 min; uno que llegó a una tarjeta queda fijado mientras
+  ella espera (hasta 16 por persona): no lo desfija un reensayo que muestra lo mismo ni lo borra uno que falla, y se gasta al
+  aplicar. Tras un reinicio no hay ensayo guardado: la tarjeta pendiente no se aplica; hay que ensayar de nuevo.
+- **`script_operacion` vuelve a medir cada paso justo antes de correrlo** (también el primero): si algo cambió lo que usa
+  (un paso anterior, o lo que pasó entre la tarjeta y la corrida), o no se puede medir, ese paso no corre y el error dice
+  qué quedó hecho. Dos pasos que son la misma corrida con el mismo ensayo no tienen tarjeta.
+- **El camino de escritura se dice donde el agente se equivoca.** Un flag de aplicar o `--huella` escritos por el modelo,
+  una operación que no escribe pedida en `script_operacion` (nombra la de escritura del mismo script) y un «invalid choice»
+  del script (el verbo va primero) devuelven un texto que dice el único camino: ensayar y aplicar con los mismos argumentos.
 - El script tiene que definir el flag de aplicar exacto: si solo tiene uno más largo, argparse lo completa. Esto no lo
   verifica la herramienta: es una condición del contrato, que se revisa al aprobar el `bot.json`.
 
@@ -220,6 +245,11 @@ preguntar» del motor (`Tool.deshacer`), así que ninguna escritura sale sin tar
 Toda llamada al motor está en `plugin/scripts_kb/motor.py`, una función por llamada. Probadas contra el motor `v0.6.36`
 (candidata, commit `4a48ab0907087cf46ec1ede4dd9341476466729e`, corrida del 261129: `tests/` 130 en verde, `tests_motor/` 30 en verde y 1 salteada;
 `tests_motor/` corre con el cargador real, sin `plugins.FALLOS` y sin el servicio del host del ejecutor aislado):
+0.1.0-dev.4 se probó contra el motor `huella-turno-0640` (la candidata 0.6.40): la tarjeta y el «ok» diferido del motor se
+miden con la carpeta del turno que propuso la escritura (`Ctx.heredar_carpeta`); con un motor anterior, la tarjeta de una
+corrida cuyos argumentos nombran un archivo de la carpeta del turno se rechaza siempre como «cambió» (`tests_motor`,
+`TarjetaConLaCarpetaDelTurnoRealTest`, lo reproduce y se saltea el resto). Con la 0.6.39 o posterior, el mail no se arma
+sin el ejecutor aislado: `tests_motor` lo comprueba así (el camino con el ejecutor lo prueba el motor).
 
 | Función | Del motor | Clase |
 |---|---|---|

@@ -65,6 +65,11 @@ CONTRATO_MAX = 65536
 RESERVADOS_BASE = ("--apply", "--aplicar", "--target", "--yes-prod", "--resultado-bot", "--estado-bot", "--huella")
 FLAGS_APLICAR = ("--apply", "--aplicar")
 SIEMPRE = "siempre"
+# 0.1.0-dev.4: el único camino para escribir, dicho donde el agente se equivoca (escribe el flag de aplicar o la huella)
+_DE_LA_APLICACION = FLAGS_APLICAR + ("--huella",)
+_PISTA_RESERVADO = (" Para escribir: ensayá con script_ensayar y aplicá con script_aplicar con los MISMOS repo, script y "
+                    "args del ensayo (o script_operacion con la operación de escritura del catálogo de ese script, de modo "
+                    "que la corrida sea la misma). El flag de aplicar y la huella del ensayo los pone la herramienta.")
 # Lo que el bot entrega hoy a un script de una persona, y lo que es configuración pública de la instancia (llega siempre).
 CREDENCIALES_DE_PERSONA = ("ODOO_LOGIN", "ODOO_API_KEY")
 CONFIG_PUBLICA = ("ODOO_URL", "ODOO_DB", "ODOO_LANG")
@@ -89,6 +94,11 @@ _CATEGORIAS_PROHIBIDAS = ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
 
 class ContratoError(ValueError):
     """Rechazo de la política; el texto es para la persona y no lleva rutas del servidor."""
+
+
+class TarjetaLarga(ContratoError):
+    """0.1.0-dev.4: lo que mostró el ensayo no entra entero en la tarjeta (quien arma la tarjeta lo pasa al motor como
+    «no entra», no como «cambió»)."""
 
 
 def repo_valido(repo):
@@ -163,7 +173,8 @@ def validar_argv(args, reservados=()):
         if arg.startswith("--"):
             nombre = arg.split("=", 1)[0].lower()
             if _prefijo_de_reservado(nombre, reservados) or _prefijo_de_reservado(nombre.replace("_", "-"), reservados):
-                raise ContratoError(f"{arg.split('=', 1)[0]} es un flag reservado: lo pone la herramienta, no el pedido.")
+                raise ContratoError(f"{arg.split('=', 1)[0]} es un flag reservado: lo pone la herramienta, no el pedido."
+                                    + (_PISTA_RESERVADO if _prefijo_de_reservado(nombre, _DE_LA_APLICACION) else ""))
         elif arg.startswith("-") and len(arg) > 1 and not NUMERO.fullmatch(arg):
             raise ContratoError(f"Usá la forma larga del flag en lugar de «{arg.split('=', 1)[0]}».")
     return list(args)
@@ -416,10 +427,35 @@ def _visible(arg):
     return arg if SEGURO.fullmatch(arg) else json.dumps(arg, ensure_ascii=False)
 
 
-def resumen(repo, script, argv, flag):
-    """Título y cuerpo de la tarjeta: exactamente lo que se va a correr, entero. Si no entra, se rehúsa."""
-    linea = " ".join([f"{repo}/{script}"] + [_visible(a) for a in argv] + ([flag] if flag else []))
+CUERPO_TARJETA_MAX = 3000     # el cuerpo entero: el motor muestra hasta 3500 por mensaje, con el título y su aviso
+CARPETA_DEL_TURNO = "(carpeta del turno)"
+
+
+def _legible(arg, turno):
+    """El argumento como se muestra: la carpeta del turno con su nombre y no con su ruta del servidor (el resto, entero)."""
+    texto = _visible(arg)
+    if turno:
+        base = str(turno).rstrip("/") + "/"
+        texto = texto.replace(base, CARPETA_DEL_TURNO + "/")
+    return texto
+
+
+def resumen(repo, script, argv, flag, ensayo=None, turno=None):
+    """Título y cuerpo de la tarjeta: exactamente lo que se va a correr, entero. Si no entra, se rehúsa.
+
+    0.1.0-dev.4: si hay ensayo de esa corrida (`ensayo`: {"salida", "recortada"}), va PRIMERO: es lo que la persona entiende.
+    La corrida va al final, entera, con la carpeta del turno nombrada así y no con su ruta (`turno`). Un ensayo que no entra
+    (medido sobre la tarjeta terminada) no se recorta: la tarjeta dice que no entra."""
+    from . import ensayos
+    linea = " ".join([f"{repo}/{script}"] + [_legible(a, turno) for a in argv] + ([flag] if flag else []))
     if len(linea) > TARJETA_MAX:
         raise ContratoError("La corrida no entra entera en la tarjeta de confirmación: pasá el contenido largo en un "
                             "archivo y repetí el pedido.")
-    return f"Correr {PurePosixPath(script).name} y aplicar", linea
+    titulo = f"Correr {PurePosixPath(script).name} y aplicar"
+    if ensayo is None:
+        return titulo, linea
+    abajo = f"\n\nCorrida: {linea}"
+    arriba = ensayos.seccion("Lo que mostró el ensayo", ensayo, CUERPO_TARJETA_MAX - ensayos.largo(abajo))
+    if arriba is None:
+        raise TarjetaLarga(ensayos.NO_ENTRA)
+    return titulo, arriba + abajo

@@ -400,6 +400,14 @@ class OperacionesRealTest(_Banco):
         self.addCleanup(p.stop)
         r = await self.tool("script_mail", {"operacion": "avisar", "args": ["--id", "7"], "para": ["juan@cliente.test"],
                                             "cc": [], "asunto": "Pedido 7", "cuerpo": "Hola, va el pedido.", "pais": "AA"})
+        if importlib.util.find_spec("bot.correo_motor.envio") is not None:
+            # Motor 0.6.39 o posterior: el mail lo manda el motor y, sin el ejecutor aislado (este banco corre con
+            # SCRIPTS_SIN_AISLAR), no se arma ni sale: la clave de la casilla quedaría al alcance del script. El camino con
+            # el ejecutor lo prueba el motor (test_documento_mail, ensayo de operador 8a a 8c).
+            self.assertTrue(r.get("is_error"))
+            self.assertIn("corren sin aislar", self.texto(r))
+            ch.send_aviso_review.assert_not_awaited()
+            return
         self.assertFalse(r.get("is_error"), self.texto(r))
         self.assertEqual(json.loads(self.texto(r))["estado"], "esperando_confirmacion")
         texto = ch.send_aviso_review.await_args.args[1]
@@ -416,6 +424,36 @@ class OperacionesRealTest(_Banco):
         self.assertEqual([kv["huella"] for kv in enviados], [pendiente["huella"]])
         self.assertIn("Mandado desde ana@ejemplo.test a juan@cliente.test", ch.send.await_args.args[1])
         self.assertFalse(eml.parent.exists())                                # la custodia no queda
+
+
+class TarjetaConLaCarpetaDelTurnoRealTest(_Banco):
+    """dev.4 y motor 0.6.40: lo que vio la persona. El esqueleto crea la carpeta del turno, el agente completa la propuesta ahí,
+    ensaya y pide la tarjeta con la ruta de ese archivo en los argumentos. La tarjeta la arma el motor con un Ctx propio: sin la
+    carpeta del turno (0.6.39), la ruta queda fuera y se rechaza siempre como «cambió»; con ella (0.6.40, heredar_carpeta), la
+    tarjeta sale con lo que mostró el ensayo y la misma huella, y un cambio del archivo la cambia."""
+
+    async def test_la_tarjeta_se_mide_con_la_carpeta_del_turno(self):
+        carpeta = Path(broker._tmp_turno(self.ctx))           # el esqueleto: el primer script_* del turno la crea
+        propuesta = carpeta / "propuesta.json"
+        propuesta.write_text('{"comprobantes": []}', encoding="utf-8")        # el agente la completa
+        args = {"repo": "repo-a", "script": RUTA, "args": ["--id", "7", "--propuesta", str(propuesta)]}
+        r = await self.tool("script_ensayar", args)
+        self.assertFalse(r.get("is_error"), self.texto(r))
+        h = await broker.huella(self.ctx, "script_aplicar", args)            # como agent.can_use_tool
+        sin_carpeta = _Ctx(User.load(LOGIN))                                  # el Ctx de la tarjeta hasta la 0.6.39
+        with self.assertRaises(ValueError):
+            await broker.resumen(sin_carpeta, "script_aplicar", args)
+        if not hasattr(broker.Ctx, "heredar_carpeta"):
+            self.skipTest("el motor no hereda la carpeta del turno en la tarjeta (anterior a la 0.6.40)")
+        tarjeta = _Ctx(User.load(LOGIN))
+        tarjeta.heredar_carpeta(self.ctx.trabajo_tmp)
+        titulo, cuerpo = await broker.resumen(tarjeta, "script_aplicar", args)
+        self.assertTrue(cuerpo.startswith("Lo que mostró el ensayo:"), cuerpo)
+        self.assertIn("Registro 7 listo.", cuerpo)
+        self.assertIn("--propuesta (carpeta del turno)/propuesta.json --aplicar", cuerpo)
+        self.assertEqual(await broker.huella(tarjeta, "script_aplicar", args), h)
+        propuesta.write_text('{"comprobantes": [1]}', encoding="utf-8")
+        self.assertNotEqual(await broker.huella(tarjeta, "script_aplicar", args), h, "la huella sigue atando el archivo")
 
 
 class OperacionRealTest(_Banco):

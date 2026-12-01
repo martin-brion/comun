@@ -32,7 +32,7 @@ if _parent and _parent not in sys.modules:
     sys.modules[_parent] = _namespace
 
 from bot import plugins
-from . import catalogo, contrato, ejecutor, fondo, lote, motor, operaciones, sala
+from . import catalogo, contrato, ejecutor, ensayos, fondo, lote, motor, operaciones, sala
 
 log = logging.getLogger("scripts_kb")
 FUNCION = 'scripts_kb'
@@ -111,11 +111,12 @@ PLUGINS = (
         servicios=(fondo.servicio,),
         tools=(
         plugins.Tool('script_ensayar', 'Correr un script del KB (bajo apps/ de un repo tuyo) en modo ensayo o lectura, '
-                     'con tu identidad. Qué script y con qué argumentos lo dice el workflow. No aplica cambios ni pide '
-                     'OK.',
+                     'con tu identidad. Qué script y con qué argumentos lo dice el workflow (el verbo primero, si el script '
+                     'lo tiene). No aplica cambios ni pide OK. Lo que muestra el ensayo sale en la tarjeta de su aplicación.',
                      _ARGS, _resultado(ejecutor.ensayar), lee_privado=True),
-        plugins.Tool('script_aplicar', 'Aplicar el mismo script ya ensayado. La persona confirma en la tarjeta la '
-                     'corrida exacta; el flag de aplicar lo agrega la herramienta.' + UNICO_OK,
+        plugins.Tool('script_aplicar', 'El camino para escribir con un script ya ensayado: los MISMOS repo, script y '
+                     'args del ensayo. El flag de aplicar y la huella del ensayo los agrega la herramienta: no los '
+                     'escribas. La tarjeta muestra lo que mostró el ensayo y la persona la confirma ahí.' + UNICO_OK,
                      _ARGS, _resultado(ejecutor.aplicar), escribe=True, con_huella=True, lee_privado=True,
                      huella=ejecutor.huella, resumen=ejecutor.resumen),
         plugins.Tool('script_lote', 'Llevar un lote de archivos del chat (fotos o PDF) a una operación del catálogo que '
@@ -133,8 +134,10 @@ PLUGINS = (
                      'direcciones; pais elige la casilla de salida.',
                      {'operacion': str, 'args': list, 'para': list, 'cc': list, 'asunto': str, 'cuerpo': str,
                       'pais': str}, _resultado(_mail), oculta_input=True),
-        plugins.Tool('script_operacion', 'Aplicar una o varias operaciones del catálogo que declaran con qué flag se '
-                     'aplican. pasos = lista de {operacion, args}: si el pedido lleva varios actos seguidos, van todos '
+        plugins.Tool('script_operacion', 'Aplicar una o varias operaciones de ESCRITURA del catálogo (las que declaran '
+                     'con qué flag se aplican; una que solo ensaya no va acá). La corrida tiene que ser la MISMA que ensayaste '
+                     '(sin repetir el verbo ni los fijos que ya pone la operación), sin el flag de aplicar ni la huella: '
+                     'los pone la herramienta. pasos = lista de {operacion, args}: si el pedido lleva varios actos seguidos, van todos '
                      'en UNA llamada y una sola tarjeta los muestra, cada uno con su huella.' + UNICO_OK + ' El resultado '
                      'dice cómo se corrige cada paso. Una corrección es otra llamada: se muestra de nuevo en su '
                      'tarjeta y lleva su propio OK; un «ok» escrito en el pedido de corrección no la aprueba.',

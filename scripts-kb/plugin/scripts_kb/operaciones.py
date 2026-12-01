@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import re
 
-from . import catalogo, contrato, lote, motor
+from . import catalogo, contrato, ensayos, lote, motor
 
 FUNCION = "scripts_kb"
 SALIDA_MAX = 8000
@@ -119,9 +119,13 @@ async def lote_a_script(ctx, args):
                                            + ["--lote", args["lote_id"], "--carpeta", str(carpeta)], False,
                                            op["dependencias"], **_declarado(op))
     motor.auditar("script_lote", ctx, operacion=op["nombre"], lote=args["lote_id"], archivos=len(filas), rc=rc)
+    escrituras = catalogo.escrituras_de(motor.catalogo(), op)
+    camino = (" (" + ", ".join(f"«{e}»" for e in escrituras) + ", por script_operacion)" if escrituras else "")
     return {"rc": rc, "salida": salida[-SALIDA_MAX:], "archivos": filas, "carpeta": str(carpeta),
-            "nota": "Fue un ensayo del script de lotes. El efecto se aplica con la operación de escritura del catálogo y "
-                    "su única tarjeta, en este mismo turno (la carpeta es la de trabajo del turno)."}
+            "nota": "Fue un ensayo del script de lotes. El efecto se aplica con la operación de escritura del catálogo"
+                    f"{camino} y su única tarjeta, en este mismo turno (la carpeta es la de trabajo del turno), con args "
+                    "tales que la corrida sea la MISMA que ensayaste con script_ensayar (lo que la operación ya pone, su "
+                    "verbo y sus fijos, no se repite); el flag de aplicar y la huella del ensayo los pone la herramienta."}
 
 
 # ------------------------------------------------------------------------------------------------------- PDF
@@ -246,8 +250,14 @@ async def _paso(ctx, cfg, raiz, paso, n):
         raise OperacionError(f"Paso {n}: indicá operacion y args (lista).")
     op = _operacion(paso.get("operacion"))
     if not op["aplicar"]:
-        raise OperacionError(f"Paso {n}: la operación «{op['nombre']}» no declara con qué flag se aplica: va por la "
-                             "operación de escritura del catálogo.")
+        escrituras = catalogo.escrituras_de(cfg, op)
+        camino = (f"script_operacion con «{escrituras[0]}»" if len(escrituras) == 1 else
+                  "script_operacion con una de " + ", ".join(f"«{e}»" for e in escrituras) if escrituras else
+                  "script_aplicar (si el script tiene su bot.json)")
+        raise OperacionError(f"Paso {n}: la operación «{op['nombre']}» no escribe (no declara con qué flag se aplica). Para "
+                             f"escribir con ese script: {camino}, con args tales que la corrida sea la MISMA del ensayo "
+                             "(lo que la operación ya pone, su verbo y sus fijos, no se repite). El flag de aplicar y la "
+                             "huella del ensayo los pone la herramienta.")
     argv = _argv(op, paso.get("args"), [])
     base = catalogo.argv_base(op, argv)
     # Al día antes de medir: el motor sincroniza antes de correr y la huella tiene que ser la del código que va a correr.
@@ -256,14 +266,26 @@ async def _paso(ctx, cfg, raiz, paso, n):
     archivo = raiz / op["repo"] / op["script"]
     if not archivo.is_file() or archivo.is_symlink():
         raise OperacionError(f"Paso {n}: no encuentro el script de «{op['nombre']}» en tu copia de {op['repo']}.")
-    raices = [raiz, motor.carpeta_del_turno(ctx)]
+    turno = motor.carpeta_del_turno(ctx)
+    raices = [raiz, turno]
     contrato.confinar_rutas(base, archivo.parent, raices)
-    commits = {r: contrato.commit_de(raiz / r) for r in [op["repo"]] + op["dependencias"]}
+    # 0.1.0-dev.4: el ensayo de esta misma corrida (script_ensayar con la misma corrida y lo mismo que recibe el script), si
+    # lo hay: la tarjeta lo muestra y la aplicación lleva su huella
+    medida = {"sha": contrato.sha_archivo(archivo),
+              "commits": {r: contrato.commit_de(raiz / r) for r in [op["repo"]] + op["dependencias"]},
+              "archivos": contrato.archivos_de_argv(archivo.parent, base, raices)}
+    d = _declarado(op)
+    recibe = ensayos.efectivo(d["credenciales"], d["destinos"], d["entorno"], contrato.CREDENCIALES_DE_PERSONA)
+    clave = ensayos.clave(ctx.user.login, op["repo"], op["script"], base, medida["sha"], medida["commits"], recibe,
+                          medida["archivos"])
+    ensayo = ensayos.buscar(ctx.user.login, clave)
+    extra = ["--huella", ensayo["huella"]] if ensayo and ensayo["huella"] else []
     declarada = hashlib.sha256(json.dumps(cfg["operaciones"][op["nombre"]], sort_keys=True).encode()).hexdigest()
-    huella = contrato.huella(ctx.user.login, op["repo"], op["script"], base + [op["aplicar"]],
-                             contrato.sha_archivo(archivo), declarada, commits,
-                             contrato.archivos_de_argv(archivo.parent, base, raices))
-    return {"op": op, "base": base, "huella": huella}
+    # la huella ata también QUÉ ensayo mostró la tarjeta (o que no mostró ninguno): si se pierde, la aprobada no aplica
+    huella = contrato.huella(ctx.user.login, op["repo"], op["script"],
+                             base + extra + [op["aplicar"], "#ensayo=" + ensayos.identidad(ensayo)],
+                             medida["sha"], declarada, medida["commits"], medida["archivos"])
+    return {"op": op, "base": base + extra, "huella": huella, "clave": clave, "ensayo": ensayo, "turno": turno}
 
 
 async def preparar_pasos(ctx, args):
@@ -279,6 +301,10 @@ async def preparar_pasos(ctx, args):
         raise OperacionError(f"Un pedido lleva de 1 a {PASOS_MAX} pasos.")
     cfg, raiz = motor.catalogo(), motor.raiz_clon(ctx)
     preparados = [await _paso(ctx, cfg, raiz, paso, n) for n, paso in enumerate(pasos, 1)]
+    claves = [p["clave"] for p in preparados if p["ensayo"] is not None]
+    if len(claves) != len(set(claves)):
+        # el primero gastaría el ensayo del segundo y el segundo pararía a mitad: no se ofrece esa tarjeta
+        raise OperacionError("Dos pasos son la misma corrida con el mismo ensayo: pedí cada una una sola vez.")
     total = hashlib.sha256(json.dumps(["script_operacion/1", [p["huella"] for p in preparados]]).encode()).hexdigest()
     return preparados, total
 
@@ -295,14 +321,32 @@ async def huella_operacion(ctx, args):
 async def resumen_operacion(ctx, args, tecnico):
     """La tarjeta: cada paso entero, con su huella corta y cómo se corrige. Si no entra entera, no corre."""
     pasos, _ = await preparar_pasos(ctx, args)
-    filas = []
+    filas, ensayados = [], []
     for n, p in enumerate(pasos, 1):
         op = p["op"]
-        _, linea = contrato.resumen(op["repo"], op["script"], p["base"], op["aplicar"])
+        _, linea = contrato.resumen(op["repo"], op["script"], p["base"], op["aplicar"], turno=p["turno"])
         filas.append(f"{n}. {linea}\n   huella {p['huella'][:12]} · {_linea_correccion(op)}")
+        if p["ensayo"] is not None:
+            ensayados.append((n, p))
     cuerpo = "\n".join(filas)
     if len(cuerpo) > CUERPO_MAX:
-        raise OperacionError("Los pasos no entran enteros en una tarjeta: partí el pedido en dos.")
+        raise motor.tarjeta_no_entra("los pasos no entran enteros en una tarjeta: partí el pedido en dos")
+    if ensayados:
+        # 0.1.0-dev.4: lo que mostró el ensayo va PRIMERO (es lo que la persona entiende); la corrida, al final. Cada ensayo
+        # entra entero o la tarjeta dice que no entra; la medida es sobre la tarjeta terminada.
+        abajo = "\n\n" + ("Corrida:\n" if len(pasos) == 1 else "Corridas:\n") + cuerpo
+        presupuesto = (contrato.CUERPO_TARJETA_MAX - ensayos.largo(abajo)) // len(ensayados) - 2
+        arriba = []
+        for n, p in ensayados:
+            rotulo = "Lo que mostró el ensayo" + (f" del paso {n}" if len(pasos) > 1 else "")
+            arriba.append(ensayos.seccion(rotulo, p["ensayo"], presupuesto))
+        if any(a is None for a in arriba):
+            raise motor.tarjeta_no_entra(ensayos.NO_ENTRA)
+        cuerpo = "\n\n".join(arriba) + abajo
+    if ensayos.largo(cuerpo) > contrato.CUERPO_TARJETA_MAX:
+        raise motor.tarjeta_no_entra("los pasos no entran enteros en una tarjeta: partí el pedido en dos")
+    for _, p in ensayados:
+        ensayos.fijar(ctx.user.login, p["clave"])           # llegó a una tarjeta: no vence mientras ella espera
     nombres = ", ".join(f"«{p['op']['nombre']}»" for p in pasos)
     return (f"Aplicar {nombres}" if len(pasos) == 1 else f"Aplicar {len(pasos)} pasos: {nombres}"), cuerpo
 
@@ -341,9 +385,9 @@ def _publico(lineas):
     return texto[:PUBLICO_MAX]
 
 
-def _falla(n, op, hechos, motivo, incierto):
+def _falla(n, op, hechos, motivo, incierto, corrio=True):
     hecho = ", ".join(f"«{h['operacion']}»" for h in hechos) or "ninguno"
-    estado = ("no sé si llegó a escribir" if incierto else "no terminó bien")
+    estado = ("no sé si llegó a escribir" if incierto else "no terminó bien" if corrio else "no llegó a correr")
     error = OperacionError(f"El paso {n} («{op['nombre']}») {estado}; quedaron hechos: {hecho}. {motivo}"[:1400])
     error.publico = (f"El paso {n} («{op['nombre']}») {estado}. Quedaron hechos: {hecho}. Revisalo antes de pedirlo de "
                      "nuevo: repetirlo entero puede duplicar lo que ya quedó hecho.")[:PUBLICO_MAX]
@@ -361,8 +405,22 @@ async def aplicar_operacion(ctx, args):
         raise OperacionError("Falta tu OK a estos pasos exactos, o algo cambió desde la tarjeta (un script, la operación "
                              "o el repo). Pedilo de nuevo.")
     hechos, lineas = [], []
+    cfg, raiz = motor.catalogo(), motor.raiz_clon(ctx)
     for n, p in enumerate(pasos, 1):
         op = p["op"]
+        # Medido otra vez justo antes de correr (también el primero): un paso anterior, o algo entre la tarjeta y ahora, pudo
+        # cambiar lo que usa. Si ya no es lo aprobado, para acá, no lo corre y dice qué quedó hecho.
+        try:
+            ahora = await _paso(ctx, cfg, raiz, args["pasos"][n - 1], n)
+        except Exception as exc:                   # noqa: BLE001 - lo que sea: este paso no corrió, lo hecho se dice
+            raise _falla(n, op, hechos, f"No lo pude volver a medir y no lo corrí: {str(exc)[:300] or type(exc).__name__}",
+                         incierto=False, corrio=False) from None
+        if ahora["huella"] != p["huella"]:
+            motor.auditar("script_operacion", ctx, operacion=op["nombre"], paso=n, de=len(pasos), rc=None,
+                          huella=p["huella"][:16], cambio=True)
+            raise _falla(n, op, hechos, "Lo que usa este paso cambió después de la tarjeta: no lo corrí.", incierto=False,
+                         corrio=False)
+        ensayos.gastar(ctx.user.login, p["clave"])      # se gasta salga como salga: repetir pide ensayar de nuevo
         try:
             if op["aplicar"] == "--apply":
                 rc, salida = await motor.correr_script(ctx, op["repo"], op["script"], p["base"], True, op["dependencias"],
