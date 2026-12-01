@@ -298,10 +298,12 @@ traducidas a los nombres del árbol; `origen_huellas = "thunderbird"`; en `compa
 | `cuerpo_ratio`, `cuerpo_dif_min` | `float`, `int` | Cuándo dos largos de cuerpo son «muy distintos» | |
 
 Plugins: `outlook` (TNEF, convocatorias, avisos de entrega, lo que deja `readpst`, carpetas por defecto) y
-`thunderbird` (sin reglas propias: Thunderbird guarda el `.eml` tal cual y las dos huellas salen del mismo cálculo,
-así que toda diferencia en asunto, fecha, remitente, destinatarios, adjuntos o cuerpo es un desvío; enviado y sin
-enviar no se comparan, porque Thunderbird los deduce de la carpeta y no del mensaje; las carpetas por defecto las
-marca `mail huellas`).
+`thunderbird` (sin reglas sobre el mensaje: Thunderbird guarda el `.eml` tal cual y las dos huellas salen del mismo
+cálculo, así que toda diferencia en asunto, fecha, remitente, destinatarios, adjuntos o cuerpo es un desvío; enviado y
+sin enviar no se comparan, porque Thunderbird los deduce de la carpeta y no del mensaje; las carpetas por defecto las
+marca `mail huellas`, y una vacía que el árbol no trae es la regla `carpeta_por_defecto_pst`, el nombre con que la
+anota el motor). Toda regla que el motor anota tiene su descripción en `reglas()` de cada comparación o en las del
+motor.
 
 #### `archivo.aviso/1`: avisar que una corrida falló
 

@@ -2,8 +2,10 @@
 que Thunderbird guardó al importarlo.
 
 Thunderbird guarda el `.eml` tal cual, y sus huellas (`mail huellas`) salen del mismo cálculo que `esperado.json`
-(`mail.huella_eml`, en paridad con el del motor). Por eso no hay reglas propias: toda diferencia en asunto, fecha,
-remitente, destinatarios, adjuntos o cuerpo es un desvío. Lo que Thunderbird deduce de la carpeta y no del mensaje
+(`mail.huella_eml`, en paridad con el del motor). Por eso no hay reglas sobre el mensaje: toda diferencia en asunto,
+fecha, remitente, destinatarios, adjuntos o cuerpo es un desvío. La única regla es de carpeta: una carpeta por defecto
+de la casilla (Entrada, Papelera, Enviados…), vacía, que el árbol no trae; el motor la anota con el nombre de siempre,
+`carpeta_por_defecto_pst`, y la comparación da su descripción. Lo que Thunderbird deduce de la carpeta y no del mensaje
 (enviado, sin enviar) no se compara. Las tres reglas del motor (`sin_fecha`, `remitente_sin_direccion`,
 `cuerpo_alternativo_mime`) las decide `verificar_par` en su lugar de siempre. Las carpetas por defecto las marca
 `mail huellas` (`por_defecto`), así que `carpetas_sistema` queda vacío.
@@ -20,9 +22,15 @@ cuerpo_ratio = 1.0
 cuerpo_dif_min = 0
 
 
+#: La regla de Thunderbird, con el nombre con que la anota el motor (es el de `comparacion.json`).
+REGLAS = {
+    "carpeta_por_defecto_pst": "carpeta por defecto de la casilla de Thunderbird, vacía, que el árbol no trae",
+}
+
+
 def reglas():
-    """Thunderbird no suma reglas a las del motor."""
-    return {}
+    """Las reglas de Thunderbird: solo la de la carpeta por defecto vacía."""
+    return dict(REGLAS)
 
 
 def decodificar_asunto(valor):

@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(AQUI)), "mail", 
 
 from archivo import extensiones as ext, puntos  # noqa: E402
 import test_reconstruir as tr  # noqa: E402  (el módulo: así no se descubren dos veces sus clases)
-from thunderbird_simulado import ThunderbirdSimulado  # noqa: E402
+from thunderbird_simulado import ThunderbirdSimulado, _carpeta  # noqa: E402
 
 from mail import politicas  # noqa: E402
 from mail.thunderbird.adaptador import Adaptador  # noqa: E402
@@ -130,6 +130,18 @@ class Comparar(ConThunderbird):
         self.assertEqual(comp["desvios"].get("faltante"), 1, comp["desvios"])
         self.assertEqual(comp["desvios"].get("conteo_carpeta"), 1, comp["desvios"])
 
+    def test_una_carpeta_por_defecto_vacia_es_una_regla_y_no_rompe(self):
+        # Como queda una casilla real restaurada en su raíz: al lado del árbol, las carpetas por defecto vacías.
+        self.restaurar("--aplicar")
+        self.tb.carpetas.append(_carpeta("account1://Clientes/Papelera", "account1", "Papelera", "/Clientes/Papelera",
+                                         ["trash"], "account1://Clientes", 2))
+        rc, out, err = self.comparar()
+        self.assertEqual(rc, 0, out + err)
+        comp = self.leer("arbol/comparacion.json")
+        self.assertTrue(comp["verde"])
+        self.assertEqual(comp["reglas"], {"carpeta_por_defecto_pst": 1})
+        self.assertIn("casilla de Thunderbird", comp["reglas_descripcion"]["carpeta_por_defecto_pst"])
+
     def test_un_registro_de_ensayo_no_compara(self):
         self.restaurar()
         with open(self.ruta("arbol/thunderbird.json"), "w", encoding="utf-8") as fh:
@@ -137,6 +149,21 @@ class Comparar(ConThunderbird):
         rc, _, err = self.comparar()
         self.assertEqual(rc, 2)
         self.assertIn("es de un ensayo", err)
+
+
+class Reglas(unittest.TestCase):
+    """Toda regla que el motor anota por su cuenta tiene descripción con cada comparación (CONTRATO §2.3)."""
+
+    def test_las_reglas_del_motor_tienen_descripcion_en_cada_comparacion(self):
+        import re
+        with open(os.path.join(os.path.dirname(AQUI), "archivo", "reconstruir.py"), encoding="utf-8") as fh:
+            del_motor = set(re.findall(r'anotar\("[a-z_]+", "([a-z_]+)"', fh.read()))
+        self.assertIn("carpeta_por_defecto_pst", del_motor)
+        for nombre in ("outlook", "thunderbird"):
+            with self.subTest(comparacion=nombre):
+                comp = importlib.import_module(f"archivo.plugins.{nombre}.comparacion")
+                r = importlib.import_module("archivo.reconstruir")
+                self.assertEqual(del_motor - set(dict(comp.reglas(), **r._REGLAS_MOTOR)), set())
 
 
 class Traduccion(unittest.TestCase):

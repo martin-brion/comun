@@ -1,0 +1,14 @@
+# La configuración de una instalación inventada y chica (CONTRATO §3): sin directorio que administrar, sin permisos
+# que poner, el store en una carpeta local, sin captura viva y la regeneración a un árbol de .eml.
+# `preparar.py` la copia a la carpeta del ejemplo; se usa con ARCHIVO_CONFIG apuntando a esa copia.
+
+[proveedores]
+directorio = "archivo_fijo"
+permisos = "ninguno"
+almacen = "local"
+captura = "ninguno"
+destino = "eml"
+
+[antivirus]
+# `ingerir --aplicar` no escribe nada sin un clamd que responda acá.
+destino = "127.0.0.1:3310"
