@@ -277,11 +277,15 @@ async def tareas_declaradas(repos):
 
 
 def salas_de_flujo():
-    """{slug: carpeta} de las salas ACTIVAS de los flujos que habilita el perfil: a qué sala puede avisar una tarea.
-    PÚBLICA: `plugins.flujos_sala_vigentes()` y `plugins.salas_de_flujo(flujo)` (API_PLUGINS.md, salas de flujo)."""
+    """{slug: carpeta} de las salas ACTIVAS de los flujos que habilita el perfil y que aceptan un aviso fijo: a qué sala puede
+    avisar una tarea. PÚBLICA: `plugins.flujos_sala_vigentes()` y `plugins.salas_de_flujo(flujo)` (API_PLUGINS.md, salas de
+    flujo). Solo los flujos que `send_fixed` acepta: con `atender`, o de solo avisos (`FlujoSala.solo_avisos`, motor 0.6.44);
+    una sala de otro flujo no se ofrece (la tarea no corre y el owner lo sabe, en lugar de correr y no poder avisar)."""
     from bot import plugins
     salas = {}
     for flujo in plugins.flujos_sala_vigentes():
+        if getattr(flujo, "atender", None) is None and not getattr(flujo, "solo_avisos", False):
+            continue
         for sala in plugins.salas_de_flujo(flujo.nombre).values():
             if sala.get("slug"):
                 salas[sala["slug"]] = sala.get("carpeta", "")
@@ -297,7 +301,8 @@ async def publicar(destino, texto, clave):
 
     Sala: PÚBLICA `flow_events.send_fixed(canal, flujo, room_id, texto, transaction, mentions=())` (API_PLUGINS.md,
     «Un servicio de fondo puede usar...»): exige una sala cifrada y activa de un flujo habilitado que se atienda con
-    `atender`, y con la misma transacción Matrix no repite la entrega. El canal se toma con VISTA `core.canal_de`
+    `atender` o, desde el motor 0.6.44, una sala de solo avisos (`SALAS_AVISOS`), y con la misma transacción Matrix no
+    repite la entrega. El canal se toma con VISTA `core.canal_de`
     (`"matrix:"`), como lo toma el motor para el circuito de mail. Sin menciones: el texto ya sale plano (tareas.py).
     Persona: ESPERA AL MOTOR (CONTRATO.md §8): no hay una API pública para dejar un aviso fijo en el chat privado de
     alguien desde un servicio de fondo; un aviso a una persona se descarta, nunca se manda por otro medio."""

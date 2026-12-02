@@ -103,7 +103,8 @@ class Sondeo:
                 self._avisado.add("declaradas")
                 log.warning("scripts_kb.fondo: no corre ninguna tarea: %s", exc)
             return []
-        corren, rechazadas = tareas.planificar(declaradas, aprobadas, self._salas())
+        # Las claves de `declaradas` son repos del baseline: el motor no devuelve otros (bot.servicio.tareas_declaradas, PÚBLICA).
+        corren, rechazadas = tareas.planificar(declaradas, aprobadas, self._salas(), baseline=set(declaradas))
         for clave, motivo in rechazadas:
             self._owner_una_vez((clave, motivo), f"Tarea {clave}: {motivo}.")
         estado = self.estado()
