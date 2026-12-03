@@ -10,6 +10,8 @@ ni se publica: queda en el log.
 Cuándo corrió cada tarea y qué avisos ya salieron se guardan en disco: un reinicio del bot no adelanta una corrida
 (el intervalo mínimo cuida un cupo ajeno) ni repite un aviso.
 """
+import hashlib
+import inspect
 import json
 import logging
 from pathlib import Path
@@ -38,6 +40,17 @@ class Estado:
         with self._con:
             self._con.execute("CREATE TABLE IF NOT EXISTS corridas (clave TEXT PRIMARY KEY, ts REAL)")
             self._con.execute("CREATE TABLE IF NOT EXISTS avisos (unica TEXT PRIMARY KEY, tarea TEXT, ts REAL)")
+            self._con.execute("CREATE TABLE IF NOT EXISTS rechazos_notificados (huella TEXT PRIMARY KEY)")
+
+    def rechazos_vigentes(self, actuales):
+        anteriores = {fila[0] for fila in self._con.execute("SELECT huella FROM rechazos_notificados")}
+        with self._con:
+            self._con.executemany("DELETE FROM rechazos_notificados WHERE huella=?", ((h,) for h in anteriores - actuales))
+        return anteriores & actuales
+
+    def marcar_rechazo(self, huella):
+        with self._con:
+            self._con.execute("INSERT OR IGNORE INTO rechazos_notificados VALUES (?)", (huella,))
 
     def ultimas(self):
         return dict(self._con.execute("SELECT clave, ts FROM corridas").fetchall())
@@ -75,8 +88,10 @@ class Sondeo:
         self._publicar = publicar or motor.publicar
         self._reloj = reloj or time.time
         self._avisar_owner = avisar_owner or (lambda texto: log.warning("scripts_kb.fondo: %s", texto))
+        self._avisar_rechazo = avisar_owner or motor.avisar_rechazo_owner
         self._estado = estado
         self._avisado = set()
+        self._rechazos_en_log = set()
 
     def estado(self):
         if self._estado is None:
@@ -95,6 +110,8 @@ class Sondeo:
         aprobadas = cfg.get("aprobadas") or {}
         repos = sorted({clave.split("/", 1)[0] for clave in aprobadas})
         if not repos:
+            self.estado().rechazos_vigentes(set())
+            self._rechazos_en_log.clear()
             return []
         try:
             declaradas = await self._declaradas(repos)
@@ -105,9 +122,28 @@ class Sondeo:
             return []
         # Las claves de `declaradas` son repos del baseline: el motor no devuelve otros (bot.servicio.tareas_declaradas, PÚBLICA).
         corren, rechazadas = tareas.planificar(declaradas, aprobadas, self._salas(), baseline=set(declaradas))
-        for clave, motivo in rechazadas:
-            self._owner_una_vez((clave, motivo), f"Tarea {clave}: {motivo}.")
         estado = self.estado()
+        avisos = {}
+        for clave, motivo in rechazadas:
+            texto = tareas.aviso_de_rechazo(clave, motivo)
+            huella = hashlib.sha256(texto.encode("utf-8")).hexdigest()
+            avisos[huella] = texto
+        entregados = estado.rechazos_vigentes(set(avisos))
+        for huella in set(avisos) - self._rechazos_en_log - entregados:
+            log.warning("scripts_kb.fondo: %s", avisos[huella])
+        self._rechazos_en_log = set(avisos)
+        for huella, texto in avisos.items():
+            if huella in entregados:
+                continue
+            try:
+                recibido = self._avisar_rechazo(texto)
+                if inspect.isawaitable(recibido):
+                    recibido = await recibido
+            except Exception as exc:
+                log.warning("scripts_kb.fondo: no se pudo entregar el rechazo al owner (%s)", type(exc).__name__)
+                continue
+            if recibido is not False:  # los observadores síncronos también pueden devolver None
+                estado.marcar_rechazo(huella)
         for tarea in tareas.vencidas(corren, estado.ultimas(), self._reloj()):
             estado.marcar_corrida(tarea["clave"], self._reloj())   # antes de correr: una falla no la relanza en bucle
             try:

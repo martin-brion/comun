@@ -763,6 +763,44 @@ class SalaDeAvisosRealTest(ServicioRealTest):
         self.assertEqual(self.owner, ["Tarea repo-a/pendientes: la sala «administracion» no está entre las salas aprobadas "
                                       "para la tarea: no corre."])
 
+    async def test_servicio_registrado_entrega_el_rechazo_al_privado_del_owner(self):
+        from bot import servicio
+        from bot.matrix_adapter import MatrixChannel
+
+        class UnaVuelta:
+            terminada = False
+
+            def is_set(self):
+                return self.terminada
+
+            async def wait(self):
+                self.terminada = True
+
+        self.baseline_con_sala()
+        self.config["tareas"] = {"habilitado": True, "aprobadas": {"repo-a/pendientes": {
+            "script": ["repo-a", "apps/local/tarea/tarea.py"], "args": ["--pendientes"], "salas": [],
+            "cada_min_minimo": 15}}}
+        self.escribir_funciones()
+        reloj = dict(plugins.servicios())["scripts_kb"]
+        canal = MatrixChannel()
+        owner = "@responsable:ejemplo.test"
+        with patch.dict(core.adaptadores, {"matrix:": canal}), patch.object(config, "OWNER_MATRIX_ID", owner), \
+                patch.object(canal, "send", AsyncMock(return_value="$aviso")) as enviar, \
+                patch.object(servicio, "correr", AsyncMock()) as ejecutar, \
+                patch.object(PAQUETE.fondo.SONDEO, "_estado", None):
+            await reloj(UnaVuelta())    # el canal todavía no está listo
+            enviar.assert_not_awaited()
+            canal.listo.set()
+            await reloj(UnaVuelta())
+            await reloj(UnaVuelta())
+            with patch.object(PAQUETE.fondo, "SONDEO", PAQUETE.fondo.Sondeo()):
+                await reloj(UnaVuelta())    # proceso nuevo, misma base persistente
+            ejecutar.assert_not_awaited()
+            enviar.assert_awaited_once()
+            uid, texto = enviar.await_args.args
+            self.assertEqual(uid, "matrix:" + owner)
+            self.assertIn("la sala «administracion» no está entre las salas aprobadas", texto)
+
     # (lo heredado de ServicioRealTest ya corrió en su clase)
     test_sin_ejecutor_aislado_ni_ok_expreso_no_corre = None
     test_sin_identidad_de_servicio_rehusa = None

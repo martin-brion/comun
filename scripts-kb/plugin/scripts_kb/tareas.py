@@ -179,6 +179,20 @@ def planificar(declaradas, aprobadas, salas_de_flujo=None, baseline=None):
     return corren, rechazadas
 
 
+def aviso_de_rechazo(clave, motivo):
+    """El aviso operativo lleva el motivo del plan. Las declaraciones inválidas pueden contener texto libre o valores
+    de argumentos y solo aportan una categoría fija."""
+    repo, _, nombre = clave.partition("/")
+    if not REPO.fullmatch(repo) or ".." in repo or (nombre and not ID.fullmatch(nombre)):
+        return "Una declaración de tareas tiene un nombre inválido. Revisá el archivo de tareas del repositorio."
+    if motivo.startswith(clave + ":"):
+        if "un flag reservado" in motivo:
+            motivo = "usa un argumento reservado. El destino lo da la instancia: no corre"
+        else:
+            motivo = "la declaración o la aprobación de la tarea es inválida: no corre"
+    return f"Tarea {clave}: {motivo}."
+
+
 def vencidas(corren, ultima_corrida, ahora):
     """Las tareas a las que les toca: `ultima_corrida` es {clave: epoch}. Una nunca corrida, vence."""
     return [t for t in corren if ahora - ultima_corrida.get(t["clave"], 0) >= t["cada_min"] * 60]
