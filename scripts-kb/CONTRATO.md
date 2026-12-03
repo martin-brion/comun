@@ -269,6 +269,7 @@ sin `SALAS_AVISOS` se saltea).
 | `sincronizar` | `broker.sincronizar_repo` | VISTA |
 | `raiz_clon`, `repos_de` | `workspace.user_root`, `config.repo_conocido` | VISTA |
 | canal de `publicar` | `core.canal_de("matrix:")` | VISTA |
+| `avisar_rechazo_owner` (0.1.0-dev.6) | `core.canal_de("matrix:")`, `Channel.notify_owner(text)` en `bot/channel.py` | VISTA: Matrix resuelve el 1:1 del owner configurado y devuelve si aceptó el aviso |
 | `auditar` | `audit.log` | VISTA |
 | `correr_como_servicio`, `tareas_declaradas` | `servicio.correr`, `servicio.tareas_declaradas` (0.6.36; con un motor anterior, rehúsan) | PÚBLICA |
 | `registrar_sala_de_lotes` | `lotes.registrar_consumidor`, `salas_personales.registrar_tramite` | PÚBLICA |
@@ -359,6 +360,12 @@ corre solo: el alcance se aprueba una vez, actúa como el bot, no amplía su pro
   se reintenta: el owner lo recibe y la próxima corre a su intervalo.
 - Con un motor sin `bot.servicio`, no corre ninguna: `tareas_declaradas` y `correr_como_servicio` rehúsan y el reloj
   lo deja en el log una vez.
+
+**Rechazo operativo (dev.6, Matrix).** Al rechazar la planificación, el reloj envía el motivo al chat privado del dueño
+que la instalación configuró en Matrix. La configuración de tareas no elige el destinatario. Si el canal aún no acepta el aviso,
+se reintenta en la próxima vuelta. El reloj recuerda en disco los rechazos aceptados mientras siga vigente la misma condición.
+Una declaración inválida se informa sin copiar los argumentos. La transferencia al adaptador y la marca local son dos operaciones:
+una caída entre ambas puede repetir el aviso al volver.
 
 El aviso a una persona sigue esperando el aviso fijo al chat privado. El reloj (`Plugin.servicios`) mira el perfil y la
 configuración en cada vuelta, guarda en disco cuándo corrió cada tarea y qué avisos salieron, y una falla no lo corta.

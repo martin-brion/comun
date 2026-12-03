@@ -43,6 +43,16 @@ def copia(d):
 
 
 class Planificar(unittest.TestCase):
+    def test_el_aviso_operativo_no_copia_argumentos_ni_nombres_invalidos(self):
+        declaradas = copia(DECL)
+        declaradas["kb-comun"]["facturas"]["args"] = ["--target=VALOR_SINTETICO"]
+        corren, rechazadas = tareas.planificar(declaradas, APROB, SALAS)
+        self.assertEqual(corren, [])
+        aviso = tareas.aviso_de_rechazo(*rechazadas[0])
+        self.assertIn("argumento reservado", aviso)
+        self.assertNotIn("VALOR_SINTETICO", aviso)
+        self.assertNotIn("texto libre", tareas.aviso_de_rechazo("kb-comun/texto libre", "declaración inválida"))
+
     def test_del_baseline_avisa_en_una_sala_aprobada_de_otra_carpeta(self):
         corren, rechazadas = tareas.planificar(DECL, APROB, SALAS, baseline={"kb-comun"})
         self.assertEqual(rechazadas, [])

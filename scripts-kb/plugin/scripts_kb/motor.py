@@ -29,6 +29,16 @@ def config_funcion(nombre):
     return config.config_funcion(nombre) or {}
 
 
+async def avisar_rechazo_owner(texto):
+    """VISTA: core.canal_de y Channel.notify_owner (bot/channel.py). El adaptador elige el único dueño configurado.
+    Sin canal Matrix listo, el rechazo queda pendiente para la próxima vuelta del reloj."""
+    from bot import core
+    canal = core.canal_de("matrix:")
+    if canal is None or not canal.listo.is_set():
+        return False
+    return bool(await canal.notify_owner(texto))
+
+
 def ruta_estado(nombre):
     """Archivo de estado propio de estas herramientas, en el volumen de datos del bot.
     PÚBLICA: `config.DATA_DIR` (la misma carpeta donde el motor guarda los suyos)."""
