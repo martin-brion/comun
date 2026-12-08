@@ -209,7 +209,13 @@
       ]
     }
   },
-  "max_por_ventana": 3,
+  "duracion_s": {
+    "imagen": 1200,
+    "datos": 1800,
+    "propia": 3600,
+    "reinicio": 1800,
+    "programa": 900
+  },
   "espera_salud_s": 180,
   "aviso": [
     "/usr/local/sbin/vigia-aviso"

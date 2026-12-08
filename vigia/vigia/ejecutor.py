@@ -15,6 +15,10 @@ Dos ventanas: la ordinaria, que toma todo, y la de urgencia, que solo toma una c
 expuesto y arreglo publicado. Esa candidata no espera la maduración, pero antes se comprueba con el escáner que la
 versión propuesta ya no tiene esa falla.
 
+Lo que limita una ventana es su cierre, no una cantidad: antes de empezar cada candidata se estima cuánto va a tardar
+(por lo que tardaron los intentos anteriores de ese tipo en ese servidor, o un valor de fábrica) y, si no termina antes de
+que cierre la ventana, no se empieza; la pasada sigue con las demás.
+
 Lo que frena por algo que solo una persona destraba no queda en silencio: el estreno pendiente se avisa una vez, y una
 candidata trabada dos ventanas seguidas en la misma compuerta, también.
 """
@@ -39,8 +43,14 @@ TOPE_ARMADO = 3600                 # armar una imagen entera puede llevar más q
 TOPE_REINICIO = 300
 PASO_S = 10
 # Compuertas que solo destraba una persona: si una candidata frena en la misma dos ventanas seguidas, se avisa.
-HUMANAS = ("acciones", "imagen fija", "vuelta atrás", "servicios", "arranque medible", "respaldo")
+# «largo de la ventana»: lo que se estima que tarda no entra ni en la ventana entera (0.6.0-dev.4).
+HUMANAS = ("acciones", "imagen fija", "vuelta atrás", "servicios", "arranque medible", "respaldo", "largo de la ventana")
 VENTANAS_TRABADA = 2
+# El límite por tiempo (0.6.0-dev.4): cuántos intentos anteriores se miran, el margen mínimo sobre el más lento y los
+# tipos que se aplican servicio por servicio (su duración se cuenta por servicio).
+ULTIMAS = 3
+MARGEN_MIN_S = 300
+POR_SERVICIO = ("imagen", "datos", "propia")
 
 
 def _correr(argv, tope):
@@ -77,6 +87,70 @@ def en_ventana(cfg, tm):
 
 def en_ventana_urgente(cfg, tm):
     return _en(cfg["ventana_urgente"], tm)
+
+
+def _limite(ventana, ahora, local):
+    """(cierre, largo): cuándo cierra la ventana en que está la pasada, en segundos desde la época, y cuánto dura entera.
+    Si en el medio cambia la hora del servidor, vale el cierre más temprano: ante la duda no se empieza."""
+    def segundos(hora):
+        h, m = hora.split(":")
+        return int(h) * 3600 + int(m) * 60
+
+    def del_dia(tm):
+        return tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec
+    hasta = segundos(ventana["hasta"])
+    fin = ahora + hasta - del_dia(local(ahora))
+    return min(fin, fin + hasta - del_dia(local(fin))), hasta - segundos(ventana["desde"])
+
+
+def _servicios_de(pieza):
+    """En cuántas partes se aplica: un tipo de servicio, servicio por servicio; el reinicio y un programa, de una vez."""
+    return max(1, len(pieza.get("servicios") or ())) if pieza.get("playbook") in POR_SERVICIO else 1
+
+
+def estimar(cfg, db, servidor, pieza):
+    """(segundos, de dónde sale): cuánto se estima que tarda el intento sobre esta candidata. El más lento de los últimos
+    intentos del mismo tipo en ese servidor (por servicio), más la mitad y al menos `MARGEN_MIN_S`. Sin intentos
+    anteriores, el valor de fábrica de ese tipo (o el de `duracion_s`). Si ninguno de esos intentos llegó a aplicarse, no
+    se sabe cuánto tarda uno entero: el de fábrica cuenta igual. Lo desconocido estima de más, nunca de menos."""
+    tipo = pieza["playbook"]
+    n = _servicios_de(pieza)
+    fabrica = cfg["duracion_s"][tipo] * n
+    por = f" por {n} servicios" if n > 1 else ""
+    previas = estado.duraciones(db, servidor, tipo, ULTIMAS)
+    if not previas:
+        return fabrica, f"sin intentos anteriores de «{tipo}» en este servidor: el valor de fábrica{por}"
+    lento = max(-(-d["segundos"] // max(1, d["servicios"])) for d in previas)     # por servicio, hacia arriba
+    base = lento * n
+    estima = base + max(MARGEN_MIN_S, base // 2)
+    como = f"el más lento de los últimos {len(previas)} intentos de «{tipo}» en este servidor{por}, más un margen"
+    if not any(d["resultado"] == "hecho" for d in previas) and fabrica > estima:
+        return fabrica, (f"ninguno de los últimos {len(previas)} intentos de «{tipo}» en este servidor llegó a "
+                         f"aplicarse: el valor de fábrica{por}")
+    return estima, como
+
+
+def _duracion(s):
+    m = -(-max(0, s) // 60)
+    return f"{m} min" if m < 60 else f"{m // 60} h" + (f" {m % 60} min" if m % 60 else "")
+
+
+def _cierre(cfg, db, servidor, pieza, limite, reloj):
+    """La compuerta del cierre: el intento, por lo que se estima que tarda, termina antes de que cierre la ventana en que
+    está. Si no entra ni en la ventana entera, frena en «largo de la ventana»: eso solo lo destraba una persona."""
+    cierre, largo = limite
+    estima, como = estimar(cfg, db, servidor, pieza)
+    quedan = cierre - int(reloj())
+    if estima > largo:
+        return ("largo de la ventana", False,
+                f"no termina antes del cierre de ninguna ventana: estima {_duracion(estima)} ({como}) y la ventana dura "
+                f"{_duracion(largo)}. Hace falta ensanchar la ventana, ajustar `duracion_s` de «{pieza['playbook']}» o "
+                "aplicarla con `--presente`")
+    if estima > quedan:
+        return ("cierre de la ventana", False, f"no termina antes del cierre de la ventana: estima {_duracion(estima)} "
+                f"({como}) y quedan {_duracion(quedan)}")
+    return ("cierre de la ventana", True, f"termina antes del cierre: estima {_duracion(estima)} ({como}) y quedan "
+            f"{_duracion(quedan)}")
 
 
 def _con_proyecto(cfg, servidor, playbook):
@@ -129,8 +203,10 @@ def _diaria(cfg, candidata):
             and cfg["clases"][clase]["ventana"] == "diaria" and candidata["compuerta_version"] == "pasaría")
 
 
-def compuertas(cfg, db, servidor, pieza, presente, correr, todos=None, comprobar=None):
-    """[(nombre, pasa, detalle)] en orden. El respaldo va al final: es la única que corre un comando del servidor."""
+def compuertas(cfg, db, servidor, pieza, presente, correr, todos=None, comprobar=None, limite=None, reloj=time.time):
+    """[(nombre, pasa, detalle)] en orden. El respaldo va casi al final: es la única que corre un comando del servidor.
+    Con `limite` (el cierre de la ventana y cuánto dura; sin él, `--presente`), la última es el cierre: se mira con la
+    hora de ese momento, y también antes del escaneo y del respaldo, que no se corren para algo que ya no entra."""
     c = pieza["candidata"]
     urgencia = _arreglo(c)
     clase = (c.get("plazo") or {}).get("clase", "")
@@ -183,6 +259,11 @@ def compuertas(cfg, db, servidor, pieza, presente, correr, todos=None, comprobar
         derivas = [x for x in pieza["servicios"] if estado.abierto(db, sello.incidente(servidor, x))]
         g.append(("sin deriva", not derivas, "corre lo sellado o no tiene sello" if not derivas else
                   "corre otra cosa que lo sellado: " + ", ".join(derivas)))
+    if limite is not None and all(ok for _, ok, _ in g):
+        cierre = _cierre(cfg, db, servidor, pieza, limite, reloj)
+        if not cierre[1]:
+            g.append(cierre)                        # ya no entra: ni el escaneo ni el respaldo cambian eso
+            return g
     if _urgente(c) and all(ok for _, ok, _ in g):
         ok, detalle = (comprobar(c["referencia"], _urgente(c)) if comprobar and c.get("referencia")
                        else (False, "no hay con qué escanear"))
@@ -190,6 +271,9 @@ def compuertas(cfg, db, servidor, pieza, presente, correr, todos=None, comprobar
     if all(ok for _, ok, _ in g):
         respaldo = accion(cfg, servidor, "respaldo_vigente", {}, correr)
         g.append(("respaldo", respaldo is True, "verificado" if respaldo else "no hay un respaldo vigente verificado"))
+    if limite is not None and all(ok for _, ok, _ in g):
+        # Otra vez, con la hora de ahora: el escaneo y el respaldo también llevan tiempo.
+        g.append(_cierre(cfg, db, servidor, pieza, limite, reloj))
     return g
 
 
@@ -733,6 +817,8 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
             mirar_sello()
             acta["motivo"] = "fuera de la ventana"
             return acta
+        # Con `--presente` no hay ventana, y tampoco su cierre.
+        limite = None if presente else _limite(cfg["ventana"] if ordinaria else cfg["ventana_urgente"], ahora, local)
         fecha = time.strftime("%Y-%m-%d", tm)
         if ordinaria:
             clave = fecha
@@ -786,18 +872,22 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                 paso["compuertas"] = [("una vez por pasada", False, "ya se intentó en esta pasada")]
                 continue
             vistas.add(c["id"])
-            if estado.ventana(db, clave)["aplicadas"] >= cfg["max_por_ventana"]:
-                paso["compuertas"] = [("tope de la ventana", False, f"ya se aplicaron {cfg['max_por_ventana']}")]
+            # El tope por cantidad es opcional (0.6.0-dev.4) y el reinicio no cuenta para él: lo que limita es el cierre.
+            tope = cfg["max_por_ventana"]
+            if tope is not None and not pieza.get("sistema") and estado.ventana(db, clave)["aplicadas"] >= tope:
+                paso["compuertas"] = [("tope de la ventana", False, f"ya se aplicaron {tope}")]
                 continue
             if pieza.get("sistema") and any(p["resultado"] not in ("aplicada", "bloqueada") for p in acta["pasos"]):
                 paso["compuertas"] = [("pasada sin fallas", False, "algo falló en esta pasada: no se reinicia encima")]
                 continue
-            paso["compuertas"] = compuertas(cfg, db, servidor["nombre"], pieza, presente, correr, todos, comprobar)
+            paso["compuertas"] = compuertas(cfg, db, servidor["nombre"], pieza, presente, correr, todos, comprobar,
+                                            limite, reloj)
             _seguimiento_en(db, servidor["nombre"], pieza, paso["compuertas"], fecha, reloj)
             if not all(ok for _, ok, _ in paso["compuertas"]):
                 continue
             urgencia = _arreglo(c)
-            estado.pasar(db, c["id"], "aplicando", "", int(reloj()))
+            inicio = int(reloj())
+            estado.pasar(db, c["id"], "aplicando", "", inicio)
             resultado, hechos, intento, vistos = "hecho", [], None, {}
             if pieza.get("sistema"):
                 resultado = _reiniciar(cfg, db, servidor, c, tomar, correr, reloj, dormir)
@@ -829,15 +919,18 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                                vistos) != "vuelto":
                         resultado = "roto"
             ahora = int(reloj())
+            if ahora >= inicio:
+                # Lo que tardó, seguido de punta a punta en esta pasada: con eso se estima el próximo de este tipo. Un
+                # reloj que volvió atrás no mide nada.
+                estado.anotar_duracion(db, servidor["nombre"], pieza["playbook"], _servicios_de(pieza), ahora - inicio,
+                                       resultado, ahora)
             if resultado == "hecho":
                 paso["resultado"] = "aplicada"
                 estado.pasar(db, c["id"], "cerrada", "aplicada por el vigía y verificada", ahora)
                 estado.estrenar(db, pieza["playbook"], c["id"], ahora)
                 estado.cerrar_incidente(db, f"estreno-{pieza['playbook']}", ahora)
-                if intento:
+                if intento:                         # el reinicio no tiene intento y no cuenta para el tope
                     estado.contar_una_vez(db, clave, intento, ahora)
-                else:
-                    estado.contar_aplicada(db, clave)
                 for prefijo in ("fallo", "plazo", "trabada"):
                     estado.cerrar_incidente(db, f"{prefijo}-{c['id']}", ahora)
                 if urgencia:

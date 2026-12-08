@@ -316,9 +316,11 @@ def _validar_parches(crudo):
         if not isinstance(mapa, dict) or set(mapa) - set(ACCIONES):
             raise ConfigError(f"acciones de {servidor}: acción desconocida")
         limpias[servidor] = {nombre: _plantilla(nombre, argv) for nombre, argv in mapa.items()}
-    tope = crudo.get("max_por_ventana", 3)
+    # Opcional desde 0.6.0-dev.4: sin declararlo no hay tope por cantidad; lo que limita es el cierre de la ventana.
+    tope = crudo.get("max_por_ventana")
     espera = crudo.get("espera_salud_s", 180)
-    if type(tope) is not int or not 1 <= tope <= 20 or type(espera) is not int or not 0 <= espera <= 3600:
+    if ((tope is not None and (type(tope) is not int or not 1 <= tope <= 20))
+            or type(espera) is not int or not 0 <= espera <= 3600):
         raise ConfigError("max_por_ventana o espera_salud_s inválido")
     urgente = crudo.get("ventana_urgente")
     if urgente is not None:
@@ -514,8 +516,25 @@ def _programas(lista, servidores, componentes):
     return limpios, comps
 
 
+# --- 0.6.0-dev.4: el límite por tiempo (CONTRATO §6). Cuánto se estima que tarda un intento de cada tipo cuando no hay
+# intentos anteriores en ese servidor: por servicio de compose en `imagen`, `datos` y `propia`; entero en `reinicio` y
+# `programa`. Estima de más: lo desconocido nunca estima de menos. ---
+_CLAVES |= {"duracion_s"}
+DURACION_S = {"imagen": 1200, "datos": 1800, "propia": 3600, "reinicio": 1800, "programa": 900}
+
+
+def _duracion(crudo):
+    dadas = crudo.get("duracion_s", {})
+    if (not isinstance(dadas, dict) or set(dadas) - set(PLAYBOOKS)
+            or not all(_entero(v, 60, 86400) for v in dadas.values())):
+        raise ConfigError("duracion_s: por tipo de acción (imagen, datos, propia, reinicio, programa), de 60 a 86400 "
+                          "segundos")
+    return {**DURACION_S, **dadas}
+
+
 def validar(crudo):
     cfg = _validar_parches(crudo)
+    cfg["duracion_s"] = _duracion(crudo)
     latido = crudo.get("latido")
     if latido is not None and not _comando(latido):
         raise ConfigError("latido es un comando en lista")

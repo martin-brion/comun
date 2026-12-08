@@ -1,6 +1,6 @@
 # Contrato de vigia
 
-Versión del contrato: 0.6.0-dev.3. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
+Versión del contrato: 0.6.0-dev.4. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
 
 ## 1. Reglas que no se negocian
 
@@ -251,8 +251,8 @@ aprobada por su batería, antes y después.
   archivo abierto que una versión anterior dejó con el nombre sin huella se retira también, si dice el texto de este
   incidente: ese nombre podía ser el de otro.
 - `<estado_dir>/latido.json`: la hora de la última corrida (`corrida`) y de la última pasada del ejecutor (`ejecutor`).
-- `<estado_dir>/vigia.sqlite3`: el estado, el diario, los incidentes, la cola de avisos (§7) y los escaneos de las
-  propuestas (valen un día). No se edita a mano. Una versión nueva suma sus tablas y columnas al abrirlo, sin perder lo
+- `<estado_dir>/vigia.sqlite3`: el estado, el diario, los incidentes, la cola de avisos (§7), los escaneos de las
+  propuestas (valen un día) y lo que tardó cada intento que el ejecutor siguió de punta a punta (§6). No se edita a mano. Una versión nueva suma sus tablas y columnas al abrirlo, sin perder lo
   que había, una sola vez aunque dos procesos lo abran a la vez. Un estado de 0.6.0-dev.2 o anterior, que guardaba el
   aviso en la fila del incidente y las noticias como incidentes, pasa a la cola: lo pendiente (un aviso, un cierre, una
   noticia) queda pendiente, y lo que ya salió queda como salido y no se vuelve a mandar. Su diario, sin el número de
@@ -325,8 +325,9 @@ sistema responde: cambiar de servicio de respaldo es cambiar los comandos de `ac
 
 Un intento, sus incidentes y el bloqueo del servidor se escriben antes de dar el intento por cerrado; escalar (candidata,
 incidente y bloqueo) y `resuelto` (incidente, bloqueo y candidata) son cada uno una sola transacción, y `resuelto` se
-puede repetir para completar uno que un corte dejó a medias. Lo resuelto tras un corte cuenta en el tope de su ventana y,
-si fue por urgencia, deja su noticia. El latido del ejecutor lo deja solo una pasada que terminó sin error.
+puede repetir para completar uno que un corte dejó a medias. Lo resuelto tras un corte cuenta en el tope de su ventana,
+si se declara, y, si fue por urgencia, deja su noticia. El latido del ejecutor lo deja solo una pasada que terminó sin
+error.
 
 Toda acción que recibe `{servicio}` puede recibir además `{proyecto}`, el proyecto de compose
 (`^[a-z0-9][a-z0-9_-]{0,62}$`). Si todas las acciones de servicio de un tipo lo usan, dos proyectos pueden tener un
@@ -377,19 +378,43 @@ pasa `verificar_programa`, quedó como estaba; si imprime otra, no verifica o no
 10. Arreglo comprobado, si la candidata entra antes de la maduración ordinaria (`anticipada`) o es urgente por un KEV:
    el escáner vuelve a revisar la versión propuesta (por su referencia con huella, sin usar el escaneo guardado) y ya no
    encuentra esas fallas. Sin un escáner para ese servidor (el local o el propio de una hoja), no pasa.
-11. Respaldo: `respaldo_vigente` salió con cero. Va última porque es la única que corre un comando del servidor.
+11. Respaldo: `respaldo_vigente` salió con cero. Va después de las demás porque es la única que corre un comando del
+    servidor; solo la sigue el cierre.
+12. Cierre de la ventana (0.6.0-dev.4): por lo que se estima que tarda, el intento termina antes de que cierre la ventana
+    en que está (su `hasta`). Se mira con la hora de ese momento y también antes de 10 y 11: si ya no entra, esos
+    comandos no se corren. Si lo estimado no entra ni en la ventana entera, frena en **largo de la ventana**, que solo
+    destraba una persona. Con `--presente` no hay ventana, y tampoco esta compuerta.
 
 El tipo `reinicio` cambia 5 a 7 por **arranque medible**: la foto dice cuándo arrancó el servidor. El tipo `programa`
 cambia 5 a 7 por **vuelta atrás**: la versión de hoy y la propuesta tienen forma de versión (§3). Ninguno de los dos
 pasa por la 9.
 
-Además: la ventana (o `--presente`), un servidor por día de ventana, el tope `max_por_ventana`, el archivo `PAUSA` y,
-para el reinicio, que nada haya fallado antes en la misma pasada (va último).
+Además: la ventana (o `--presente`), un servidor por día de ventana, el archivo `PAUSA`, el tope `max_por_ventana` si la
+instancia lo declara y, para el reinicio, que nada haya fallado antes en la misma pasada (va último).
+
+**Lo que limita una ventana es su cierre, no una cantidad (0.6.0-dev.4).** La pasada mira la ventana solo al empezar; lo
+que cuida que no siga después del cierre es la compuerta 12. Una candidata que no entra queda bloqueada y la pasada sigue
+con las demás: una más corta puede entrar.
+
+- **La estimación.** Lo que tardó el más lento de los últimos tres intentos del mismo tipo en ese servidor, más la mitad y
+  al menos cinco minutos. En `imagen`, `datos` y `propia` se cuenta por servicio y se multiplica por los servicios de la
+  candidata. Sin intentos anteriores, el valor de fábrica del tipo, que la instancia cambia con `duracion_s`: 1200 s
+  `imagen`, 1800 `datos` y 3600 `propia` (por servicio), 1800 `reinicio` y 900 `programa`. Si ninguno de esos intentos
+  llegó a aplicarse, no se sabe cuánto tarda uno entero y el de fábrica cuenta igual. Lo desconocido estima de más,
+  nunca de menos: ante la duda, no se empieza.
+- **Lo que se anota.** Lo que tardó un intento, desde que la candidata pasa a `aplicando` hasta que se sabe cómo quedó,
+  solo si el ejecutor lo siguió de punta a punta en una misma pasada. Uno que un corte interrumpió (también el reinicio
+  que corta al propio vigía) no se anota: no se sabe cuánto tardó. Con el reloj hacia atrás, tampoco. Un estado de una
+  versión anterior no tiene nada anotado: estima con los valores de fábrica.
+- **La hora del cierre.** La del servidor. Si en la ventana la hora del servidor salta, vale el cierre más temprano.
+- **El tope por cantidad.** `max_por_ventana` es opcional: sin declararlo no hay. Declarado, vale como antes para todo
+  menos el reinicio, que no cuenta para ningún tope por cantidad. El reinicio sigue yendo último, solo si la pasada salió
+  limpia, y también tiene que terminar antes del cierre.
 
 **Dos ventanas.** La ordinaria (`ventana`) toma todas las candidatas. La diaria (`ventana_urgente`, todos los días de
 fábrica) toma solo las de una clase `diaria` que ya pasarían (§3), en el servidor que ya la tomó ese día o, si no, en el
-que tiene la de plazo más corto. Cada una lleva su propio tope. Cada candidata que entró sin esperar la maduración
-ordinaria deja una noticia.
+que tiene la de plazo más corto. Cada una lleva su propio cierre y, si se declara, su propio tope. Cada candidata que
+entró sin esperar la maduración ordinaria deja una noticia.
 
 **Varios servicios con la misma imagen.** Se aplican de a uno. Si uno falla y quedó como estaba, los que ya habían
 cambiado vuelven también; con `datos` eso no se hace a ciegas: se escala. Una candidata se intenta una sola vez por pasada.
@@ -438,7 +463,7 @@ sale de nuevo tras la limpieza. Los recordatorios se calculan con una sola consu
 | `fallo-<candidata>` | una candidata no entró en dos intentos | la candidata se cierra o se descarta |
 | `plazo-<candidata>` | se venció el plazo de la candidata | la candidata se cierra; cambia la versión de la que parte (§3), o el plazo del reinicio, y el plazo nuevo no venció |
 | `estreno-<tipo>` | una candidata frena solo por el estreno | el tipo se estrena |
-| `trabada-<candidata>` | dos ventanas seguidas frena en la misma compuerta de persona (acciones, imagen fija, vuelta atrás, servicios, arranque medible) | pasa esa compuerta o la candidata se cierra |
+| `trabada-<candidata>` | dos ventanas seguidas frena en la misma compuerta de persona (acciones, imagen fija, vuelta atrás, servicios, arranque medible, largo de la ventana) | pasa esa compuerta o la candidata se cierra |
 | `respaldo:<servidor>` | dos ventanas seguidas sin respaldo vigente | `respaldo_vigente` vuelve a dar cero |
 | `sin-medir-<servidor>` | más de un día sin poder medir el servidor o listar sus contenedores | se lo vuelve a medir |
 | `escaner-<servidor>` | con escáner para ese servidor (el de la instancia o el suyo), más de un día sin resultado para alguna imagen | da resultado para todas |
