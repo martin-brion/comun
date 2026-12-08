@@ -1,19 +1,31 @@
 """Los parámetros de la instancia (`vigia.json`). Todo lo que nombra un servidor, una imagen propia o un horario vive acá,
 nunca en el código. Un archivo con una clave desconocida o un valor fuera de forma no arranca: no se adivina."""
+import datetime
 import json
 import re
 import string
 
 from . import versiones
 
-PLAZOS_H = {"kev_expuesto": 24, "alta_expuesta": 72, "alta_interna": 168, "ordinario": 720}
+# Las clases de plazo (0.6.0): cuánto plazo tiene una candidata, cuánto madura y en qué ventana entra, según lo que
+# arregla. `diaria` es `ventana_urgente`; sin ella, cae en la ordinaria.
+CLASES = {"kev_expuesto": {"plazo_h": 24, "maduracion_h": 0, "ventana": "diaria"},
+          "alta_expuesta": {"plazo_h": 72, "maduracion_h": 24, "ventana": "diaria"},
+          "alta_interna": {"plazo_h": 168, "maduracion_h": 72, "ventana": "diaria"},
+          "ordinario": {"plazo_h": 720, "maduracion_h": 168, "ventana": "ordinaria"}}
+PLAZOS_H = {k: v["plazo_h"] for k, v in CLASES.items()}
+_CLASE = {"plazo_h", "maduracion_h", "ventana"}
+AVISO_SOPORTE_DIAS = 90
 POR_DEFECTO = {"nivel": "nunca", "expuesto": False}
 _NOMBRE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _CLAVES = {"servidores", "propias", "componentes", "por_defecto", "maduracion_dias", "plazos_h", "fuentes", "escaner",
            "estado_dir", "registro_dir", "foto_vigencia_s", "ventana", "acciones", "playbooks", "max_por_ventana",
            "espera_salud_s", "aviso", "ventana_urgente", "espera_reinicio_s", "maquinas", "repos", "sistema_plazo_h",
            "pausa_max_dias"}
-_COMPONENTE = {"nivel", "expuesto", "linea", "base", "nota", "playbook"}
+_CLAVES |= {"clases", "aviso_soporte_dias"}                # 0.6.0, etapa 1
+_COMPONENTE = {"nivel", "expuesto", "linea", "base", "nota", "playbook", "rama", "soporte_hasta"}
+_RAMA_VERSION = re.compile(r"^\d{1,9}(\.\d{1,9}){0,3}$")
+_FECHA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Los tipos de acción que el ejecutor sabe hacer, y las acciones con nombre que cada uno le pide a la instancia.
 PLAYBOOKS = {"imagen": ("respaldo_vigente", "aplicar_imagen", "verificar", "volver_imagen"),
              "datos": ("respaldo_vigente", "respaldar_datos", "aplicar_imagen", "verificar", "restaurar_datos",
@@ -56,7 +68,23 @@ def _componente(nombre, c, base):
         raise ConfigError(f"componente {nombre}: base inválida")
     if "playbook" in r and r["playbook"] not in PLAYBOOKS:
         raise ConfigError(f"componente {nombre}: playbook desconocido")
+    _rama(nombre, r)
     return r
+
+
+def _rama(nombre, r):
+    """La rama de soporte declarada: el comienzo de la versión («1.4») y, si se da, hasta cuándo tiene soporte."""
+    if "rama" in r and (not isinstance(r["rama"], str) or not _RAMA_VERSION.fullmatch(r["rama"])):
+        raise ConfigError(f"componente {nombre}: rama es el comienzo de una versión, como «1.4»")
+    if "soporte_hasta" in r:
+        if "rama" not in r:
+            raise ConfigError(f"componente {nombre}: soporte_hasta va con su rama")
+        try:
+            if not isinstance(r["soporte_hasta"], str) or not _FECHA.fullmatch(r["soporte_hasta"]):
+                raise ValueError
+            datetime.date.fromisoformat(r["soporte_hasta"])
+        except ValueError:
+            raise ConfigError(f"componente {nombre}: soporte_hasta es una fecha AAAA-MM-DD") from None
 
 
 def _plantilla(nombre, argv):
@@ -127,6 +155,75 @@ def _repos(lista, servidores):
     return limpios
 
 
+def _clases(crudo):
+    """Las clases de plazo, sobre las de fábrica. `plazos_h` (el plazo de cada clase) y `maduracion_dias` (la maduración
+    de `ordinario`) siguen valiendo; si una de ellas y `clases` dicen distinto sobre lo mismo, no carga: no se adivina
+    cuál vale."""
+    dadas = crudo.get("clases", {})
+    if (not isinstance(dadas, dict) or set(dadas) - set(CLASES)
+            or not all(isinstance(c, dict) and not set(c) - _CLASE for c in dadas.values())):
+        raise ConfigError("clases: kev_expuesto, alta_expuesta, alta_interna u ordinario, cada una con plazo_h, "
+                          "maduracion_h o ventana")
+    plazos = crudo.get("plazos_h", {})
+    if not isinstance(plazos, dict) or set(plazos) - set(CLASES):
+        raise ConfigError("plazos_h inválido")
+    maduracion = crudo.get("maduracion_dias")
+    if maduracion is not None and (type(maduracion) is not int or not 0 <= maduracion <= 90):
+        raise ConfigError("maduracion_dias inválido")
+    clases = {}
+    for nombre, fabrica in CLASES.items():
+        vieja = {}
+        if nombre in plazos:
+            vieja["plazo_h"] = plazos[nombre]
+        if nombre == "ordinario" and maduracion is not None:
+            vieja["maduracion_h"] = maduracion * 24
+        c = {**fabrica, **vieja, **dadas.get(nombre, {})}
+        if type(c["plazo_h"]) is not int or c["plazo_h"] <= 0:
+            raise ConfigError(f"plazos_h o clases: el plazo de {nombre} es un entero de horas mayor que cero")
+        if type(c["maduracion_h"]) is not int or not 0 <= c["maduracion_h"] <= 90 * 24:
+            raise ConfigError(f"maduracion_dias o clases: la maduración de {nombre} es de 0 a 2160 horas")
+        if c["ventana"] not in ("diaria", "ordinaria"):
+            raise ConfigError(f"clases: la ventana de {nombre} es «diaria» u «ordinaria»")
+        for clave, valor in vieja.items():
+            if clave in dadas.get(nombre, {}) and dadas[nombre][clave] != valor:
+                raise ConfigError(f"clases.{nombre}.{clave} dice distinto que "
+                                  + ("plazos_h" if clave == "plazo_h" else "maduracion_dias"))
+        clases[nombre] = c
+    return clases
+
+
+def escaner_de(cfg, servidor):
+    """El comando del escáner de un servidor: el suyo propio (una hoja remota lo declara) o, si el vigía corre en él, el
+    de la instancia. None si no hay con qué escanearlo."""
+    if servidor.get("escaner"):
+        return servidor["escaner"]
+    return cfg["escaner"]["comando"] if servidor.get("lector", "local") == "local" else None
+
+
+def ventana_de(cfg, clase):
+    """La ventana en que entra una clase: `diaria` es `ventana_urgente`; sin ella, la ordinaria."""
+    if cfg["clases"][clase]["ventana"] == "diaria" and cfg["ventana_urgente"]:
+        return cfg["ventana_urgente"]
+    return cfg["ventana"]
+
+
+def periodo_h(ventana):
+    """La mayor distancia, en horas, entre dos días seguidos de una ventana (un solo día por semana: 168)."""
+    dias = sorted(set(ventana["dias"]))
+    return max([b - a for a, b in zip(dias, dias[1:])] + [dias[0] + 7 - dias[-1]]) * 24
+
+
+def incumplibles(cfg):
+    """Las clases cuya maduración más el período de su ventana no caben en su plazo: [(clase, horas que pide, plazo)].
+    Una clase sin ventana no se mide: el vigía no la aplica solo y su plazo es de una persona."""
+    fallan = []
+    for nombre, c in cfg["clases"].items():
+        ventana = ventana_de(cfg, nombre)
+        if ventana is not None and c["maduracion_h"] + periodo_h(ventana) > c["plazo_h"]:
+            fallan.append((nombre, c["maduracion_h"] + periodo_h(ventana), c["plazo_h"]))
+    return fallan
+
+
 def validar(crudo):
     if not isinstance(crudo, dict) or set(crudo) - _CLAVES:
         raise ConfigError("claves desconocidas en la configuración")
@@ -135,7 +232,8 @@ def validar(crudo):
         raise ConfigError("falta la lista de servidores")
     vistos = set()
     for s in servidores:
-        if not isinstance(s, dict) or set(s) - {"nombre", "lector"} or not _NOMBRE.fullmatch(str(s.get("nombre"))):
+        if (not isinstance(s, dict) or set(s) - {"nombre", "lector", "escaner"}
+                or not _NOMBRE.fullmatch(str(s.get("nombre")))):
             raise ConfigError("servidor inválido")
         if s["nombre"] in vistos:
             raise ConfigError("servidor repetido")
@@ -143,19 +241,21 @@ def validar(crudo):
         lector = s.get("lector", "local")
         if lector != "local" and not (isinstance(lector, list) and lector and all(isinstance(x, str) and x for x in lector)):
             raise ConfigError(f"servidor {s['nombre']}: lector es «local» o un comando en lista")
+        if "escaner" in s and not _comando(s["escaner"]):
+            raise ConfigError(f"servidor {s['nombre']}: escaner es un comando en lista")
     propias = crudo.get("propias", [])
     if not isinstance(propias, list) or not all(isinstance(p, str) and p for p in propias):
         raise ConfigError("propias es una lista de prefijos")
     base = _componente("por_defecto", crudo.get("por_defecto", {}), POR_DEFECTO)
+    if {"rama", "soporte_hasta"} & set(base):
+        raise ConfigError("por_defecto: rama y soporte_hasta son de un componente")
     componentes = crudo.get("componentes", {})
     if not isinstance(componentes, dict):
         raise ConfigError("componentes inválido")
-    plazos = {**PLAZOS_H, **crudo.get("plazos_h", {})}
-    if set(plazos) != set(PLAZOS_H) or not all(type(v) is int and v > 0 for v in plazos.values()):
-        raise ConfigError("plazos_h inválido")
-    maduracion = crudo.get("maduracion_dias", 7)
-    if type(maduracion) is not int or not 0 <= maduracion <= 90:
-        raise ConfigError("maduracion_dias inválido")
+    clases = _clases(crudo)
+    aviso_soporte = crudo.get("aviso_soporte_dias", AVISO_SOPORTE_DIAS)
+    if type(aviso_soporte) is not int or not 0 <= aviso_soporte <= 3650:
+        raise ConfigError("aviso_soporte_dias inválido")
     fuentes = {"docker_hub": True, "registros": [], "kev": True, "destinos": [], **crudo.get("fuentes", {})}
     if (set(fuentes) != {"docker_hub", "registros", "kev", "destinos"} or not isinstance(fuentes["registros"], list)
             or not isinstance(fuentes["destinos"], list) or not all(isinstance(d, str) for d in fuentes["destinos"])
@@ -217,10 +317,12 @@ def validar(crudo):
     aviso = crudo.get("aviso")
     if aviso is not None and not (isinstance(aviso, list) and aviso and all(isinstance(x, str) and x for x in aviso)):
         raise ConfigError("aviso es un comando en lista")
-    return {"servidores": [{"nombre": s["nombre"], "lector": s.get("lector", "local")} for s in servidores],
+    return {"servidores": [{"nombre": s["nombre"], "lector": s.get("lector", "local"), "escaner": s.get("escaner")}
+                           for s in servidores],
             "propias": list(propias), "por_defecto": base,
             "componentes": {k: _componente(k, v, base) for k, v in componentes.items()},
-            "maduracion_dias": maduracion, "plazos_h": plazos, "fuentes": fuentes, "escaner": escaner,
+            "clases": clases, "plazos_h": {k: c["plazo_h"] for k, c in clases.items()},
+            "aviso_soporte_dias": aviso_soporte, "fuentes": fuentes, "escaner": escaner,
             "estado_dir": crudo["estado_dir"], "registro_dir": crudo["registro_dir"], "foto_vigencia_s": vigencia,
             "ventana": ventana, "acciones": limpias, "playbooks": list(playbooks), "max_por_ventana": tope,
             "espera_salud_s": espera, "aviso": aviso, "ventana_urgente": urgente, "espera_reinicio_s": reinicio,

@@ -27,6 +27,19 @@ def _vulnerabilidades(v):
             + (f"; en KEV, sin arreglo: {', '.join(sin)}" if sin else ""))
 
 
+def _otra(o):
+    return f"{PASOS[o['salto']]}: {o['version']}" + (f" ({o['nota']})" if o.get("nota") else "")
+
+
+def _clase(c):
+    """Lo que dice la clase de una candidata: qué arregla de lo que corre."""
+    if not c.get("arreglo") or not c.get("plazo"):
+        return []
+    return [f"clase {c['plazo']['clase']}: la propuesta ya no tiene {len(c['arreglo'])} de las fallas altas de lo que "
+            "corre" + ("; madura por su clase, y el escáner lo vuelve a comprobar antes de aplicarla"
+                       if c.get("anticipada") else "")]
+
+
 def ficha(corrida):
     r = [f"# Vigía · {_cuando(corrida['ts'])}", "", "Observar no aplica nada: lo aplica el ejecutor, en su ventana.", ""]
     for s in corrida["servidores"]:
@@ -66,7 +79,8 @@ def ficha(corrida):
                  + ([(p.get("candidata") or {}).get("nota")] if (p.get("candidata") or {}).get("nota") else [])
                  + ([f"urgencia: {', '.join(p['candidata']['urgencia'])} con explotación conocida y arreglo; va por el "
                      "carril de urgencia"] if (p.get("candidata") or {}).get("urgencia") else [])
-                 + [f"hay además un paso de {PASOS[o['salto']]}: {o['version']}" for o in p["otras"]]]
+                 + _clase(p.get("candidata") or {})
+                 + [f"hay además un paso de {_otra(o)}" for o in p["otras"]]]
         if notas:
             r += ["", "### Notas", ""] + [f"- {_corta(p['pieza'])}: {n}" for p, n in notas]
         r += [""]
@@ -128,10 +142,14 @@ def resumen(corrida):
               f"{len(por.get('desconocido', []))} · propias: {len(por.get('propia', [])) + len(por.get('base renovada', []))}"]
         for p in atrasadas:
             c = p["candidata"]
-            extra = "".join(f"; además hay {PASOS[o['salto']]} {o['version']}" for o in p["otras"])
-            r += [f"  - {_corta(p['pieza'])}: {c['actual']} → {c['propuesta']} ({PASOS[c['salto']]}){extra}"]
+            extra = "".join(f"; además hay {PASOS[o['salto']]} {o['version']}" + (f" ({o['nota']})" if o.get("nota")
+                                                                                 else "") for o in p["otras"])
+            paso = PASOS[c["salto"]] + (f"; {c['nota']}" if c.get("rearmada") else "")
+            r += [f"  - {_corta(p['pieza'])}: {c['actual']} → {c['propuesta']} ({paso}){extra}"]
         for p in por.get("base renovada", []):
             r += [f"  - {_corta(p['pieza'])}: conviene reconstruirla, su imagen base se renovó"]
+        for p in por.get("fuera de rama", []):
+            r += [f"  - {_corta(p['pieza'])}: corre {p['actual']}, fuera de su rama declarada: no se propone nada"]
         for p in por.get("desconocido", []):
             r += [f"  - {_corta(p['pieza'])}: sin poder saber ({p['motivo']})"]
         for p in s["piezas"]:

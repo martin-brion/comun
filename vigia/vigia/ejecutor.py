@@ -104,23 +104,37 @@ def _servicios(pieza, todos=None, con_proyecto=False):
 
 
 def _arreglo(candidata):
-    """Los KEV por los que esta candidata va sin esperar la maduración, o una lista vacía."""
-    urgencia = candidata.get("urgencia") or []
-    return urgencia if candidata["compuerta_version"].startswith("espera:") else []
+    """Las fallas por las que esta candidata va sin esperar la maduración ordinaria (maduró por su clase), o una lista
+    vacía."""
+    return list(candidata.get("arreglo") or []) if candidata.get("anticipada") else []
 
 
 def _urgente(candidata):
-    """Los KEV por los que esta candidata es urgente, haya madurado o no: el arreglo se comprueba igual."""
-    return candidata.get("urgencia") or []
+    """Las fallas que el escáner tiene que volver a comprobar antes de aplicar: las de una candidata que no esperó la
+    maduración ordinaria y los KEV de una urgente, haya madurado o no."""
+    return list(candidata.get("arreglo") or []) if candidata.get("anticipada") or candidata.get("urgencia") else []
+
+
+def _lista(ids, tope=10):
+    return ", ".join(ids[:tope]) + (f" y {len(ids) - tope} más" if len(ids) > tope else "")
+
+
+def _diaria(cfg, candidata):
+    """¿Entra en la ventana diaria? Solo una candidata de una clase diaria que ya pasaría la compuerta de versión."""
+    clase = (candidata.get("plazo") or {}).get("clase")
+    return (cfg["ventana_urgente"] is not None and clase in cfg["clases"]
+            and cfg["clases"][clase]["ventana"] == "diaria" and candidata["compuerta_version"] == "pasaría")
 
 
 def compuertas(cfg, db, servidor, pieza, presente, correr, todos=None, comprobar=None):
     """[(nombre, pasa, detalle)] en orden. El respaldo va al final: es la única que corre un comando del servidor."""
     c = pieza["candidata"]
     urgencia = _arreglo(c)
-    g = [("versión", c["compuerta_version"] == "pasaría" or bool(urgencia),
+    clase = (c.get("plazo") or {}).get("clase", "")
+    g = [("versión", c["compuerta_version"] == "pasaría",
           c["compuerta_version"] if not urgencia else
-          f"urgencia: {', '.join(urgencia)} con explotación conocida; no espera la maduración")]
+          f"urgencia: {_lista(urgencia)} con explotación conocida; no espera la maduración" if c.get("urgencia") else
+          f"madura por su clase ({clase}): arregla {_lista(urgencia)}; no espera la maduración ordinaria")]
     playbook = pieza.get("playbook")
     habilitado = playbook in cfg["playbooks"]
     # Una propia solo con `propia` y el sistema solo con `reinicio`, y al revés: si no, se pondría a correr la imagen
@@ -434,7 +448,7 @@ def _recuperar_intento(cfg, db, it, servidor, tomar, reloj, correr):
         if d.get("sin_madurar"):
             estado.noticia(db, f"urgencia-{cid}-{it['n']}", "aplicada por urgencia",
                            f"En {it['servidor']} se aplicó por urgencia {d.get('pieza', '')} → {d.get('propuesta', '')}, "
-                           f"sin esperar la maduración, por {', '.join(d['sin_madurar'])}. Un corte la interrumpió y se "
+                           f"sin esperar la maduración ordinaria, por {_lista(d['sin_madurar'])}. Un corte la interrumpió y se "
                            "resolvió midiendo y verificando.", ahora)
         estado.cerrar_intento(db, it["n"], "hecho", ahora)
         return True
@@ -533,35 +547,39 @@ def _elegir(cfg, db, fecha):
     return min(con_acciones, key=lambda s: estado.ultima_ventana(db, s["nombre"]), default=None)
 
 
-def _urgentes(medido):
-    return [p for p in medido["piezas"] or [] if p.get("candidata") and p["candidata"].get("urgencia")]
+def _urgentes(cfg, medido):
+    """Las piezas con una candidata que entra en la ventana diaria."""
+    return [p for p in medido["piezas"] or [] if p.get("candidata") and _diaria(cfg, p["candidata"])]
 
 
 def _elegir_urgente(cfg, db, clave, observado, excluidos=()):
-    """En la ventana de urgencia: el servidor que ya la tomó hoy o, si no, el que tiene la urgencia de plazo más corto,
-    entre los que no esperan a una persona."""
+    """En la ventana diaria (de urgencia): el servidor que ya la tomó hoy o, si no, el que tiene la candidata diaria de
+    plazo más corto, entre los que no esperan a una persona."""
     hoy = estado.ventana(db, clave)
     medidos = {s["nombre"]: s for s in observado["servidores"] if s["estado"] == "ok" and s["piezas"] is not None}
     con_acciones = [s for s in cfg["servidores"] if cfg["acciones"].get(s["nombre"]) and s["nombre"] in medidos
                     and s["nombre"] not in excluidos]
     if hoy:
         return next((s for s in con_acciones if s["nombre"] == hoy["servidor"]), None)
-    candidatos = [(min(p["candidata"]["plazo"]["vence"] for p in _urgentes(medidos[s["nombre"]])), s["nombre"], s)
-                  for s in con_acciones if _urgentes(medidos[s["nombre"]])]
+    candidatos = [(min(p["candidata"]["plazo"]["vence"] for p in _urgentes(cfg, medidos[s["nombre"]])), s["nombre"], s)
+                  for s in con_acciones if _urgentes(cfg, medidos[s["nombre"]])]
     return min(candidatos)[2] if candidatos else None
 
 
 def _comprobador(cfg, servidor, escanear, kev):
-    """Escanea la versión propuesta y dice si ya no tiene los KEV por los que se apura. Solo con el escáner local."""
-    def comprobar(referencia, urgencia):
-        if servidor["lector"] != "local" or not cfg["escaner"]["comando"]:
-            return False, "el escáner corre en el propio servidor: no se puede comprobar el arreglo"
-        r = escanear(cfg["escaner"]["comando"], [referencia], kev, cfg["escaner"]["tope_s"]).get(referencia) or {}
-        if r.get("estado") != "ok":
+    """Vuelve a escanear la versión propuesta y dice si sigue sin las fallas que arregla. Con el escáner del servidor: el
+    local o el propio de una hoja."""
+    comando = _config.escaner_de(cfg, servidor)
+
+    def comprobar(referencia, fallas):
+        if not comando:
+            return False, "no hay un escáner para este servidor: no se puede comprobar el arreglo"
+        r = escanear(comando, [referencia], kev, cfg["escaner"]["tope_s"]).get(referencia) or {}
+        if r.get("estado") != "ok" or not isinstance(r.get("ids"), list):
             return False, "no se pudo escanear la versión propuesta: " + (r.get("motivo") or "sin resultado")
-        siguen = sorted(set(urgencia) & set(r.get("kev") or []))
-        return (not siguen, "la versión propuesta ya no tiene " + ", ".join(urgencia) if not siguen
-                else "la versión propuesta sigue con " + ", ".join(siguen))
+        siguen = sorted(set(fallas) & set(r["ids"]))
+        return (not siguen, "la versión propuesta ya no tiene " + _lista(sorted(fallas)) if not siguen
+                else "la versión propuesta sigue con " + _lista(siguen))
     return comprobar
 
 
@@ -621,7 +639,7 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
         todos = [s for p in medido["piezas"] for s in p["servicios"]]
         comprobar = _comprobador(cfg, servidor, escanear, observado.get("_kev") or set())
         candidatas = sorted((p for p in medido["piezas"] if p.get("candidata")
-                             and (ordinaria or p["candidata"].get("urgencia"))),
+                             and (ordinaria or _diaria(cfg, p["candidata"]))),
                             key=lambda p: (bool(p.get("sistema")), p["candidata"]["plazo"]["vence"], p["pieza"]))
         vistas = set()
         for pieza in candidatas:
@@ -681,11 +699,14 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                 for prefijo in ("fallo", "plazo", "trabada"):
                     estado.cerrar_incidente(db, f"{prefijo}-{c['id']}", ahora)
                 if urgencia:
+                    por = (f"por {_lista(urgencia)} (falla con explotación conocida, en algo que da a internet)"
+                           if c.get("urgencia") else
+                           f"por {len(urgencia)} fallas altas que arregla ({_lista(urgencia)}; clase "
+                           f"{c['plazo']['clase']})")
                     estado.noticia(db, f"urgencia-{c['id']}-{intento}", "aplicada por urgencia",
                                    f"En {servidor['nombre']} se aplicó {pieza['pieza']} {c['actual']} → {c['propuesta']} "
-                                   f"sin esperar la maduración, por {', '.join(urgencia)} (falla con explotación "
-                                   "conocida, en algo que da a internet). Verificada; el escáner comprobó que la versión "
-                                   "nueva ya no la tiene.", ahora)
+                                   f"sin esperar la maduración ordinaria, {por}. Verificada; el escáner comprobó que la "
+                                   "versión nueva ya no las tiene.", ahora)
                 _cerrar(db, intento, resultado, ahora)
             elif resultado == "vuelto":
                 fallas = sum(1 for e in estado.diario(db) if e["candidata"] == c["id"]

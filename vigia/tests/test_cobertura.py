@@ -1,10 +1,47 @@
 """Lo que suma 0.6.0: plazos que el vigía pueda cumplir, más arreglos al alcance, hojas con escáner, vigilancia
 continua y lo que corre fuera de los contenedores. Un caso por regla, que falla sin el cambio."""
-from vigia import corrida
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+
+from vigia import analisis, config, corrida, escaner, estado, fuentes
 
 import datos
-from datos import AHORA, H, H2, H3, tag
-from test_unico import DIA, VIEJA, Unico
+from datos import AHORA, H, H2, H3, H4, tag
+from test_ejecutor import ACCIONES
+from test_unico import DIA, KEV, PG, REINICIO, RECIENTE, VIEJA, Maquina, Unico
+
+ALTA = "CVE-2099-0002"
+REF16 = f"{PG}:16.16@{H2}"                   # la propuesta 16.16, fijada por huella
+APP = "docker.io/ejemplo/app"
+
+
+def informe(*fallas):
+    """La salida de un escáner de mentira con esas fallas: (identificador, severidad)."""
+    return {"Results": [{"Vulnerabilities": [{"VulnerabilityID": i, "Severity": s, "FixedVersion": "9"}
+                                             for i, s in fallas]}]}
+
+
+class Escaner:
+    """Un escáner de mentira. Lo que corre (un ID de imagen) tiene `corre`; cada propuesta (por su referencia con
+    huella), lo suyo; una propuesta que no está en el mapa no da resultado."""
+
+    def __init__(self, corre, propuestas=None):
+        self.corre, self.propuestas, self.llamadas = corre, dict(propuestas or {}), []
+
+    def __call__(self, comando, ids, cves, tope):
+        self.llamadas.append((list(comando or []), list(ids), tope))
+        salida = {}
+        for i in ids:
+            r = self.corre if i.startswith("sha256:") else self.propuestas.get(i)
+            salida[i] = escaner.resumir(r, cves) if r is not None else {"estado": "desconocido", "motivo": "sin resultado"}
+        return salida
+
+    def escaneada(self, referencia):
+        return sum(ids.count(referencia) for _, ids, _ in self.llamadas)
 
 
 class Herencia(Unico):
@@ -25,3 +62,389 @@ class Herencia(Unico):
         self.red.hub("library/postgres", [tag("16.17", VIEJA, H3), tag("16.16", VIEJA, H2), tag("16.15", VIEJA, H)])
         corrida.correr(self.cfg, AHORA + 5 * DIA, tomar=self.s.tomar, pedir=self.red)
         self.assertEqual(self.candidata("16.17")["detectada"], AHORA)
+
+
+class Cobertura(Unico):
+    """Corre 16.15 con escáner; la 16.16 se publicó el 14/01 (todavía no maduró como ordinaria: 21/01)."""
+
+    def setUp(self):
+        super().setUp()
+        self.red.hub("library/postgres", [tag("16.16", RECIENTE, H2), tag("16.15", VIEJA, H)])
+        self.cfg = self.config(escaner={"comando": ["e"]})
+
+    def correr(self, escanear, ahora=AHORA, cfg=None):
+        datos.kev(self.red)
+        return corrida.correr(cfg or self.cfg, ahora, tomar=self.s.tomar, pedir=self.red, escanear=escanear)
+
+    def pieza(self, r, nombre=PG):
+        return next(p for s in r["servidores"] for p in s["piezas"] if p["pieza"] == nombre)
+
+
+class ClasePorArreglo(Cobertura):
+    """A.2: la clase sale de lo que arregla la candidata, no de lo que tiene lo que corre."""
+
+    def test_la_propuesta_sin_esa_falla_alta_toma_la_clase_alta_y_madura_por_ella(self):
+        c = self.pieza(self.correr(Escaner(informe((ALTA, "HIGH")), {REF16: informe()})))["candidata"]
+        self.assertEqual((c["plazo"]["clase"], c["arreglo"]), ("alta_interna", [ALTA]))
+        self.assertEqual((c["madura"], c["compuerta_version"]), ("2027-01-17T00:00:00Z", "espera: madura el 2027-01-17"))
+
+    def test_la_propuesta_con_las_mismas_fallas_es_ordinaria(self):
+        c = self.pieza(self.correr(Escaner(informe((ALTA, "HIGH")), {REF16: informe((ALTA, "HIGH"))})))["candidata"]
+        self.assertEqual((c["plazo"]["clase"], c["plazo"]["vence"], c["arreglo"]),
+                         ("ordinario", "2027-02-14T08:00:00Z", []))
+
+    def test_la_propuesta_desconocida_toma_la_clase_de_lo_que_corre_sin_apurar_nada(self):
+        c = self.pieza(self.correr(Escaner(informe((ALTA, "HIGH")))))["candidata"]
+        self.assertEqual((c["plazo"]["clase"], c["arreglo"]), ("alta_interna", None))
+        self.assertEqual((c["madura"], c.get("anticipada")), ("2027-01-21T00:00:00Z", None))
+
+    def test_sin_fallas_altas_en_lo_que_corre_no_se_escanea_la_propuesta(self):
+        e = Escaner(informe(("CVE-2099-0300", "LOW")), {REF16: informe()})
+        c = self.pieza(self.correr(e))["candidata"]
+        self.assertEqual((c["plazo"]["clase"], e.escaneada(REF16)), ("ordinario", 0))
+
+
+class KevPorArreglo(Cobertura):
+    """A.2: `kev_expuesto` solo si la propuesta deja de tener un KEV con arreglo de lo que corre."""
+
+    def setUp(self):
+        super().setUp()
+        self.red.respuestas[fuentes.KEV] = (200, {}, json.dumps({"vulnerabilities": [{"cveID": KEV}]}).encode())
+        self.cfg = self.config(componentes={PG: {"nivel": "patch", "playbook": "imagen", "expuesto": True}},
+                               escaner={"comando": ["e"]})
+        self.corre = informe((KEV, "CRITICAL"), (ALTA, "HIGH"))
+
+    def test_si_deja_de_tener_el_kev_es_urgente_y_no_espera(self):
+        c = self.pieza(self.correr(Escaner(self.corre, {REF16: informe((ALTA, "HIGH"))})))["candidata"]
+        self.assertEqual((c["plazo"]["clase"], c["urgencia"], c["compuerta_version"], c["anticipada"]),
+                         ("kev_expuesto", [KEV], "pasaría", True))
+
+    def test_si_sigue_con_el_kev_no_es_urgente_y_se_avisa_que_no_hay_imagen_que_lo_arregle(self):
+        e = Escaner(self.corre, {REF16: informe((KEV, "CRITICAL"))})
+        c = self.pieza(self.correr(e))["candidata"]
+        self.assertEqual((c["plazo"]["clase"], c.get("urgencia")), ("alta_expuesta", None))
+        self.correr(e, AHORA + 25 * 3600)
+        self.assertIn("falla explotada sin imagen nueva", self.incidentes().values())
+
+
+class EscaneoDeLaPropuesta(Cobertura):
+    """A.2: el escaneo de una huella vale un día, se guarda en el estado y entra en el tope del escáner."""
+
+    def test_un_escaneo_de_una_huella_vale_un_dia(self):
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        for horas in (0, 23, 25):
+            self.correr(e, AHORA + horas * 3600)
+        self.assertEqual(e.escaneada(REF16), 2)
+
+    def test_un_estado_viejo_suma_la_tabla_sin_perder_nada(self):
+        os.makedirs(self.cfg["estado_dir"], exist_ok=True)
+        viejo = sqlite3.connect(os.path.join(self.cfg["estado_dir"], "vigia.sqlite3"))
+        viejo.executescript(estado._ESQUEMA.split("CREATE TABLE IF NOT EXISTS escaneos")[0])
+        viejo.execute("INSERT INTO marcas (clave, desde) VALUES ('vieja', 1)")
+        viejo.commit()
+        viejo.close()
+        db = self.db()
+        self.assertEqual(estado.marcas_con(db, "vieja"), {"": 1})
+        estado.guardar_escaneo(db, H2, {"estado": "ok", "ids": []}, AHORA)
+        self.assertEqual(estado.escaneo(db, H2, AHORA + 60), {"estado": "ok", "ids": []})
+        self.assertIsNone(estado.escaneo(db, H2, AHORA + DIA))
+
+    def reloj(self, *tiempos):
+        tiempos = list(tiempos)
+        return lambda: tiempos.pop(0) if len(tiempos) > 1 else tiempos[0]
+
+    def test_la_propuesta_entra_en_lo_que_queda_del_tope(self):
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        with mock.patch.object(corrida, "_reloj", self.reloj(0, 2600)):     # lo que corre se llevó 2600 de 2700 s
+            self.correr(e)
+        self.assertEqual([t for _, _, t in e.llamadas], [2700, 100])
+
+    def test_sin_tiempo_la_propuesta_queda_desconocida(self):
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        with mock.patch.object(corrida, "_reloj", self.reloj(0, 2700)):
+            c = self.pieza(self.correr(e))["candidata"]
+        self.assertEqual((len(e.llamadas), c["arreglo"], c["plazo"]["clase"]), (1, None, "alta_interna"))
+
+
+class Clases(unittest.TestCase):
+    """A.3: cada clase con su plazo, su maduración y su ventana; las claves viejas siguen valiendo."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def validar(self, **cambios):
+        return config.validar(datos.config(self.tmp.name, **cambios))
+
+    def test_de_fabrica(self):
+        self.assertEqual({k: (c["plazo_h"], c["maduracion_h"], c["ventana"]) for k, c in self.validar()["clases"].items()},
+                         {"kev_expuesto": (24, 0, "diaria"), "alta_expuesta": (72, 24, "diaria"),
+                          "alta_interna": (168, 72, "diaria"), "ordinario": (720, 168, "ordinaria")})
+
+    def test_las_claves_viejas_siguen_valiendo(self):
+        cfg = self.validar(plazos_h={"alta_interna": 96}, maduracion_dias=3)
+        self.assertEqual((cfg["clases"]["alta_interna"]["plazo_h"], cfg["clases"]["ordinario"]["maduracion_h"]), (96, 72))
+        cfg = self.validar(plazos_h={"alta_interna": 96}, clases={"alta_interna": {"plazo_h": 96, "maduracion_h": 48}})
+        self.assertEqual(cfg["clases"]["alta_interna"]["maduracion_h"], 48)
+
+    def test_si_una_clave_vieja_y_clases_dicen_distinto_no_carga(self):
+        for cambios in ({"plazos_h": {"alta_interna": 96}, "clases": {"alta_interna": {"plazo_h": 100}}},
+                        {"maduracion_dias": 3, "clases": {"ordinario": {"maduracion_h": 100}}},
+                        {"clases": {"otra": {"plazo_h": 1}}}, {"clases": {"ordinario": {"ventana": "semanal"}}},
+                        {"clases": {"ordinario": {"plazo_h": 0}}}, {"clases": {"ordinario": {"sorpresa": 1}}},
+                        {"clases": {"alta_interna": {"maduracion_h": -1}}}):
+            with self.assertRaises(config.ConfigError, msg=cambios):
+                self.validar(**cambios)
+
+    def test_una_clase_diaria_sin_ventana_diaria_cae_en_la_ordinaria(self):
+        ventana = {"dias": [1], "desde": "02:00", "hasta": "05:00"}
+        self.assertEqual(config.ventana_de(self.validar(ventana=ventana), "alta_interna"), ventana)
+        cfg = self.validar(ventana=ventana, ventana_urgente={"desde": "03:00", "hasta": "04:00"})
+        self.assertEqual((config.ventana_de(cfg, "alta_interna")["desde"], config.ventana_de(cfg, "ordinario")),
+                         ("03:00", ventana))
+
+    def test_las_fechas_de_cada_clase(self):
+        """Publicada el 14/01 a las 00:00 y detectada el 15/01 a las 08:00: cuándo madura, si pasaría, cuándo vence y
+        en qué ventana entra."""
+        cfg = self.validar()
+        esperado = {
+            "kev_expuesto": ("2027-01-14T00:00:00Z", "pasaría", "2027-01-16T08:00:00Z", "diaria"),
+            "alta_expuesta": ("2027-01-15T00:00:00Z", "pasaría", "2027-01-18T08:00:00Z", "diaria"),
+            "alta_interna": ("2027-01-17T00:00:00Z", "espera: madura el 2027-01-17", "2027-01-22T08:00:00Z", "diaria"),
+            "ordinario": ("2027-01-21T00:00:00Z", "espera: madura el 2027-01-21", "2027-02-14T08:00:00Z", "ordinaria")}
+        for clase, fechas in esperado.items():
+            c = {"publicada": RECIENTE, "compuerta_version": "espera: madura el 2027-01-21", "expuesto": True}
+            analisis.madurar(cfg, c, clase, AHORA)
+            self.assertEqual((c["madura"], c["compuerta_version"], analisis.plazo(cfg, c, None, AHORA, clase)["vence"],
+                              cfg["clases"][clase]["ventana"]), fechas, clase)
+
+    def test_sin_fecha_de_publicacion_solo_pasa_la_de_maduracion_cero(self):
+        cfg = self.validar()
+        for clase, compuerta in (("kev_expuesto", "pasaría"), ("alta_expuesta", "espera: sin fecha de publicación")):
+            c = {"publicada": None, "compuerta_version": "espera: sin fecha de publicación"}
+            analisis.madurar(cfg, c, clase, AHORA)
+            self.assertEqual(c["compuerta_version"], compuerta)
+
+
+class VentanaDiaria(Cobertura):
+    """A.3: en la ventana diaria entra solo lo de una clase diaria que ya pasaría, con el arreglo comprobado de nuevo."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = self.config(escaner={"comando": ["e"]}, ventana_urgente={"desde": "07:00", "hasta": "09:00"})
+        estado.estrenar(self.db(), "imagen", "antes", AHORA)
+        self.ahora = AHORA + 2 * DIA        # domingo 08:00: la 16.16 maduró como alta interna (72 h), no como ordinaria
+
+    def test_una_alta_arreglada_entra_en_la_diaria_comprobada_y_deja_noticia(self):
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        acta = self.aplicar(escanear=e)
+        (paso,) = acta["pasos"]
+        self.assertEqual((acta["ventana"], paso["resultado"]), ("urgencia", "aplicada"))
+        self.assertIn(("arreglo comprobado", True), [(n, ok) for n, ok, _ in paso["compuertas"]])
+        self.assertEqual(e.escaneada(REF16), 2)                     # en la corrida y otra vez antes de aplicar
+        (aviso,) = [a for a in acta["avisos"] if "urgencia" in a]
+        with open(aviso, encoding="utf-8") as f:
+            self.assertIn(ALTA, f.read())
+
+    def test_si_al_volver_a_mirarla_tiene_la_falla_no_aplica(self):
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        self.correr(e, self.ahora - 3600)                           # la corrida de la noche la vio arreglada
+        e.propuestas[REF16] = informe((ALTA, "HIGH"))
+        (paso,) = self.aplicar(escanear=e)["pasos"]
+        self.assertEqual([n for n, ok, _ in paso["compuertas"] if not ok], ["arreglo comprobado"])
+        self.assertEqual(self.s.servicios["db"], f"postgres:16.15@{H}")
+
+    def test_una_ordinaria_no_entra_en_la_diaria(self):
+        acta = self.aplicar(escanear=Escaner(informe((ALTA, "HIGH")), {REF16: informe((ALTA, "HIGH"))}))
+        self.assertEqual((acta["motivo"], acta["pasos"]), ("ventana de urgencia: no hay nada urgente", []))
+
+    def test_antes_de_madurar_por_su_clase_no_entra(self):
+        self.ahora = AHORA + DIA                                     # sábado 08:00: madura el domingo a las 00:00
+        acta = self.aplicar(escanear=Escaner(informe((ALTA, "HIGH")), {REF16: informe()}))
+        self.assertEqual(acta["motivo"], "ventana de urgencia: no hay nada urgente")
+
+    def test_el_reinicio_pedido_entra_en_la_diaria_sin_maduracion(self):
+        cfg = self.config(componentes={"sistema": {"nivel": "patch", "playbook": "reinicio"}},
+                          playbooks=["imagen", "reinicio"], acciones={"principal": REINICIO},
+                          ventana_urgente={"desde": "07:00", "hasta": "09:00"})
+        estado.estrenar(self.db(), "reinicio", "antes", AHORA)
+        self.s.pide_reinicio = True
+        acta = self.aplicar(cfg=cfg)
+        (paso,) = acta["pasos"]
+        self.assertEqual((acta["ventana"], paso["pieza"], paso["resultado"]), ("urgencia", "sistema", "aplicada"))
+
+
+class Incumplibles(Cobertura):
+    """A.4: una configuración que no puede cumplir sus plazos lo avisa, y carga igual."""
+
+    def test_sin_ventana_diaria_los_plazos_cortos_no_se_pueden_cumplir(self):
+        self.cfg = self.config(ventana_urgente=None)                 # solo la ordinaria, una vez por semana
+        self.correr(lambda *a: {})
+        (i,) = [x for x in estado.incidentes(self.db()) if x["id"] == "plazos-incumplibles"]
+        for falla in ("kev_expuesto pide 168 h", "alta_expuesta pide 192 h", "alta_interna pide 240 h"):
+            self.assertIn(falla, i["texto"])
+        self.assertNotIn("ordinario pide", i["texto"])
+        self.cfg = self.config()                                     # con la ventana diaria
+        self.correr(lambda *a: {}, AHORA + 60)
+        self.assertNotIn("plazos-incumplibles", self.incidentes())
+
+    def test_el_periodo_es_la_mayor_distancia_entre_dos_dias_de_la_ventana(self):
+        for dias, horas in (([1], 168), ([0, 3], 96), ([1, 4], 96), (list(range(7)), 24), ([0, 5], 120)):
+            self.assertEqual(config.periodo_h({"dias": dias}), horas, dias)
+
+
+class Rearmada(Cobertura):
+    """B.1: la misma versión, rearmada sobre su sistema base al día."""
+    REARMADA = f"{PG}:16.15@{H4}"
+
+    def setUp(self):
+        super().setUp()
+        # La 16.15 publicada apunta hoy a otra huella que la que corre: el proyecto la rearmó. No hay otra versión.
+        self.red.hub("library/postgres", [tag("16.15", RECIENTE, H4)])
+        self.corre = informe((ALTA, "HIGH"))
+
+    def test_si_arregla_una_falla_alta_es_la_candidata(self):
+        p = self.pieza(self.correr(Escaner(self.corre, {self.REARMADA: informe()})))
+        c = p["candidata"]
+        self.assertEqual((p["estado"], c["actual"], c["propuesta"], c["salto"], c["referencia"], c["anterior"]),
+                         ("atrasada", "16.15", "16.15", "patch", self.REARMADA, f"postgres:16.15@{H}"))
+        self.assertEqual((c["nota"], c["plazo"]["clase"], c["madura"]),
+                         ("misma versión, rearmada el 2027-01-14", "alta_interna", "2027-01-17T00:00:00Z"))
+
+    def test_sin_prueba_de_arreglo_solo_se_informa(self):
+        p = self.pieza(self.correr(Escaner(self.corre, {self.REARMADA: informe((ALTA, "HIGH"))})))
+        self.assertEqual((p["estado"], p["candidata"]), ("al día", None))
+        self.assertIn("misma versión, rearmada el 2027-01-14: no se propone, no arregla fallas altas de la que corre",
+                      p["notas"])
+
+    def test_si_la_otra_candidata_queda_fuera_de_la_politica_la_reemplaza(self):
+        self.red.hub("library/postgres", [tag("17.0", VIEJA, H3), tag("16.15", RECIENTE, H4)])
+        p = self.pieza(self.correr(Escaner(self.corre, {self.REARMADA: informe()})))
+        self.assertEqual((p["candidata"]["propuesta"], p["otras"][0]),
+                         ("16.15", {"version": "17.0", "salto": "mayor", "nota": "fuera: salto mayor"}))
+
+    def test_si_hay_otra_candidata_dentro_de_la_politica_no_se_mira(self):
+        self.red.hub("library/postgres", [tag("16.16", VIEJA, H2), tag("16.15", RECIENTE, H4)])
+        e = Escaner(self.corre, {self.REARMADA: informe(), REF16: informe()})
+        p = self.pieza(self.correr(e))
+        self.assertEqual((p["candidata"]["propuesta"], e.escaneada(self.REARMADA)), ("16.16", 0))
+
+    def test_el_ejecutor_la_aplica_y_se_cierra_por_su_huella(self):
+        self.red.hub("library/postgres", [tag("16.15", VIEJA, H4)])
+        acta = self.aplicar(presente=True, escanear=Escaner(self.corre, {self.REARMADA: informe()}))
+        self.assertEqual((acta["pasos"][0]["resultado"], self.s.servicios["db"]), ("aplicada", self.REARMADA))
+        p = self.pieza(self.correr(Escaner(informe()), self.ahora + 60))
+        self.assertEqual((p["estado"], p["candidata"]), ("al día", None))
+
+    def test_el_observador_la_cierra_cuando_corre_la_huella_nueva(self):
+        self.correr(Escaner(self.corre, {self.REARMADA: informe()}))
+        self.s.servicios["db"] = self.REARMADA                       # otro la aplicó
+        self.correr(Escaner(informe()), AHORA + 60)
+        fila = self.candidata("16.15")
+        self.assertEqual((fila["estado"], fila["motivo"]), ("cerrada", "la pieza corre la versión rearmada"))
+
+    def test_sin_poder_comprobarla_hoy_lo_abierto_queda_como_esta(self):
+        self.correr(Escaner(self.corre, {self.REARMADA: informe()}))
+        self.correr(Escaner(self.corre), AHORA + 25 * 3600)          # el escaneo guardado venció y hoy no da resultado
+        self.assertEqual(self.candidata("16.15")["estado"], "detectada")
+
+
+class Rama(Cobertura):
+    """B.2: una rama de soporte declarada, con su fin de soporte."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = Maquina({"app": f"ejemplo/app:1.4.2@{H}"})
+        self.red.hub("ejemplo/app", [tag("1.5.0", VIEJA, H3), tag("1.4.2", VIEJA, H)])
+        self.cfg = self.rama()
+
+    def rama(self, **componente):
+        return self.config(componentes={APP: {"nivel": "minor", "playbook": "imagen", "rama": "1.4", **componente}})
+
+    def test_una_version_fuera_de_la_rama_no_es_candidata_ni_abre_plazo(self):
+        p = self.pieza(self.correr(lambda *a: {}), APP)
+        self.assertEqual((p["estado"], p["candidata"], p["otras"]),
+                         ("al día", None, [{"version": "1.5.0", "salto": "minor", "nota": "fuera de la rama"}]))
+        self.assertEqual(self.db().execute("SELECT COUNT(*) FROM candidatas").fetchone()[0], 0)
+
+    def test_dentro_de_la_rama_propone_lo_suyo(self):
+        self.red.hub("ejemplo/app", [tag("1.5.0", VIEJA, H3), tag("1.4.3", VIEJA, H2), tag("1.4.2", VIEJA, H)])
+        p = self.pieza(self.correr(lambda *a: {}), APP)
+        self.assertEqual((p["candidata"]["propuesta"], p["otras"]),
+                         ("1.4.3", [{"version": "1.5.0", "salto": "minor", "nota": "fuera de la rama"}]))
+
+    def test_una_pieza_que_corre_fuera_de_su_rama_no_propone_nada(self):
+        self.cfg = self.config(componentes={APP: {"nivel": "minor", "playbook": "imagen"}})
+        self.correr(lambda *a: {})
+        self.assertEqual(self.candidata("1.5.0")["estado"], "detectada")
+        self.cfg = self.rama(rama="1.3")
+        p = self.pieza(self.correr(lambda *a: {}, AHORA + 60), APP)
+        self.assertEqual((p["estado"], p["candidata"]), ("fuera de rama", None))
+        self.assertEqual(self.candidata("1.5.0")["estado"], "descartada")
+
+    def test_cerca_del_fin_de_soporte_pide_decidir_y_se_cierra_al_cambiar_la_fecha(self):
+        incidente = f"soporte-principal-{APP}"
+        self.cfg = self.rama(soporte_hasta="2027-03-01")             # faltan 45 días: menos que los 90 de fábrica
+        self.correr(lambda *a: {})
+        self.assertEqual(self.incidentes().get(incidente), "fin de soporte")
+        self.cfg = self.rama(soporte_hasta="2028-03-01")
+        self.correr(lambda *a: {}, AHORA + 60)
+        self.assertNotIn(incidente, self.incidentes())
+
+    def test_el_aviso_empieza_aviso_soporte_dias_antes(self):
+        self.cfg = self.config(componentes={APP: {"nivel": "minor", "rama": "1.4", "soporte_hasta": "2027-03-01"}},
+                               aviso_soporte_dias=30)
+        self.correr(lambda *a: {})
+        self.assertEqual(self.incidentes(), {})
+
+    def test_se_cierra_cuando_la_pieza_deja_de_correr(self):
+        self.cfg = self.rama(soporte_hasta="2027-03-01")
+        self.correr(lambda *a: {})
+        self.s = Maquina({"db": f"postgres:16.15@{H}"})
+        self.correr(lambda *a: {}, AHORA + 60)
+        self.assertEqual(self.incidentes(), {})
+
+    def test_rama_y_soporte_fuera_de_forma_no_cargan(self):
+        for componente in ({"rama": "uno"}, {"rama": 1.4}, {"soporte_hasta": "2027-03-01"},
+                           {"rama": "1.4", "soporte_hasta": "01/03/2027"}, {"rama": "1.4", "soporte_hasta": "2027-02-30"}):
+            with self.assertRaises(config.ConfigError, msg=componente):
+                self.config(componentes={APP: componente})
+        with self.assertRaises(config.ConfigError):
+            self.config(por_defecto={"rama": "1"})
+
+
+class Hoja(Cobertura):
+    """C: una hoja remota con su propio escáner tiene vulnerabilidades, clases, urgencia y el arreglo comprobado."""
+    PROPIO = ["leer", "hoja", "escanear"]
+
+    def hoja(self, **servidor):
+        return self.config(servidores=[dict(nombre="hoja", lector=["leer", "hoja"], **servidor)],
+                           acciones={"hoja": ACCIONES}, escaner={"comando": ["e"]},
+                           ventana_urgente={"desde": "07:00", "hasta": "09:00"})
+
+    def test_con_su_escaner_tiene_vulnerabilidades_y_clase(self):
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        p = self.pieza(self.correr(e, cfg=self.hoja(escaner=self.PROPIO)))
+        self.assertEqual((p["vulnerabilidades"]["estado"], p["candidata"]["plazo"]["clase"]), ("ok", "alta_interna"))
+        self.assertEqual({tuple(c) for c, _, _ in e.llamadas}, {tuple(self.PROPIO)})
+
+    def test_sin_su_escaner_queda_como_hoy(self):
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        p = self.pieza(self.correr(e, cfg=self.hoja()))
+        self.assertEqual((p["vulnerabilidades"]["motivo"], e.llamadas), ("el escáner corre en el propio servidor", []))
+
+    def test_el_arreglo_comprobado_usa_el_escaner_de_la_hoja(self):
+        estado.estrenar(self.db(), "imagen", "antes", AHORA)
+        self.ahora = AHORA + 2 * DIA
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        acta = self.aplicar(cfg=self.hoja(escaner=self.PROPIO), escanear=e)
+        self.assertEqual((acta["servidor"], acta["pasos"][0]["resultado"]), ("hoja", "aplicada"))
+        self.assertEqual(e.llamadas[-1][:2], (self.PROPIO, [REF16]))
+
+    def test_su_escaner_es_un_comando_en_lista(self):
+        with self.assertRaises(config.ConfigError):
+            self.hoja(escaner="leer hoja escanear")
+
+
+if __name__ == "__main__":
+    unittest.main()

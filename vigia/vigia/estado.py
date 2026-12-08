@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS marcas (clave TEXT PRIMARY KEY, desde INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS intentos (
   n INTEGER PRIMARY KEY AUTOINCREMENT, candidata TEXT NOT NULL, servidor TEXT NOT NULL, datos TEXT NOT NULL,
   abierto INTEGER NOT NULL, resultado TEXT, cerrado INTEGER);
+CREATE TABLE IF NOT EXISTS escaneos (huella TEXT PRIMARY KEY, ts INTEGER NOT NULL, resumen TEXT NOT NULL);
 """
+ESCANEO_S = 24 * 3600              # un escaneo de una huella vale un día: después se vuelve a mirar
 # Columnas que se sumaron después: un estado de una versión anterior se completa al abrirlo, sin perder nada.
 _AGREGADAS = {"incidentes": (("tipo", "TEXT NOT NULL DEFAULT 'incidente'"), ("cierre_avisado", "INTEGER"))}
 
@@ -96,17 +98,27 @@ def registrar(db, servidor, piezas, ahora):
                            "actual = ?, datos = ? WHERE id = ?",
                            (previa or ahora, ahora, c["actual"], json.dumps(c, sort_keys=True), c["id"]))
                 cambios["nuevas"].append(c["id"])
-        abiertas = db.execute("SELECT id, pieza, propuesta FROM candidatas WHERE servidor = ? AND estado IN (?,?,?)",
-                              (servidor,) + ABIERTOS).fetchall()
+        abiertas = db.execute("SELECT id, pieza, propuesta, datos FROM candidatas WHERE servidor = ? AND estado IN "
+                              "(?,?,?)", (servidor,) + ABIERTOS).fetchall()
         corriendo = {p["pieza"] for p in piezas}
         for fila in abiertas:
             if fila["id"] in vigentes:
                 continue
             lista = medidas.get(fila["pieza"])
+            guardada = json.loads(fila["datos"] or "{}")
             if lista is None or fila["pieza"] in sin_medir:
                 if fila["pieza"] in corriendo:
                     continue                                   # corre, pero hoy no se pudo medir: queda como está
                 estado, motivo = "descartada", "la pieza ya no corre en el servidor"
+            elif guardada.get("rearmada") and all(guardada.get("indice") in m.get("huellas", ()) for m in lista):
+                # La misma versión, rearmada: lo que la cierra es la huella nueva, no el nombre de la versión.
+                estado, motivo = "cerrada", "la pieza corre la versión rearmada"
+            elif guardada.get("rearmada") and any(m.get("retiene") for m in lista):
+                continue                                   # hoy no se pudo comprobar si sigue: queda como está
+            elif guardada.get("rearmada") and not any(m.get("candidata") for m in lista):
+                estado, motivo = "descartada", "la versión rearmada ya no se propone"
+            elif all(m["estado"] == "fuera de rama" for m in lista):
+                estado, motivo = "descartada", "la pieza corre fuera de su rama declarada"
             elif any(m.get("candidata") for m in lista):
                 otra = next(m for m in lista if m.get("candidata"))
                 estado, motivo = "descartada", f"la reemplazó {otra['candidata']['propuesta']}"
@@ -400,6 +412,22 @@ def desde(db, clave, activa, ahora):
             return None
         db.execute("INSERT OR IGNORE INTO marcas (clave, desde) VALUES (?,?)", (clave, ahora))
         return db.execute("SELECT desde FROM marcas WHERE clave = ?", (clave,)).fetchone()["desde"]
+
+
+def escaneo(db, huella, ahora):
+    """El escaneo guardado de una imagen fijada por huella, si tiene menos de un día; si no, None."""
+    f = db.execute("SELECT ts, resumen FROM escaneos WHERE huella = ?", (huella,)).fetchone()
+    if f is None or not 0 <= ahora - f["ts"] < ESCANEO_S:
+        return None
+    return json.loads(f["resumen"])
+
+
+def guardar_escaneo(db, huella, resumen, ahora):
+    """Guarda un escaneo que dio resultado (uno desconocido no se guarda: se vuelve a intentar) y borra los vencidos."""
+    with db:
+        db.execute("DELETE FROM escaneos WHERE ts <= ?", (ahora - ESCANEO_S,))
+        db.execute("INSERT OR REPLACE INTO escaneos (huella, ts, resumen) VALUES (?,?,?)",
+                   (huella, ahora, json.dumps(resumen, sort_keys=True)))
 
 
 def anotar_corrida(db, ahora, resumen):

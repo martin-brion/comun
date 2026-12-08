@@ -178,7 +178,14 @@ def _pieza(cfg, servidor, ref, texto, imagen, imagen_id, contenedores, consultar
         r["candidata"]["compuerta_version"] = "fuera: no se sabe qué versión corre; no se puede medir el salto"
         return r
     r["actual"] = actual.texto
-    mejores = {}
+    r["huellas"] = sorted(locales)
+    rama = _rama(comp)
+    if rama is not None and actual.numeros[:len(rama)] != rama:
+        # Corre fuera de la rama que la configuración declara: no se sabe hacia dónde ir, así que no se propone nada.
+        r["estado"] = "fuera de rama"
+        r["notas"].append(f"corre {actual.texto}, fuera de su rama declarada ({comp['rama']}): no se propone nada")
+        return r
+    mejores, fuera_rama = {}, {}
     for e in etiquetas:
         o = V.etiqueta(e["nombre"])
         if o is None or o.previa or not V.misma_familia(actual, o) or o.clave <= actual.clave:
@@ -186,8 +193,14 @@ def _pieza(cfg, servidor, ref, texto, imagen, imagen_id, contenedores, consultar
         if V.flotante(e["nombre"], nombres):
             continue
         tamano = V.salto(actual, o, comp.get("linea"))
+        if rama is not None and o.numeros[:len(rama)] != rama:
+            # Una versión fuera de la rama declarada no es candidata: se informa aparte y no abre plazo.
+            fuera_rama.setdefault(tamano, []).append(o)
+            continue
         mejores.setdefault(tamano, []).append((o, e))
-    limite = datetime.fromtimestamp(ahora, timezone.utc) - timedelta(days=cfg["maduracion_dias"])
+    fuera_rama = [{"version": max(lista, key=lambda o: o.clave).texto, "salto": t, "nota": "fuera de la rama"}
+                  for t, lista in sorted(fuera_rama.items(), key=lambda x: V.SALTOS.index(x[0]))]
+    limite = datetime.fromtimestamp(ahora, timezone.utc) - timedelta(hours=_maduracion_ordinaria(cfg))
     nuevas = {}
     for tamano, lista in mejores.items():
         # La más nueva ya madura antes que la más nueva de todas: si salen parches seguido, uno maduro no espera para
@@ -212,6 +225,9 @@ def _pieza(cfg, servidor, ref, texto, imagen, imagen_id, contenedores, consultar
         nuevas[tamano] = lista[0]
     if not mejores:
         r["estado"] = "al día"
+        r["otras"] = fuera_rama
+        if not era_flotante:
+            _rearmada(cfg, servidor, ref, comp, r, actual, etiquetas, locales, anterior, detalle, ahora)
         return r
     r["estado"] = "atrasada"
     # La candidata es el paso más chico disponible; los más grandes se informan aparte.
@@ -237,12 +253,49 @@ def _pieza(cfg, servidor, ref, texto, imagen, imagen_id, contenedores, consultar
                                                     actual.variante, ahora, indice2, anterior)
             break
     r["otras"] = [{"version": o.texto, "salto": t} for t, (o, _) in sorted(mejores.items(), key=lambda x: V.SALTOS.index(x[0]))]
+    r["otras"] += fuera_rama
+    if not era_flotante and r["candidata"]["compuerta_version"].startswith("fuera:"):
+        _rearmada(cfg, servidor, ref, comp, r, actual, etiquetas, locales, anterior, detalle, ahora)
     return r
+
+
+def _rama(comp):
+    """Los números de la rama de soporte declarada («1.4» → (1, 4)), o None si no se declaró."""
+    return tuple(int(n) for n in comp["rama"].split(".")) if comp.get("rama") else None
+
+
+def _maduracion_ordinaria(cfg):
+    return cfg["clases"]["ordinario"]["maduracion_h"]
+
+
+def _rearmada(cfg, servidor, ref, comp, r, actual, etiquetas, locales, anterior, detalle, ahora):
+    """La misma versión, rearmada: la etiqueta fija de la versión que corre apunta hoy a otra huella (el proyecto la
+    rearmó sobre su sistema base al día). Se deja en `r["rearmada"]` como candidata posible; lo es solo si el escáner
+    comprueba que arregla al menos una falla alta de lo que corre (lo decide la corrida). Solo cuando no hay otra
+    candidata o la que hay queda fuera de la política: si no, la que hay ya trae lo nuevo."""
+    entrada = next((e for e in etiquetas if e["nombre"] == actual.texto), None)
+    if entrada is None or not locales:
+        return
+    publicada, indice, huellas = entrada["publicada"], entrada.get("indice"), set(entrada["digests"])
+    if (not huellas or indice is None) and detalle is not None:
+        # Un registro OCI no da huellas en la lista: se piden las de la versión que corre.
+        d = detalle(ref.registro, ref.repo, actual.texto) or {}
+        publicada, indice, huellas = d.get("publicada"), d.get("indice"), set(d.get("digests") or ())
+    if not huellas or not _HUELLA.fullmatch(str(indice or "")) or huellas & locales:
+        return
+    c = _candidata(cfg, servidor, ref, comp, actual.texto, actual.texto, "patch", publicada, actual.variante, ahora,
+                   indice, anterior)
+    # Cada rearmado es una propuesta distinta: el identificador lleva la huella nueva.
+    c["id"] = identificador(servidor, ref.pieza, f"{actual.variante}|rearmada", indice)
+    c["rearmada"] = True
+    fecha = _fecha(publicada)
+    c["nota"] = f"misma versión, rearmada el {fecha:%Y-%m-%d}" if fecha else "misma versión, rearmada"
+    r["rearmada"] = c
 
 
 def _candidata(cfg, servidor, ref, comp, actual, propuesta, tamano, publicada, variante, ahora, indice=None, anterior=None):
     hecha = _fecha(publicada)
-    madura = hecha + timedelta(days=cfg["maduracion_dias"]) if hecha else None
+    madura = hecha + timedelta(hours=_maduracion_ordinaria(cfg)) if hecha else None
     if tamano == "mayor":
         compuerta = "fuera: salto mayor"
     elif comp["nivel"] == "nunca":
@@ -353,15 +406,62 @@ def _mayor(kernels):
     return max(kernels, key=lambda k: [int(n) for n in re.findall(r"\d+", k)])
 
 
-def plazo(cfg, candidata, vulnerabilidades, detectada):
-    """Hasta cuándo debería estar aplicada, contando desde que se detectó. Un KEV solo acorta el plazo si su
-    aplicabilidad está verificada; si no, cuenta como una vulnerabilidad alta y se marca para revisar."""
+def clase_de_lo_que_corre(candidata, vulnerabilidades):
+    """La clase por las fallas de lo que corre. Un KEV solo es `kev_expuesto` si su aplicabilidad está verificada; si
+    no, cuenta como una vulnerabilidad alta. Es la clase de una candidata cuyo escaneo no se conoce: el plazo más corto."""
     v = vulnerabilidades or {}
-    horas = cfg["plazos_h"]["ordinario"]
     clase = "ordinario"
     if v.get("altas", 0) or v.get("kev"):
         clase = "alta_expuesta" if candidata["expuesto"] else "alta_interna"
-        horas = cfg["plazos_h"][clase]
     if v.get("kev_aplicable") and candidata["expuesto"]:
-        clase, horas = "kev_expuesto", cfg["plazos_h"]["kev_expuesto"]
-    return {"clase": clase, "vence": _iso(datetime.fromtimestamp(detectada, timezone.utc) + timedelta(hours=horas))}
+        clase = "kev_expuesto"
+    return clase
+
+
+def clase(candidata, corre, propuesta):
+    """(clase, arreglo): la clase sale de lo que arregla la candidata. `arreglo` son las fallas de lo que corre que la
+    propuesta ya no tiene (los KEV con arreglo, en `kev_expuesto`; las altas, en las demás), o None si no se sabe: con
+    el escaneo de la propuesta desconocido vale la clase de lo que corre, pero sin prueba de arreglo nada se apura."""
+    if not corre or corre.get("estado") != "ok":
+        return clase_de_lo_que_corre(candidata, corre), None
+    altas = set(corre.get("altas_ids") or ()) | set(corre.get("kev") or ())     # un KEV cuenta como alta (regla 7)
+    if not altas:
+        return "ordinario", []
+    if not propuesta or propuesta.get("estado") != "ok" or not isinstance(propuesta.get("ids"), list):
+        return clase_de_lo_que_corre(candidata, corre), None
+    tiene = set(propuesta["ids"])
+    kev = set(corre.get("kev_con_arreglo") or ()) - tiene
+    if kev and candidata["expuesto"]:
+        return "kev_expuesto", sorted(kev)
+    if altas - tiene:
+        return ("alta_expuesta" if candidata["expuesto"] else "alta_interna"), sorted(altas - tiene)
+    return "ordinario", []
+
+
+def madurar(cfg, candidata, clase_, ahora):
+    """La candidata con un arreglo comprobado madura según su clase. Lo que está «fuera» sigue fuera. Con maduración cero
+    (el KEV expuesto, de fábrica) no espera ni la fecha de publicación: la urgencia no espera la maduración (regla 17).
+    Deja `anticipada` si así pasaría antes de cumplir la maduración ordinaria: antes de aplicarla, el escáner vuelve a
+    comprobar el arreglo."""
+    horas = cfg["clases"][clase_]["maduracion_h"]
+    hecha = _fecha(candidata["publicada"])
+    madura = hecha + timedelta(hours=horas) if hecha else None
+    candidata["madura"] = _iso(madura)
+    if candidata["compuerta_version"].startswith("fuera:"):
+        return
+    momento = datetime.fromtimestamp(ahora, timezone.utc)
+    if madura is None:
+        candidata["compuerta_version"] = "pasaría" if horas == 0 else "espera: sin fecha de publicación"
+    elif madura > momento:
+        candidata["compuerta_version"] = f"espera: madura el {madura:%Y-%m-%d}"
+    else:
+        candidata["compuerta_version"] = "pasaría"
+    ordinaria = hecha + timedelta(hours=_maduracion_ordinaria(cfg)) if hecha else None
+    candidata["anticipada"] = candidata["compuerta_version"] == "pasaría" and (ordinaria is None or ordinaria > momento)
+
+
+def plazo(cfg, candidata, vulnerabilidades, detectada, clase_=None):
+    """Hasta cuándo debería estar aplicada, contando desde que se detectó. Sin clase dada, la de lo que corre."""
+    clase_ = clase_ or clase_de_lo_que_corre(candidata, vulnerabilidades)
+    horas = cfg["clases"][clase_]["plazo_h"]
+    return {"clase": clase_, "vence": _iso(datetime.fromtimestamp(detectada, timezone.utc) + timedelta(hours=horas))}
