@@ -115,7 +115,8 @@ sistema. Su clase es `ordinario`: no hay escáner de binarios.
   sale de los pendientes de la foto, su fecha de publicación es la primera vez que el vigía la vio pendiente, y otra
   época (`1:…`) es un salto mayor. Con `paquete`, el comando `version` imprime la versión como la escribe el gestor de
   paquetes. La propuesta tiene que ser posterior a la que corre por la comparación de versiones de Debian (época,
-  versión y revisión, con `~` antes que todo, incluso que el final) y estable (su versión de origen sin `~` ni una
+  versión y revisión, con `~` antes que todo, incluso que el final; la forma es la de deb-version: la versión de origen
+  admite `:` si hay época, como `1:2:3`, y `-` si hay revisión) y estable (su versión de origen sin `~` ni una
   palabra de preliminar como `rc` o `beta`; una revisión con `~`, como `-1~deb12u1`, es estable). Un retroceso o una
   preliminar se informan en `otras` y no se proponen; una versión que no tiene la forma de Debian deja la pieza
   `desconocido`: la foto lee los pendientes de apt, y otra forma no se sabe comparar. La que corre se valida antes que

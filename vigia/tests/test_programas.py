@@ -407,7 +407,7 @@ class RevisionDev2(Base):
             with self.subTest(a=a, b=b):
                 self.assertEqual(programas.comparar_paquete(a, b), 0)
         # Lo que no tiene forma de versión de Debian no se sabe comparar: desconocido, nunca «anterior» ni «igual».
-        for mala in ("v1.0", "", "1.0_1", "1:", "a1.0", "1.0-", "1.0-1-", "1.0 1", "1:2:3", None, "1.0-a:b"):
+        for mala in ("v1.0", "", "1.0_1", "1:", "a1.0", "1.0-", "1.0-1-", "1.0 1", None, "1.0-a:b"):
             with self.subTest(mala=mala):
                 self.assertIsNone(programas.comparar_paquete(mala, "1.0"))
                 self.assertIsNone(programas.comparar_paquete("1.0", mala))
@@ -467,6 +467,24 @@ class RevisionDev2b(Base):
                 self.assertIn("forma de una versión de Debian", p["motivo"])
                 self.assertEqual(self.candidata("1.4.3-1")["estado"], "detectada")
                 self.assertIn(f"plazo-{cid}", self.incidentes())
+
+    # 6
+    def test_6_con_epoca_la_version_de_origen_puede_tener_dos_puntos(self):
+        from vigia import programas
+        for a, b in (("1:2:3", "1:2:4"), ("1:2:3-1", "1:2:3-2"), ("1:2.3", "1:2:3"), ("1:2:9", "1:10:0"),
+                     ("1:9:9", "2:0.1"), ("1:2:3~rc1-1", "1:2:3-1")):
+            with self.subTest(a=a, b=b):
+                self.assertEqual((programas.comparar_paquete(a, b), programas.comparar_paquete(b, a)), (-1, 1))
+        self.assertEqual(programas.comparar_paquete("1:2:3", "01:2:3"), 0)
+        self.assertEqual((programas.preliminar_paquete("1:2:3-1"), programas.preliminar_paquete("1:2:3~rc1-1")),
+                         (False, True))
+        # Sin época no puede haber dos puntos: lo de antes del primero sería la época, y no es un número.
+        for mala in ("1a:2", "a:1.0", ":1.0", "1.0-1:2", "1.0:2"):
+            with self.subTest(mala=mala):
+                self.assertIsNone(programas.comparar_paquete(mala, "1.0"))
+        # Y se propone como cualquier otra.
+        c = self.pieza(self.correr(AHORA + 30 * DIA, self.respaldo("1:2:3-1", "1:2:4-1")), "programa/respaldo")
+        self.assertEqual((c["estado"], c["candidata"]["propuesta"]), ("atrasada", "1:2:4-1"))
 
 
 if __name__ == "__main__":

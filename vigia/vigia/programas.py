@@ -46,10 +46,10 @@ def _de_paquete(texto):
     return (int(m.group(1) or 0), tuple(int(n) for n in m.group(2).split("."))) if m else None
 
 
-# Una versión de paquete de Debian: `[época:]versión[-revisión]`. La versión empieza con un dígito y puede tener guiones
-# solo si hay revisión (la revisión es lo que sigue al último). La foto lee los pendientes de apt: otra forma no se sabe
-# comparar.
-_PAQUETE = re.compile(r"(?:(\d{1,9}):)?(?:(\d[A-Za-z0-9.+~-]*)-([A-Za-z0-9.+~]+)|(\d[A-Za-z0-9.+~]*))")
+# Una versión de paquete de Debian (deb-version(7)): `[época:]versión[-revisión]`. La versión empieza con un dígito, puede
+# tener guiones solo si hay revisión (la revisión es lo que sigue al último) y dos puntos solo si hay época (la época es
+# lo que va antes del primero). La foto lee los pendientes de apt: otra forma no se sabe comparar.
+_PAQUETE = re.compile(r"(?:(\d{1,9}):)?(?:(\d[A-Za-z0-9.+~:-]*)-([A-Za-z0-9.+~]+)|(\d[A-Za-z0-9.+~:]*))")
 # Una versión de origen preliminar: con `~` (va antes que la versión final) o con una palabra de preliminar.
 _PRELIMINAR = re.compile(r"(?:^|[^A-Za-z])(?:rc|alpha|beta|dev|pre|preview|nightly|snapshot|test)(?:[^A-Za-z]|$)", re.I)
 
@@ -57,8 +57,8 @@ _PRELIMINAR = re.compile(r"(?:^|[^A-Za-z])(?:rc|alpha|beta|dev|pre|preview|night
 def _partes(texto):
     """(época, versión, revisión) de una versión de paquete de Debian, o None si no tiene esa forma."""
     m = _PAQUETE.fullmatch(texto or "")
-    if not m:
-        return None
+    if not m or (m.group(1) is None and ":" in texto):
+        return None                                # sin época, lo de antes de los dos puntos tendría que ser una
     return int(m.group(1) or 0), m.group(2) or m.group(4), m.group(3) or ""
 
 
