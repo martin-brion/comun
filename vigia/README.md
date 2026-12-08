@@ -193,6 +193,7 @@ fábrica tiene nivel `nunca`: el vigía solo informa que el servidor pide reinic
 calendario: con `linea: 1`, de `2026.10.0` a `2026.11.0` es un parche.
 
 `rama` es el comienzo de la versión que se sostiene (por ejemplo `"1.4"`): lo de otra rama se informa y no se propone.
+Una imagen propia que corre fuera de su rama (por su etiqueta o por su rótulo de versión) tampoco se rehace.
 `soporte_hasta` (`AAAA-MM-DD`, solo con `rama`) es el fin de soporte de esa rama; desde `aviso_soporte_dias` antes, un
 incidente pide decidir el paso a otra.
 

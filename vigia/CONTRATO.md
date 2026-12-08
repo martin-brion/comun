@@ -139,7 +139,8 @@ si un día no se la puede comprobar, lo abierto queda como está.
 **Rama de soporte declarada.** Un componente puede declarar `rama` (el comienzo de la versión, por ejemplo `1.4`) y
 `soporte_hasta` (`AAAA-MM-DD`). Una versión fuera de la rama no es candidata: se informa en `otras` («fuera de la rama»)
 y no abre plazo. Una pieza que corre fuera de su rama queda `fuera de rama`, se informa y no propone nada (lo abierto de
-ella se descarta). Desde `aviso_soporte_dias` antes del fin (de fábrica, 90), el incidente `soporte-<servidor>-<pieza>`
+ella se descarta). Vale también para una imagen propia, que no se rehace: cuentan su etiqueta y su rótulo
+`org.opencontainers.image.version`, y uno fuera de la rama alcanza; sin ninguno de los dos queda «desconocido». Desde `aviso_soporte_dias` antes del fin (de fábrica, 90), el incidente `soporte-<servidor>-<pieza>`
 pide decidir el paso a otra rama. Sin `rama`, todo sigue como antes, y una pieza que no se actualiza sola sigue venciendo
 su plazo y avisando.
 

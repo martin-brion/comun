@@ -84,6 +84,20 @@ def _pieza(cfg, servidor, ref, texto, imagen, imagen_id, contenedores, consultar
     if es_propia(cfg, ref):
         r.update(propia=True, actual=ref.tag or None, estado="propia")
         rotulos = imagen.get("etiquetas", {})
+        rama = _rama(comp)
+        if rama is not None:
+            # Una propia también sigue su rama declarada: la etiqueta y el rótulo de versión cuentan igual, y uno fuera de
+            # la rama alcanza. Sin ninguno de los dos no se sabe si la sigue: ante la duda, no se rehace.
+            versiones = [o for o in (V.etiqueta(ref.tag), V.etiqueta(rotulos.get(VERSION) or "")) if o is not None]
+            if not versiones:
+                r.update(estado="desconocido",
+                         motivo=f"no se sabe qué versión corre: no se puede saber si sigue su rama ({comp['rama']})")
+                return r
+            fuera = next((o for o in versiones if o.numeros[:len(rama)] != rama), None)
+            if fuera is not None:
+                r["estado"] = "fuera de rama"
+                r["notas"].append(f"corre {fuera.texto}, fuera de su rama declarada ({comp['rama']}): no se propone nada")
+                return r
         # El rótulo dice sobre qué base se armó; la configuración, cuál aprobó el dueño. Si los dos la nombran, tienen que
         # coincidir: la foto es de otra máquina y no puede elegir de qué repositorio se arma una imagen.
         declarada = V.referencia(comp.get("base") or "")

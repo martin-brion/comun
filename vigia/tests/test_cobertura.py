@@ -10,8 +10,8 @@ from unittest import mock
 from vigia import analisis, config, corrida, escaner, estado, fuentes
 
 import datos
-from datos import AHORA, H, H2, H3, H4, tag
-from test_ejecutor import ACCIONES
+from datos import AHORA, H, H2, H3, H4, Red, tag
+from test_ejecutor import ACCIONES, BOT, CON_PROPIAS, ServidorPropio
 from test_unico import DIA, KEV, PG, REINICIO, RECIENTE, VIEJA, Maquina, Unico
 
 ALTA = "CVE-2099-0002"
@@ -444,6 +444,51 @@ class Hoja(Cobertura):
     def test_su_escaner_es_un_comando_en_lista(self):
         with self.assertRaises(config.ConfigError):
             self.hoja(escaner="leer hoja escanear")
+
+
+class Revision060(Unico):
+    """Un caso por cada hallazgo de la revisión independiente de 0.6.0-dev.1, con su número."""
+
+    def propia(self, rama):
+        """Corre `propio/bot:0.6.30`, armada sobre una base que hoy tiene otra huella: se la puede rehacer."""
+        self.red = Red().hub("library/python", [tag("3.13-slim", VIEJA, H2)])
+        return self.config(componentes={BOT: {"base": "python:3.13-slim", "nivel": "patch", "playbook": "propia",
+                                              "rama": rama}},
+                           acciones={"principal": CON_PROPIAS}, playbooks=["propia"])
+
+    def pieza_propia(self, cfg, tomar):
+        r = corrida.correr(cfg, self.ahora, tomar=tomar, pedir=datos.kev(self.red), escanear=lambda *a: {})
+        return next(p for p in r["servidores"][0]["piezas"] if p["pieza"] == BOT)
+
+    # 1
+    def test_1_una_propia_fuera_de_su_rama_no_se_rehace(self):
+        s = ServidorPropio({"bot": H})
+        acta = self.aplicar(presente=True, cfg=self.propia("0.5"), s=s)
+        self.assertEqual((acta["pasos"], s.llamadas, s.servicios["bot"]), ([], [], H))
+        p = self.pieza_propia(self.propia("0.5"), s.tomar)
+        self.assertEqual((p["estado"], p["candidata"]), ("fuera de rama", None))
+        self.assertIn("corre 0.6.30, fuera de su rama declarada (0.5): no se propone nada", p["notas"])
+        # Su rótulo de versión cuenta igual que la etiqueta: uno fuera de la rama alcanza para no rehacerla.
+        s.versiones["bot"] = "0.7.0"
+        self.assertEqual(self.pieza_propia(self.propia("0.6"), s.tomar)["estado"], "fuera de rama")
+
+    def test_1_una_propia_sin_version_conocida_con_rama_no_se_rehace(self):
+        s = ServidorPropio({"bot": H})
+
+        def tomar(servidor, ahora, vigencia):
+            t = s.tomar(servidor, ahora, vigencia)
+            for c in t["foto"]["contenedores"]:
+                c["imagen_ref"] = "propio/bot:latest"
+            for imagen in t["foto"]["imagenes"].values():
+                imagen["etiquetas"].pop("org.opencontainers.image.version")
+            return t
+        p = self.pieza_propia(self.propia("0.6"), tomar)
+        self.assertEqual((p["estado"], p["candidata"]), ("desconocido", None))
+
+    def test_1_dentro_de_su_rama_la_propia_se_rehace_como_siempre(self):
+        s = ServidorPropio({"bot": H})
+        acta = self.aplicar(presente=True, cfg=self.propia("0.6"), s=s)
+        self.assertEqual((acta["pasos"][0]["resultado"], s.servicios["bot"]), ("aplicada", H2))
 
 
 if __name__ == "__main__":
