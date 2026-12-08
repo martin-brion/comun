@@ -385,16 +385,18 @@ en curso.
 
 **Chequear no escribe.** Un chequeo nunca escribe en un servidor: es un GET por https, una conexión TLS que solo lee el
 certificado, una consulta RDAP o un comando de lectura que declara la instancia (como el de `repos`). Las URL son solo
-https, sin credenciales, y lo único que sale es lo que la instancia declaró.
+https, sin credenciales, y lo único que sale es lo que la instancia declaró. **Un chequeo no sigue redirecciones:** el
+estado que mide es el de la URL declarada, y una redirección es ese estado (un 302 es «mal» si no está en `estados`; en
+`dominio`, «desconocido»). El RDAP que se declara es el del registro del dominio, no un servicio que redirige a él.
 
 **Tipos.** Todos llevan `nombre` (único, en minúsculas, dígitos y guiones; `sin-medir-…` queda reservado), `tipo`,
 `cada_min`, `tolerancia_min` (de fábrica, 10) y `tope_s` (de 1 a 300).
 
 | Tipo | Claves | `bien` | `mal` | `desconocido` |
 |---|---|---|---|---|
-| `https` | `url`; `estados` (de fábrica, `[200]`); `contiene`, opcional | el estado está en `estados` y, si se pide, el cuerpo contiene el texto | otro estado, el cuerpo sin el texto, o no se llega: sin conexión, un certificado que no valida, una redirección fuera de https. Lo que se mide es que se llegue | un error inesperado |
+| `https` | `url`; `estados` (de fábrica, `[200]`); `contiene`, opcional | el estado está en `estados` y, si se pide, el cuerpo contiene el texto | otro estado (también una redirección, que no se sigue), el cuerpo sin el texto, o no se llega: sin conexión, un certificado que no valida. Lo que se mide es que se llegue | un error inesperado |
 | `certificado` | `host`; `puerto` (443); `dias_minimos` (21) | al certificado, validado con las autoridades del sistema y contra ese nombre, le quedan al menos `dias_minimos` días | le quedan menos, o no valida: vencido, de otro nombre o de una autoridad desconocida. Se llegó y lo que presenta está mal | la conexión falla, o el certificado no dice cuándo vence |
-| `dominio` | `url` del RDAP; `dias_minimos` (30) | al dominio le quedan al menos `dias_minimos` días (el evento `expiration` más cercano) | le quedan menos, o ya venció | una respuesta distinta de 200, una consulta que falla o una respuesta que no se entiende: sin `expiration`, o con uno ilegible |
+| `dominio` | `url` del RDAP; `dias_minimos` (30) | al dominio le quedan al menos `dias_minimos` días (el evento `expiration` más cercano) | le quedan menos, o ya venció | una respuesta distinta de 200 (también una redirección, que no se sigue), una consulta que falla o una respuesta que no se entiende: sin `expiration`, o con uno ilegible |
 | `comando` | `comando`, en lista | sale con cero | sale con otro código | no existe, no termina en `tope_s` o lo corta una señal |
 
 `cada_min` de fábrica: 5 para `https` y `comando`, 60 para `certificado` y 1440 para `dominio` (un servidor de RDAP limita

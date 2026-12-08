@@ -51,10 +51,10 @@ def _vence(vence, ahora, minimos, que):
 
 def _https(ch, pedir):
     try:
-        codigo, _, cuerpo = pedir(ch["url"], {"Accept": "*/*"}, tope=ch["tope_s"])
+        # Sin seguir redirecciones: el estado que se mide es el de la URL declarada, no el de otro servidor.
+        codigo, _, cuerpo = pedir(ch["url"], {"Accept": "*/*"}, tope=ch["tope_s"], redirigir=False)
     except _RED as e:
-        # Lo que se mide es que se llegue: no llegar (sin conexión, un certificado que no valida, una redirección fuera de
-        # https) es «mal».
+        # Lo que se mide es que se llegue: no llegar (sin conexión, un certificado que no valida) es «mal».
         return MAL, f"no se pudo llegar ({_linea(str(e)) or type(e).__name__})"
     if codigo not in ch["estados"]:
         return MAL, f"respondió {codigo}"
@@ -126,7 +126,7 @@ def vencimiento_rdap(cuerpo):
 def _dominio(ch, ahora, pedir):
     try:
         codigo, _, cuerpo = pedir(ch["url"], {"Accept": "application/rdap+json, application/json"}, tope=ch["tope_s"],
-                                  maximo=1 << 20)
+                                  maximo=1 << 20, redirigir=False)
     except _RED as e:
         return DESCONOCIDO, f"no se pudo consultar el RDAP ({_linea(str(e)) or type(e).__name__})"
     if codigo != 200:

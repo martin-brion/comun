@@ -28,8 +28,11 @@ class _SinCredencialAjena(urllib.request.HTTPRedirectHandler):
     """Al redirigir a otro servidor (un almacén de blobs), la autorización del registro no viaja."""
 
     destinos = None
+    redirigir = True
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self.redirigir:
+            return None                     # la respuesta es la redirección misma, con su estado
         nuevo = super().redirect_request(req, fp, code, msg, headers, newurl)
         if nuevo is not None:
             if not newurl.startswith("https://"):
@@ -42,14 +45,16 @@ class _SinCredencialAjena(urllib.request.HTTPRedirectHandler):
         return nuevo
 
 
-def pedir(url, cabeceras=None, tope=20, maximo=8 << 20, destinos=None):
-    """(estado, cabeceras en minúscula, cuerpo). Lanza FuenteError si no hubo respuesta."""
+def pedir(url, cabeceras=None, tope=20, maximo=8 << 20, destinos=None, redirigir=True):
+    """(estado, cabeceras en minúscula, cuerpo). Lanza FuenteError si no hubo respuesta. Con `redirigir` falso no sigue
+    ninguna redirección: devuelve la de la URL pedida, con su estado (un chequeo mide la URL declarada)."""
     if not url.startswith("https://"):
         raise FuenteError("solo https")
     req = urllib.request.Request(url, headers={"User-Agent": "vigia", "Accept": "application/json", **(cabeceras or {})})
     try:
         manejador = _SinCredencialAjena()
         manejador.destinos = set(destinos) if destinos is not None else None
+        manejador.redirigir = redirigir
         with urllib.request.build_opener(manejador).open(req, timeout=tope) as r:
             cuerpo = r.read(maximo + 1)
             if len(cuerpo) > maximo:

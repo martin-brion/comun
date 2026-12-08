@@ -2,6 +2,7 @@
 su candado propio y el latido para un monitor fuera de banda. Sin red: un `pedir` de mentira para https y RDAP, una
 función de conexión TLS de mentira y comandos de mentira (scripts de Python que corren acá)."""
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -10,6 +11,8 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.request
+import urllib.response
 from unittest import mock
 
 from vigia import __main__ as cli
@@ -440,6 +443,54 @@ class Latido(Base):
     def test_sin_latido_declarado_no_corre_nada(self):
         cfg = self.config()
         self.assertIsNone(chequeos.latir(cfg, "corrida", correr=lambda a, t: self.fail("no debía correr")))
+
+
+class _HttpsDeMentira(urllib.request.HTTPSHandler):
+    """Reemplaza la conexión https del `pedir` de verdad: responde por URL exacta y anota adónde se fue. Sin red."""
+
+    def __init__(self, respuestas):
+        super().__init__()
+        self.respuestas, self.vistas = respuestas, []
+
+    def https_open(self, req):
+        self.vistas.append(req.full_url)
+        codigo, cabeceras, cuerpo = self.respuestas[req.full_url]
+        crudo = "".join(f"{k}: {v}\r\n" for k, v in cabeceras.items()) + "\r\n"
+        r = urllib.response.addinfourl(io.BytesIO(cuerpo), http.client.parse_headers(io.BytesIO(crudo.encode())),
+                                       req.full_url, codigo)
+        r.msg = http.client.responses[codigo]
+        return r
+
+
+class Revision060(ConTmp):
+    """Un caso por cada hallazgo de la revisión independiente de 0.6.0-dev.1 que toca la vigilancia continua, con su
+    número."""
+
+    # 3
+    def redirigida(self, declarada, ajena, cuerpo):
+        """La URL declarada responde 302 hacia un servidor ajeno, que responde 200."""
+        https = _HttpsDeMentira({declarada: (302, {"Location": ajena}, b""), ajena: (200, {}, cuerpo)})
+        abrir = urllib.request.build_opener
+        parche = mock.patch.object(urllib.request, "build_opener", lambda *h: abrir(*h, https))
+        parche.start()
+        self.addCleanup(parche.stop)
+        return https
+
+    def test_3_un_chequeo_https_mide_la_url_declarada_sin_seguir_la_redireccion(self):
+        ajena = "https://ajeno.ejemplo.test/salud"
+        https = self.redirigida(WEB, ajena, b"ok")
+        c = self.config([{"nombre": "web", "tipo": "https", "url": WEB}])["chequeos"][0]
+        self.assertEqual(chequeos.medir(c, AHORA), ("mal", "respondió 302"))
+        self.assertEqual(https.vistas, [WEB])
+        # Las fuentes de versiones siguen las redirecciones aprobadas, como antes.
+        self.assertEqual(fuentes.pedir(WEB)[0], 200)
+
+    def test_3_un_rdap_que_redirige_es_desconocido(self):
+        ajena = "https://ajeno.ejemplo.test/domain/ejemplo.test"
+        https = self.redirigida(RDAP, ajena, rdap(("expiration", iso(AHORA + 365 * DIA))))
+        c = self.config([{"nombre": "dominio", "tipo": "dominio", "url": RDAP}])["chequeos"][0]
+        self.assertEqual(chequeos.medir(c, AHORA), ("desconocido", "el RDAP respondió 302"))
+        self.assertEqual(https.vistas, [RDAP])
 
 
 class Cli(ConTmp):

@@ -55,7 +55,8 @@ Solo biblioteca estándar de Python (3.9 en adelante). No es un plugin del bot: 
 2. Cada uno dice `bien`, `mal` o `desconocido`. `https`: un GET a una URL, con el estado y, si se pide, un texto
    esperados; no llegar es «mal». `certificado`: los días que le quedan al certificado de un servidor, validado con las
    autoridades del sistema. `dominio`: los días que le quedan al dominio, por RDAP. `comando`: un sensor de la
-   instancia, que solo lee y dice qué ve en su primera línea; cero es «bien».
+   instancia, que solo lee y dice qué ve en su primera línea; cero es «bien». Un chequeo no sigue redirecciones: mide la
+   URL declarada, y una redirección es su estado (para el RDAP, se declara el del registro del dominio).
 3. Lo que lleva mal más que su tolerancia (10 minutos de fábrica) abre `chequeo-<nombre>`, con lo que vio el sensor, y lo
    avisa en la misma pasada; se cierra cuando vuelve a estar bien. Lo que no se puede medir no abre ni cierra nada; si
    dura más de un día, abre `chequeo-sin-medir-<nombre>`.
