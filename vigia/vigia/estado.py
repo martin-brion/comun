@@ -12,6 +12,7 @@ import os
 import sqlite3
 
 ABIERTOS = ("detectada", "esperando", "escalada")      # el observador las sigue; «aplicando» es del ejecutor
+ORIGEN = "origen:"                  # la marca de una candidata cuyo origen cambió y cuyo plazo todavía no se reevaluó
 _ESQUEMA = """
 CREATE TABLE IF NOT EXISTS candidatas (
   id TEXT PRIMARY KEY, servidor TEXT NOT NULL, pieza TEXT NOT NULL, actual TEXT NOT NULL, propuesta TEXT NOT NULL,
@@ -98,6 +99,9 @@ def registrar(db, servidor, piezas, ahora):
                                         "actual = ? AND estado IN (?,?,?) AND id != ?",
                                         (servidor, c["pieza"], c["actual"]) + ABIERTOS + (c["id"],)).fetchone()["d"]
                     db.execute("UPDATE candidatas SET detectada = ? WHERE id = ?", (previa or ahora, c["id"]))
+                    # Queda anotado, en la misma transacción, hasta que la corrida reevalúe su plazo: si el nuevo no
+                    # venció, el incidente de plazo de antes se cierra (también si un corte llega en el medio).
+                    db.execute("INSERT OR REPLACE INTO marcas (clave, desde) VALUES (?,?)", (ORIGEN + c["id"], ahora))
                 db.execute("UPDATE candidatas SET actual = ?, actualizada = ?, datos = ? WHERE id = ?",
                            (c["actual"], ahora, json.dumps(c, sort_keys=True), c["id"]))
             else:
@@ -346,6 +350,17 @@ def contar_una_vez(db, fecha, intento, ahora):
 def marcar(db, clave, valor):
     with db:
         db.execute("INSERT OR REPLACE INTO marcas (clave, desde) VALUES (?,?)", (clave, valor))
+
+
+def marca(db, clave):
+    """El valor de una marca, o None si no está."""
+    f = db.execute("SELECT desde FROM marcas WHERE clave = ?", (clave,)).fetchone()
+    return f["desde"] if f else None
+
+
+def quitar_marca(db, clave):
+    with db:
+        db.execute("DELETE FROM marcas WHERE clave = ?", (clave,))
 
 
 def marcas_con(db, prefijo):

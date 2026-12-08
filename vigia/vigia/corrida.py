@@ -476,11 +476,17 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                         vuln = {"altas": 1} if p.get("sistema") else p["vulnerabilidades"]
                         p["candidata"]["plazo"] = analisis.plazo(cfg, p["candidata"], vuln, desde,
                                                                  clases.get(p["candidata"]["id"]))
+                        cid = p["candidata"]["id"]
                         if analisis._fecha(p["candidata"]["plazo"]["vence"]).timestamp() < ahora:
-                            estado.incidente(db, f"plazo-{p['candidata']['id']}", "plazo vencido",
+                            estado.incidente(db, f"plazo-{cid}", "plazo vencido",
                                              f"En {servidor['nombre']}, {p['pieza']} sigue en {p['candidata']['actual']}: el "
                                              f"plazo para pasar a {p['candidata']['propuesta']} venció el "
                                              f"{p['candidata']['plazo']['vence'][:10]}.", ahora)
+                        elif estado.marca(db, estado.ORIGEN + cid) is not None:
+                            # Cambió la versión de la que parte y su plazo empezó de nuevo: el vencido era del atraso
+                            # de antes, que terminó. Solo por eso: lo que no se pudo medir no cierra un plazo.
+                            estado.cerrar_incidente(db, f"plazo-{cid}", ahora)
+                        estado.quitar_marca(db, estado.ORIGEN + cid)
                 # Solo se cierran acá los de piezas que ya no corren; los demás los abre o cierra su propia medición.
                 for prefijo in ("kev:", "kevimg:"):
                     estado.cerrar_por_prefijo(db, f"{prefijo}{servidor['nombre']}:", ahora, salvo=presentes)
@@ -488,6 +494,7 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                     for clase in ("plazo", "fallo", "trabada"):
                         estado.cerrar_incidente(db, f"{clase}-{identificador}", ahora)
                     estado.desbloquear(db, identificador)
+                    estado.quitar_marca(db, estado.ORIGEN + identificador)
                 # Lo roto o a medias (`roto-`, `ambiguo-`) no lo cierra el observador: ver la versión no prueba que
                 # funcione ni que hayan vuelto todos sus servicios. Lo cierra una persona (`resuelto`).
                 _soporte(cfg, db, servidor["nombre"], piezas, ahora)

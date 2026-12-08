@@ -128,7 +128,9 @@ siguiente. Los pasos más grandes se informan aparte, sin proponerlos. Si una et
 no se sabe qué versión corre, la candidata queda `fuera`: no se puede medir el salto. Una candidata que reemplaza a otra
 abierta de la misma pieza hereda su fecha de detección, solo si las dos parten de la misma versión: si la pieza se
 actualizó, el atraso anterior terminó y el plazo empieza de nuevo. Lo mismo si sigue abierta la misma propuesta y cambia
-la versión de la que parte (`1.4.2 → 1.4.4`, alguien pasa a `1.4.3`): su fecha se recalcula como la de una nueva.
+la versión de la que parte (`1.4.2 → 1.4.4`, alguien pasa a `1.4.3`): su fecha se recalcula como la de una nueva y, si
+el plazo nuevo no venció, el incidente de su plazo vencido se cierra. Solo por eso: lo que no se pudo medir no cierra un
+plazo.
 
 **El plazo y su clase.** El plazo cuenta desde que se detecta la candidata, y su clase sale de lo que la candidata
 arregla. Si la imagen que corre tiene fallas altas o críticas o KEV (un KEV cuenta como alta), en la misma corrida y
@@ -391,7 +393,7 @@ Lo que no se pudo medir no abre ni cierra un incidente.
 | `roto-<candidata>` | vuelta atrás fallida, algo a medias con datos, o un reinicio que no volvió bien. Bloquea el servidor | solo `resuelto`: ver la versión no prueba que funcione ni que hayan vuelto todos los servicios |
 | `ambiguo-<candidata>` | un corte dejó algo que no se puede acreditar. Bloquea el servidor | solo `resuelto` |
 | `fallo-<candidata>` | una candidata no entró en dos intentos | la candidata se cierra o se descarta |
-| `plazo-<candidata>` | se venció el plazo de la candidata | la candidata se cierra |
+| `plazo-<candidata>` | se venció el plazo de la candidata | la candidata se cierra, o cambia la versión de la que parte (§3) y el plazo nuevo no venció |
 | `estreno-<tipo>` | una candidata frena solo por el estreno | el tipo se estrena |
 | `trabada-<candidata>` | dos ventanas seguidas frena en la misma compuerta de persona (acciones, imagen fija, vuelta atrás, servicios, arranque medible) | pasa esa compuerta o la candidata se cierra |
 | `respaldo:<servidor>` | dos ventanas seguidas sin respaldo vigente | `respaldo_vigente` vuelve a dar cero |

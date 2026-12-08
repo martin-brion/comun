@@ -645,6 +645,29 @@ class RevisionDev2(Unico):
             self.assertIn(".", corrida._archivo({"id": i}))
         self.assertEqual(corrida._archivo({"id": limpio}), limpio)
 
+    # 9
+    def test_9_si_el_plazo_empieza_de_nuevo_por_un_cambio_de_origen_el_vencido_se_cierra(self):
+        self.red.hub("library/postgres", [tag("16.17", VIEJA, H3), tag("16.16", VIEJA, H2), tag("16.15", VIEJA, H)])
+        datos.kev(self.red)
+
+        def correr(ahora):
+            corrida.correr(self.cfg, ahora, tomar=self.s.tomar, pedir=self.red, escanear=lambda *a: {})
+        correr(AHORA)
+        plazo = f"plazo-{self.candidata('16.17')['id']}"
+        correr(AHORA + 31 * DIA)                                     # 16.15 → 16.17, ordinario: venció a los 30 días
+        self.assertIn(plazo, self.incidentes())
+        correr(AHORA + 32 * DIA)                                     # el mismo origen: sigue vencido
+        self.assertIn(plazo, self.incidentes())
+        # Alguien la pasó a la 16.16 y sigue disponible la 16.17: el plazo empieza de nuevo y no venció.
+        self.s.servicios["db"] = f"postgres:16.16@{H2}"
+        correr(AHORA + 33 * DIA)
+        self.assertEqual(self.candidata("16.17")["detectada"], AHORA + 33 * DIA)
+        self.assertNotIn(plazo, self.incidentes())
+        self.assertEqual(estado.marcas_con(self.db(), estado.ORIGEN), {})
+        # Con el plazo nuevo vencido se abre de nuevo.
+        correr(AHORA + 64 * DIA)
+        self.assertIn(plazo, self.incidentes())
+
 
 if __name__ == "__main__":
     unittest.main()
