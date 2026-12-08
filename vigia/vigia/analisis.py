@@ -324,15 +324,7 @@ def piezas(cfg, servidor, foto, consultar, detalle=None, ahora=0, fechas=None):
     salida = []
     for (texto, imagen_id), usan in sorted(por_imagen.items()):
         imagen = foto["imagenes"].get(imagen_id, {})
-        ref = None if es_id(texto, imagen_id) else V.referencia(texto)
-        if ref is None:
-            # Un contenedor creado desde un ID de imagen («sha256:…» o su forma corta): nunca se consulta como si fuera un
-            # repositorio público. Se usa una etiqueta local de esa imagen, una propia antes que cualquier otra; sin
-            # ninguna, queda «sin referencia».
-            locales = [t for t in imagen.get("tags", []) if V.referencia(t) and not es_id(t, imagen_id)]
-            elegida = next((t for t in locales if es_propia(cfg, V.referencia(t))), locales[0] if locales else None)
-            if elegida:
-                texto, ref = elegida, V.referencia(elegida)
+        texto, ref = _referencia(cfg, texto, imagen_id, imagen)
         if ref is None:
             salida.append({"servidor": servidor, "pieza": "(sin referencia)", "contenedores": sorted(c["nombre"] for c in usan),
                            "etiqueta": "", "fijada": False, "actual": None, "estado": "desconocido",
@@ -346,6 +338,26 @@ def piezas(cfg, servidor, foto, consultar, detalle=None, ahora=0, fechas=None):
         salida.append(_pieza(cfg, servidor, ref, texto, imagen, imagen_id, usan, consultar, detalle, ahora, fechas))
     salida.append(pieza_sistema(cfg, servidor, foto))
     return salida
+
+
+def _referencia(cfg, texto, imagen_id, imagen):
+    """(texto, referencia) de la imagen de un contenedor. Uno creado desde un ID de imagen («sha256:…» o su forma corta)
+    nunca se consulta como si fuera un repositorio público: se usa una etiqueta local de esa imagen, una propia antes que
+    cualquier otra; sin ninguna, la referencia es None («sin referencia»)."""
+    ref = None if es_id(texto, imagen_id) else V.referencia(texto)
+    if ref is None:
+        locales = [t for t in imagen.get("tags", []) if V.referencia(t) and not es_id(t, imagen_id)]
+        elegida = next((t for t in locales if es_propia(cfg, V.referencia(t))), locales[0] if locales else None)
+        if elegida:
+            return elegida, V.referencia(elegida)
+    return texto, ref
+
+
+def pieza_de(cfg, foto, contenedor):
+    """El nombre de la pieza de un contenedor, como lo nombra `piezas`, sin consultar ninguna fuente."""
+    _, ref = _referencia(cfg, contenedor["imagen_ref"], contenedor["imagen_id"],
+                         foto["imagenes"].get(contenedor["imagen_id"], {}))
+    return ref.pieza if ref is not None else "(sin referencia)"
 
 
 def es_id(texto, imagen_id):

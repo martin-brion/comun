@@ -223,3 +223,42 @@ def kev(pedir=pedir):
         return {"estado": "desconocido", "motivo": str(e), "cves": set()}
     except (KeyError, TypeError, AttributeError):
         return {"estado": "desconocido", "motivo": "respuesta con otra forma", "cves": set()}
+
+
+# --- 0.6.0, etapa 3: las publicaciones de un programa (CONTRATO §3). Un programa no tiene registro: su publicación es la
+# fuente. Verificar la firma de lo que se baja es de la instancia. ---
+GITHUB = "https://api.github.com/repos/{repo}/releases?per_page=100"
+_GITHUB_HOST = "api.github.com"
+_GITHUB_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
+
+
+def github(repo, pedir=pedir):
+    """Las publicaciones de un repositorio público, sin borradores ni preliminares: nombre (sin la «v» de adelante) y
+    fecha. Por https, sin credenciales, y solo a ese servidor (tampoco una redirección lleva a otro). Lo único que sale
+    es el nombre público del repositorio."""
+    if not _GITHUB_REPO.fullmatch(repo) or ".." in repo:
+        return _desconocido("repositorio inválido")
+    try:
+        estado, cab, cuerpo = pedir(GITHUB.format(repo=repo), {"Accept": "application/vnd.github+json"},
+                                    destinos={_GITHUB_HOST})
+        if estado != 200:
+            return _desconocido(f"las publicaciones respondieron {estado}")
+        datos = _json(cuerpo)
+        if not isinstance(datos, list):
+            return _desconocido("respuesta con otra forma")
+        etiquetas = []
+        for r in datos:
+            if not isinstance(r, dict):
+                return _desconocido("respuesta con otra forma")
+            tag = r.get("tag_name")
+            if r.get("draft") is not False or r.get("prerelease") is not False:
+                continue                       # un borrador o una preliminar nunca es candidata (y lo dudoso tampoco)
+            if not isinstance(tag, str) or not _TAG.fullmatch(tag):
+                continue
+            nombre = tag[1:] if len(tag) > 1 and tag[0] in "vV" and tag[1].isdigit() else tag
+            publicada = r.get("published_at")
+            etiquetas.append({"nombre": nombre, "publicada": publicada[:20] if isinstance(publicada, str) else None,
+                              "indice": None, "digests": []})
+        return {"estado": "ok", "motivo": "", "etiquetas": etiquetas, "hay_mas": 'rel="next"' in cab.get("link", "")}
+    except FuenteError as e:
+        return _desconocido(str(e))

@@ -18,7 +18,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-from . import corrida, estado, fuentes, informe
+from . import censo, corrida, estado, fuentes, informe, repos, sello
 
 BIEN, MAL, DESCONOCIDO = "bien", "mal", "desconocido"
 SIN_MEDIR_S = 24 * 3600
@@ -223,7 +223,7 @@ def _toca(ch, ultimo, ahora):
 
 
 def chequear(cfg, ahora=None, pedir=fuentes.pedir, conectar=conectar_tls, correr=_correr, avisador=corrida._avisador,
-             latir_con=corrida._avisador):
+             latir_con=corrida._avisador, tomar=censo.tomar, leer_local=repos._correr):
     """Una pasada: los chequeos que tocan según su `cada_min`, sus incidentes, los avisos pendientes (de todo el vigía) y,
     si terminó, el latido. Lleva su propio candado (`chequeo.candado`): no espera a una corrida larga, y dos pasadas de
     `chequear` nunca se encuentran. Lanza `corrida.Ocupado` si hay otra en curso."""
@@ -245,18 +245,35 @@ def chequear(cfg, ahora=None, pedir=fuentes.pedir, conectar=conectar_tls, correr
                 _registrar(db, ch, resultado, detalle, ahora)
                 hechos.append({"nombre": ch["nombre"], "tipo": ch["tipo"], "resultado": resultado, "detalle": detalle})
             _olvidar(cfg, db, ahora)
+            mirado = _sello(cfg, db, ahora, tomar, leer_local)
             avisos = corrida.avisar(cfg, db, ahora, avisador)
         finally:
             db.close()
         latir(cfg, "chequeo", latir_con)
-        return {"ts": ahora, "total": len(cfg.get("chequeos") or []), "chequeos": hechos, "avisos": avisos}
+        return {"ts": ahora, "total": len(cfg.get("chequeos") or []), "chequeos": hechos, "avisos": avisos,
+                "sello": mirado}
     finally:
         candado.soltar()
+
+
+_SELLO = "sello:ultimo"
+
+
+def _sello(cfg, db, ahora, tomar, leer_local):
+    """El sello, si la instancia declaró `sello.cada_min` y toca (CONTRATO §10). Devuelve si se miró."""
+    cada = (cfg.get("sello") or {}).get("cada_min")
+    if not cada or not _toca({"cada_min": cada}, estado.marcas_con(db, _SELLO).get(""), ahora):
+        return False
+    sello.revisar_todo(cfg, db, tomar, leer_local, ahora)
+    estado.marcar(db, _SELLO, ahora)
+    return True
 
 
 def texto(r):
     lineas = [f"Chequeos: tocaban {len(r['chequeos'])} de {r['total']}."]
     lineas += [f"- {h['nombre']} ({h['tipo']}): {h['resultado']} · {h['detalle']}" for h in r["chequeos"]]
+    if r.get("sello"):
+        lineas.append("Sello: mirado.")
     return "\n".join(lineas) + "\n"
 
 

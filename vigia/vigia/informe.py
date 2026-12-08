@@ -102,6 +102,20 @@ def ficha(corrida):
         r += [f"| {x['nombre']} | {x['servidor']} | {x['rama']} | {(x['local'] or 'sin dato')[:12]} | "
               f"{(x['remoto'] or 'sin dato')[:12]} | {x['estado']}" + (f" ({x['motivo']})" if x["motivo"] else "") + " |"
               for x in corrida["repos"]]
+    if corrida.get("equipos"):
+        r += ["", "## Equipos que se actualizan por su vía", "",
+              "| Equipo | Versión | Disponible | Pendientes (de seguridad) | Reinicio pedido | Automáticas | Última instalación |",
+              "|---|---|---|---|---|---|---|"]
+        for e in corrida["equipos"]:
+            x = e["lectura"]
+            if x is None:
+                r += [f"| {e['nombre']} | desconocido ({e['motivo']}) | | | | | |"]
+                continue
+            pend = ("sin dato" if x["pendientes"] is None else
+                    f"{len(x['pendientes'])} ({sum(1 for p in x['pendientes'] if p['seguridad'])})")
+            r += [f"| {e['nombre']} | {x['version'] or 'sin dato'} | {x['disponible'] or 'sin dato'} | {pend} | "
+                  f"{_si(x['reinicio_pedido'])} | {_si(x['automaticas'])} | "
+                  f"{_cuando(x['ultima_instalacion']) if x['ultima_instalacion'] else 'sin dato'} |"]
     if corrida.get("incidentes"):
         r += ["", "## Incidentes abiertos", ""] + [f"- {i['clase']}: {i['texto']}" for i in corrida["incidentes"]]
     cambios = corrida["cambios"]
@@ -175,6 +189,10 @@ def resumen(corrida):
     if distintos:
         r += [f"Repositorios: {len(distintos)} distintos de su remoto o sin poder saber: "
               + ", ".join(x["nombre"] for x in distintos) + "."]
+    equipos = corrida.get("equipos") or []
+    if equipos:
+        sin = [e["nombre"] for e in equipos if e["estado"] != "ok"]
+        r += [f"Equipos: {len(equipos)} leídos" + (f"; sin poder leer: {', '.join(sin)}." if sin else ".")]
     if corrida.get("incidentes"):
         r += [f"Incidentes abiertos: {len(corrida['incidentes'])} (cada uno ya se avisó)."]
     r += ["Observar no aplica nada: lo aplica el ejecutor, en su ventana."]

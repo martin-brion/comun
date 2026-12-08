@@ -112,3 +112,79 @@ def tomar(servidor, ahora, vigencia_s, remota=_remota, local=_foto.tomar):
         return {"nombre": servidor["nombre"], "estado": "ok", "motivo": "", "foto": limpiar(cruda, ahora, vigencia_s)}
     except FotoError as e:
         return {"nombre": servidor["nombre"], "estado": "desconocido", "motivo": str(e), "foto": None}
+
+
+# --- 0.6.0, etapa 3: la lectura de un equipo que se actualiza por su vía (CONTRATO §11). Llega de otra máquina, como la
+# foto: se reconstruye campo por campo, y un campo de más, de menos o fuera de forma invalida la lectura entera. ---
+EQUIPO = ("esquema", "tomada", "version", "disponible", "pendientes", "reinicio_pedido", "automaticas",
+          "ultima_instalacion")
+MAX_PENDIENTES = 500
+MAX_EQUIPO = 1 << 20
+
+
+def _sino(valor):
+    if valor is not None and not isinstance(valor, bool):
+        raise FotoError("sí o no fuera de forma")
+    return valor
+
+
+def _segundos(valor):
+    if valor is not None and (type(valor) is not int or valor <= 0):
+        raise FotoError("hora fuera de forma")
+    return valor
+
+
+def limpiar_equipo(cruda, ahora, vigencia_s):
+    """La lectura de un equipo, reconstruida. FotoError si no tiene exactamente la forma de `esquema: 1` o no es de
+    ahora. `null` es «no se pudo medir»."""
+    if not isinstance(cruda, dict) or set(cruda) != set(EQUIPO):
+        raise FotoError("la lectura no tiene los campos esperados")
+    if type(cruda["esquema"]) is not int or cruda["esquema"] != 1:
+        raise FotoError("esquema desconocido")
+    tomada = cruda["tomada"]
+    if type(tomada) is not int or abs(ahora - tomada) > vigencia_s:
+        raise FotoError("lectura vencida")
+    pendientes = None
+    if cruda["pendientes"] is not None:
+        pendientes = []
+        for p in _lista(cruda["pendientes"], MAX_PENDIENTES):
+            if not isinstance(p, dict) or set(p) != {"nombre", "seguridad"} or not isinstance(p["seguridad"], bool):
+                raise FotoError("pendiente fuera de forma")
+            pendientes.append({"nombre": _r(p["nombre"], 200), "seguridad": p["seguridad"]})
+    return {"tomada": tomada, "version": _t(cruda["version"], 120), "disponible": _t(cruda["disponible"], 120),
+            "pendientes": pendientes, "reinicio_pedido": _sino(cruda["reinicio_pedido"]),
+            "automaticas": _sino(cruda["automaticas"]), "ultima_instalacion": _segundos(cruda["ultima_instalacion"])}
+
+
+def _leer_equipo(argv, tope):
+    """(código, salida) del lector de un equipo, o (None, b"") si no existe o no terminó. La salida va a un archivo
+    temporal y se leen hasta `MAX_EQUIPO` bytes y uno más: lo que pase de ahí no es una lectura."""
+    import tempfile
+    with tempfile.TemporaryFile() as salida:
+        try:
+            p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.DEVNULL, timeout=tope)
+        except (OSError, subprocess.TimeoutExpired):
+            return None, b""
+        salida.seek(0)
+        return p.returncode, salida.read(MAX_EQUIPO + 1)
+
+
+def tomar_equipo(equipo, ahora, vigencia_s, leer=_leer_equipo):
+    """{"nombre", "estado": "ok" | "desconocido", "motivo", "lectura"} de un equipo de la configuración."""
+    try:
+        try:
+            rc, crudo = leer(list(equipo["lector"]), equipo["tope_s"])
+        except Exception:
+            raise FotoError("el lector falló") from None
+        if rc is None:
+            raise FotoError("el lector no respondió")
+        if rc != 0 or not isinstance(crudo, bytes) or len(crudo) > MAX_EQUIPO:
+            raise FotoError("el lector falló")
+        try:
+            cruda = json.loads(crudo.decode("utf-8-sig"))
+        except (ValueError, UnicodeDecodeError):
+            raise FotoError("lectura ilegible") from None
+        return {"nombre": equipo["nombre"], "estado": "ok", "motivo": "",
+                "lectura": limpiar_equipo(cruda, ahora, vigencia_s)}
+    except FotoError as e:
+        return {"nombre": equipo["nombre"], "estado": "desconocido", "motivo": str(e), "lectura": None}
