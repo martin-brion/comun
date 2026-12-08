@@ -5,6 +5,7 @@ python -m vigia salud --config vigia.json [--horas 26]       para un monitor de 
 python -m vigia resuelto --config vigia.json <incidente>      una persona cierra un incidente y levanta su bloqueo
 python -m vigia foto                                         la foto de este servidor, en JSON
 python -m vigia chequear --config vigia.json                 los chequeos que tocan (cada 5 minutos), con su candado
+python -m vigia sellar --config vigia.json <servidor> <servicio|repo>   una persona acepta lo que corre como lo sellado
 """
 import argparse
 import json
@@ -12,7 +13,7 @@ import os
 import sys
 import time
 
-from . import chequeos, config, corrida, ejecutor, foto
+from . import censo, chequeos, config, corrida, ejecutor, foto, sello
 
 
 def main(argv=None):
@@ -36,6 +37,10 @@ def main(argv=None):
     sub.add_parser("foto")
     ch = sub.add_parser("chequear", help="los chequeos que tocan: https, certificado, dominio y sensores de la instancia")
     ch.add_argument("--config", required=True)
+    se = sub.add_parser("sellar", help="una persona acepta lo que corre (o el commit de un repositorio) como lo sellado")
+    se.add_argument("--config", required=True)
+    se.add_argument("servidor")
+    se.add_argument("cual", metavar="servicio|repo")
     args = p.parse_args(argv)
     salida = sys.stdout
     for flujo in (sys.stdout, sys.stderr):
@@ -55,6 +60,14 @@ def main(argv=None):
             salida.write(f"vigía: {args.incidente} resuelto\n")
             return 0
         print(f"vigia: no hay un incidente abierto {args.incidente}", file=sys.stderr)
+        return 1
+    if args.orden == "sellar":
+        # El pase de un despliegue legítimo (CONTRATO §10): mide lo que corre y lo deja como lo sellado.
+        hecho, texto = sello.sellar(cfg, args.servidor, args.cual, int(time.time()), censo.tomar)
+        if hecho:
+            salida.write(f"vigía: {texto}\n")
+            return 0
+        print(f"vigia: {texto}", file=sys.stderr)
         return 1
     if args.orden == "salud":
         codigo, texto = corrida.salud(cfg, int(time.time()), args.horas)

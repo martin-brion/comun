@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS intentos (
   n INTEGER PRIMARY KEY AUTOINCREMENT, candidata TEXT NOT NULL, servidor TEXT NOT NULL, datos TEXT NOT NULL,
   abierto INTEGER NOT NULL, resultado TEXT, cerrado INTEGER);
 CREATE TABLE IF NOT EXISTS escaneos (huella TEXT PRIMARY KEY, ts INTEGER NOT NULL, resumen TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sellos (
+  servidor TEXT NOT NULL, clave TEXT NOT NULL, huella TEXT NOT NULL, pieza TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL,
+  suspendido TEXT, PRIMARY KEY (servidor, clave));
 """
 ESCANEO_S = 24 * 3600              # un escaneo de una huella vale un día: después se vuelve a mirar
 # Columnas que se sumaron después: un estado de una versión anterior se completa al abrirlo, sin perder nada.
@@ -350,10 +353,15 @@ def marcas_con(db, prefijo):
             db.execute("SELECT clave, desde FROM marcas WHERE clave LIKE ?", (prefijo.replace("%", "") + "%",))}
 
 
-def escalar(db, candidata_id, servidor, incidente, clase, texto, ahora):
+def escalar(db, candidata_id, servidor, incidente, clase, texto, ahora, sellos=()):
     """En una sola transacción: la candidata espera a una persona, el incidente se abre y el servidor queda bloqueado.
-    Un corte no puede dejar una cosa sin la otra."""
+    Un corte no puede dejar una cosa sin la otra. El sello de los servicios que tocó (`sellos`: [(clave, pieza)]) queda
+    suspendido hasta que se resuelva: lo que corre ahí lo cambió el vigía, y lo deja como lo deje una persona."""
     with db:
+        for clave, pieza in sellos:
+            db.execute("INSERT OR IGNORE INTO sellos (servidor, clave, huella, pieza, ts, suspendido) VALUES "
+                       "(?,?,'',?,?,?)", (servidor, clave, pieza, ahora, incidente))
+            db.execute("UPDATE sellos SET suspendido = ? WHERE servidor = ? AND clave = ?", (incidente, servidor, clave))
         db.execute("UPDATE candidatas SET estado = 'escalada', motivo = ?, actualizada = ? WHERE id = ?",
                    (clase, ahora, candidata_id))
         f = _preservar_cierre(db, incidente, ahora)
@@ -449,3 +457,51 @@ def anotar_corrida(db, ahora, resumen):
 def ultima_corrida(db):
     fila = db.execute("SELECT ts, resumen FROM corridas ORDER BY ts DESC LIMIT 1").fetchone()
     return (fila["ts"], json.loads(fila["resumen"])) if fila else (None, None)
+
+
+# --- 0.6.0, etapa 3: el sello (CONTRATO §10). ---
+def sellos(db, servidor):
+    """{clave: fila} de lo sellado en un servidor (los repositorios van con servidor vacío)."""
+    return {f["clave"]: dict(f) for f in db.execute("SELECT * FROM sellos WHERE servidor = ?", (servidor,))}
+
+
+def todos_los_sellos(db):
+    return [dict(f) for f in db.execute("SELECT * FROM sellos ORDER BY servidor, clave")]
+
+
+def sellar(db, servidor, clave, huella, pieza, ahora, solo_si_nuevo=False):
+    """Deja `huella` como lo sellado de esa clave y levanta su suspensión. Con `solo_si_nuevo`, solo si no había nada:
+    devuelve True si lo selló (dos pasadas a la vez no anuncian dos veces el mismo sello nuevo)."""
+    with db:
+        if solo_si_nuevo:
+            return db.execute("INSERT OR IGNORE INTO sellos (servidor, clave, huella, pieza, ts) VALUES (?,?,?,?,?)",
+                              (servidor, clave, huella, pieza, ahora)).rowcount == 1
+        db.execute("INSERT OR REPLACE INTO sellos (servidor, clave, huella, pieza, ts, suspendido) VALUES (?,?,?,?,?,NULL)",
+                   (servidor, clave, huella, pieza, ahora))
+        return True
+
+
+def olvidar_sello(db, servidor, clave):
+    with db:
+        db.execute("DELETE FROM sellos WHERE servidor = ? AND clave = ?", (servidor, clave))
+
+
+def en_curso(db, servidor):
+    """¿El ejecutor tiene algo abierto en ese servidor (un intento o un paso del diario)? Lo que corre ahí puede estar
+    cambiando por obra del vigía: el sello no se mira."""
+    return any(movimiento(db, servidor)[2:])
+
+
+def movimiento(db, servidor):
+    """(último paso del diario, último intento, pasos abiertos, intentos abiertos) de un servidor: si cambia mientras se
+    lo mide, el ejecutor se movió en el medio."""
+    d = db.execute("SELECT MAX(n) AS n, SUM(resultado IS NULL) AS abiertos FROM diario WHERE servidor = ?",
+                   (servidor,)).fetchone()
+    i = db.execute("SELECT MAX(n) AS n, SUM(resultado IS NULL) AS abiertos FROM intentos WHERE servidor = ?",
+                   (servidor,)).fetchone()
+    return (d["n"] or 0, i["n"] or 0, d["abiertos"] or 0, i["abiertos"] or 0)
+
+
+def ultimo_intento(db, candidata_id):
+    f = db.execute("SELECT * FROM intentos WHERE candidata = ? ORDER BY n DESC LIMIT 1", (candidata_id,)).fetchone()
+    return dict(f, datos=json.loads(f["datos"])) if f else None

@@ -24,6 +24,7 @@ _CLAVES = {"servidores", "propias", "componentes", "por_defecto", "maduracion_di
            "pausa_max_dias"}
 _CLAVES |= {"clases", "aviso_soporte_dias"}                # 0.6.0, etapa 1
 _COMPONENTE = {"nivel", "expuesto", "linea", "base", "nota", "playbook", "rama", "soporte_hasta"}
+_COMPONENTE |= {"sello"}                                    # 0.6.0, etapa 3 (CONTRATO §10)
 _RAMA_VERSION = re.compile(r"^\d{1,9}(\.\d{1,9}){0,3}$")
 _FECHA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Los tipos de acción que el ejecutor sabe hacer, y las acciones con nombre que cada uno le pide a la instancia.
@@ -35,12 +36,16 @@ PLAYBOOKS = {"imagen": ("respaldo_vigente", "aplicar_imagen", "verificar", "volv
              "propia": ("respaldo_vigente", "construir_propia", "aplicar_propia", "verificar", "volver_propia"),
              # El reinicio del servidor, para un kernel o una biblioteca que la rutina del sistema ya instaló. No tiene
              # vuelta atrás: va último en la pasada y, si algo no vuelve, escala.
-             "reinicio": ("respaldo_vigente", "reiniciar", "verificar_servidor")}
+             "reinicio": ("respaldo_vigente", "reiniciar", "verificar_servidor"),
+             # Un programa que corre fuera de los contenedores (0.6.0, etapa 3): la instancia lo baja, verifica su firma y lo
+             # instala; la vuelta atrás es instalar la versión anterior. Lo que se mide es la versión que imprime.
+             "programa": ("respaldo_vigente", "instalar_programa", "verificar_programa", "volver_programa")}
 ACCIONES = {"respaldo_vigente": (), "aplicar_imagen": ("servicio", "referencia"), "verificar": ("servicio",),
             "volver_imagen": ("servicio", "referencia"), "respaldar_datos": ("servicio", "marca"),
             "restaurar_datos": ("servicio", "marca"), "construir_propia": ("servicio", "base"),
             "aplicar_propia": ("servicio", "base"), "volver_propia": ("servicio", "base"), "reiniciar": (),
-            "verificar_servidor": ()}
+            "verificar_servidor": (), "instalar_programa": ("programa", "version"),
+            "verificar_programa": ("programa",), "volver_programa": ("programa", "version")}
 # Huecos que una acción de un servicio puede usar además de los suyos: el proyecto de compose, cuando dos proyectos
 # tienen un servicio con el mismo nombre.
 OPCIONALES = {a: ("proyecto",) for a, h in ACCIONES.items() if "servicio" in h}
@@ -68,6 +73,8 @@ def _componente(nombre, c, base):
         raise ConfigError(f"componente {nombre}: base inválida")
     if "playbook" in r and r["playbook"] not in PLAYBOOKS:
         raise ConfigError(f"componente {nombre}: playbook desconocido")
+    if "sello" in r and not isinstance(r["sello"], bool):
+        raise ConfigError(f"componente {nombre}: sello es sí o no")
     _rama(nombre, r)
     return r
 
@@ -142,16 +149,19 @@ def _repos(lista, servidores):
         raise ConfigError("repos es una lista")
     vistos, limpios = set(), []
     for r in lista:
-        if (not isinstance(r, dict) or set(r) - {"nombre", "servidor", "local", "remoto", "rama"}
+        if (not isinstance(r, dict) or set(r) - {"nombre", "servidor", "local", "remoto", "rama", "sellado"}
                 or not _NOMBRE.fullmatch(str(r.get("nombre"))) or r["nombre"] in vistos):
             raise ConfigError("repos: cada uno con nombre único, servidor, local, remoto y rama")
+        if not isinstance(r.get("sellado", False), bool):
+            raise ConfigError(f"repos {r['nombre']}: sellado es sí o no")
         if r.get("servidor") not in servidores or not _comando(r.get("local")):
             raise ConfigError(f"repos {r['nombre']}: servidor conocido y local como comando en lista")
         if (not isinstance(r.get("remoto"), str) or not _REMOTO.fullmatch(r["remoto"])
                 or not isinstance(r.get("rama"), str) or not _RAMA.fullmatch(r["rama"])):
             raise ConfigError(f"repos {r['nombre']}: remoto https y rama válidos")
         vistos.add(r["nombre"])
-        limpios.append({k: r[k] for k in ("nombre", "servidor", "local", "remoto", "rama")})
+        limpios.append({**{k: r[k] for k in ("nombre", "servidor", "local", "remoto", "rama")},
+                        "sellado": r.get("sellado", False)})
     return limpios
 
 
@@ -419,6 +429,77 @@ def _chequeos(lista):
     return limpios
 
 
+# --- 0.6.0, etapa 3: el sello (CONTRATO §10), los equipos que se actualizan por su vía (§11) y los programas que corren
+# fuera de los contenedores (§3 y §6). Se validan aparte y se suman a lo de arriba. ---
+_CLAVES |= {"sello", "equipos", "programas"}
+PROGRAMA = "programa/"              # el nombre de la pieza de un programa: no puede ser el de una imagen (sin registro)
+TOPE_EQUIPO_S = 120
+_PAQUETE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,99}$")
+_GITHUB = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
+_PROGRAMA = {"nombre", "servidor", "version", "fuente", "nivel", "linea", "rama", "soporte_hasta", "playbook", "nota"}
+
+
+def _sello(crudo):
+    """`sello.cada_min`: cada cuánto mira el sello `chequear`. Sin él, solo la corrida y el ejecutor."""
+    s = crudo.get("sello")
+    if s is None:
+        return {"cada_min": None}
+    if not isinstance(s, dict) or set(s) - {"cada_min"} or not _entero(s.get("cada_min"), 1, 10080):
+        raise ConfigError("sello: {cada_min}, de 1 a 10080")
+    return {"cada_min": s["cada_min"]}
+
+
+def _equipos(lista):
+    """Lo que se actualiza por su vía (un hipervisor, un controlador de dominio, un almacenamiento, un gateway): un lector
+    de la instancia que solo lee e imprime un JSON de forma fija. El vigía no aplica nada ahí."""
+    if not isinstance(lista, list):
+        raise ConfigError("equipos es una lista")
+    vistos, limpios = set(), []
+    for e in lista:
+        if (not isinstance(e, dict) or set(e) - {"nombre", "lector", "tope_s"} or not isinstance(e.get("nombre"), str)
+                or not _NOMBRE.fullmatch(e["nombre"]) or e["nombre"] in vistos):
+            raise ConfigError("equipos: cada uno con un nombre único, en minúsculas, dígitos y guiones, y su lector")
+        if not _comando(e.get("lector")) or not _entero(e.get("tope_s", TOPE_EQUIPO_S), 1, 600):
+            raise ConfigError(f"equipo {e['nombre']}: lector es un comando en lista y tope_s va de 1 a 600")
+        vistos.add(e["nombre"])
+        limpios.append({"nombre": e["nombre"], "lector": list(e["lector"]), "tope_s": e.get("tope_s", TOPE_EQUIPO_S)})
+    return limpios
+
+
+def _programas(lista, servidores, componentes):
+    """Los programas que corren fuera de los contenedores y de los paquetes del sistema: su servidor, el comando que
+    imprime la versión que corre, de dónde sale la nueva y, como un componente, su nivel, línea, rama y tipo de acción.
+    Devuelve la lista y el componente de cada uno (bajo `programa/<nombre>`). No heredan `por_defecto`: de fábrica,
+    nivel `nunca`."""
+    if not isinstance(lista, list):
+        raise ConfigError("programas es una lista")
+    vistos, limpios, comps = set(), [], {}
+    for p in lista:
+        if (not isinstance(p, dict) or set(p) - _PROGRAMA or not isinstance(p.get("nombre"), str)
+                or not _NOMBRE.fullmatch(p["nombre"]) or p["nombre"] in vistos):
+            raise ConfigError("programas: cada uno con un nombre único, en minúsculas, dígitos y guiones")
+        nombre = p["nombre"]
+        if p.get("servidor") not in servidores or not _comando(p.get("version")):
+            raise ConfigError(f"programa {nombre}: servidor conocido y version como comando en lista")
+        fuente = p.get("fuente")
+        if not (isinstance(fuente, dict) and len(fuente) == 1 and (
+                (isinstance(fuente.get("github"), str) and _GITHUB.fullmatch(fuente["github"])
+                 and ".." not in fuente["github"])
+                or (isinstance(fuente.get("paquete"), str) and _PAQUETE.fullmatch(fuente["paquete"])))):
+            raise ConfigError(f"programa {nombre}: fuente es «github» (dueño/repo) o «paquete» (su nombre)")
+        comp = _componente(f"programa {nombre}", {k: p[k] for k in _PROGRAMA - {"nombre", "servidor", "version", "fuente"}
+                                                  if k in p}, POR_DEFECTO)
+        if comp.get("playbook", "programa") != "programa":
+            raise ConfigError(f"programa {nombre}: su único tipo de acción es «programa»")
+        vistos.add(nombre)
+        limpios.append({"nombre": nombre, "servidor": p["servidor"], "version": list(p["version"]),
+                        "fuente": dict(fuente)})
+        comps[PROGRAMA + nombre] = comp
+    if any(k.startswith(PROGRAMA) for k in componentes):
+        raise ConfigError("componentes: «programa/…» es el nombre de un programa; se declara en programas")
+    return limpios, comps
+
+
 def validar(crudo):
     cfg = _validar_parches(crudo)
     latido = crudo.get("latido")
@@ -426,4 +507,9 @@ def validar(crudo):
         raise ConfigError("latido es un comando en lista")
     cfg["chequeos"] = _chequeos(crudo.get("chequeos", []))
     cfg["latido"] = list(latido) if latido is not None else None
+    cfg["sello"] = _sello(crudo)
+    cfg["equipos"] = _equipos(crudo.get("equipos", []))
+    nombres = {s["nombre"] for s in cfg["servidores"]}
+    cfg["programas"], comps = _programas(crudo.get("programas", []), nombres, cfg["componentes"])
+    cfg["componentes"].update(comps)
     return cfg

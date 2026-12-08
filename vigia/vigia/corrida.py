@@ -14,7 +14,7 @@ import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import analisis, censo, config as _config, escaner, estado, fuentes, informe, maquinas, repos
+from . import analisis, censo, config as _config, escaner, estado, fuentes, informe, maquinas, programas, repos, sello
 
 SIN_MEDIR_S = 24 * 3600
 _reloj = time.monotonic             # el tope del escáner es de toda la pasada de un servidor: imágenes y propuestas
@@ -214,11 +214,11 @@ def salud(cfg, ahora, horas):
 
 
 def correr(cfg, ahora=None, tomar=censo.tomar, pedir=fuentes.pedir, escanear=escaner.escanear, con_fuentes=True,
-           leer_local=repos._correr):
+           leer_local=repos._correr, leer_equipo=censo._leer_equipo):
     ahora = int(ahora if ahora is not None else time.time())
     candado = _candado(cfg["estado_dir"], ahora)
     try:
-        resultado = _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local)
+        resultado = _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local, leer_equipo)
         db = estado.abrir(cfg["estado_dir"])
         try:
             resultado["avisos"] = avisar(cfg, db, ahora)
@@ -358,7 +358,7 @@ def _clasificar(cfg, db, piezas, comando, kev, ahora, restante, escanear):
     return clases
 
 
-def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._correr):
+def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._correr, leer_equipo=censo._leer_equipo):
     consultadas = {}
 
     def consultar(tipo, registro, repo):
@@ -368,6 +368,8 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                 consultadas[clave] = {"estado": "desconocido", "motivo": "corrida sin fuentes", "etiquetas": [], "hay_mas": False}
             elif tipo == "docker_hub":
                 consultadas[clave] = fuentes.docker_hub(repo, pedir)
+            elif tipo == "github":
+                consultadas[clave] = fuentes.github(repo, pedir)
             else:
                 consultadas[clave] = fuentes.registro_oci(registro, repo, pedir, cfg["fuentes"]["destinos"])
         return consultadas[clave]
@@ -406,6 +408,7 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
     cambios = {"nuevas": [], "cerradas": [], "descartadas": []}
     servidores = []
     try:
+        sello._olvidar(cfg, db, ahora)
         for servidor in cfg["servidores"]:
             t = tomar(servidor, ahora, cfg["foto_vigencia_s"])
             sin_medir = t["estado"] != "ok" or t["foto"]["contenedores"] is None
@@ -417,10 +420,15 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                                    "piezas": None, "errores": []})
                 continue
             foto = t["foto"]
+            if not estado.en_curso(db, servidor["nombre"]):
+                # Mientras el ejecutor tiene algo abierto ahí (un corte lo dejó), lo que cambió puede ser obra suya.
+                sello.revisar_servidor(cfg, db, servidor["nombre"], foto, ahora)
             sis = analisis.sistema(foto)
             _sistema(cfg, db, servidor["nombre"], sis, ahora)
             piezas = analisis.piezas(cfg, servidor["nombre"], foto, consultar, detalle, ahora, fechas)
             if piezas is not None:
+                # Los programas son piezas más del servidor; el sistema sigue siendo la última.
+                piezas[-1:-1] = programas.piezas(cfg, servidor["nombre"], foto, consultar, leer_local, db, ahora)
                 ids = sorted({p["imagen_id"] for p in piezas if p["imagen_id"]})
                 # Una hoja remota se escanea con su propio escáner (un comando de la instancia que lo corre en la hoja).
                 comando = _config.escaner_de(cfg, servidor)
@@ -495,10 +503,13 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
             if censo_vm["estado"] == "ok":
                 estado.cerrar_por_prefijo(db, "maquina", ahora, salvo=vistos)
         lista_repos = repos.revisar(cfg, pedir, leer_local, con_fuentes) if cfg["repos"] else []
+        sello.revisar_repos(cfg, db, {x["nombre"]: x["local"] for x in lista_repos}, ahora)
+        lista_equipos = _equipos(cfg, db, ahora, leer_equipo)
         corrida = {"ts": ahora, "servidores": servidores, "cambios": cambios,
                    "kev": {"estado": kev["estado"], "motivo": kev.get("motivo", "")},
                    "fuentes": {k: {"estado": v["estado"], "motivo": v["motivo"]} for k, v in consultadas.items()},
-                   "maquinas": censo_vm, "repos": lista_repos, "incidentes": estado.incidentes(db)}
+                   "maquinas": censo_vm, "repos": lista_repos, "equipos": lista_equipos,
+                   "incidentes": estado.incidentes(db)}
         corrida["ficha"] = informe.publicar(cfg["registro_dir"], corrida)
         texto = informe.resumen(corrida)
         informe._escribir(os.path.join(cfg["estado_dir"], "resumen.txt"), texto)
@@ -590,3 +601,65 @@ def _soporte(cfg, db, servidor, piezas, ahora):
                          f"En {servidor}, {pieza} sigue la rama {comp['rama']}, con soporte hasta el "
                          f"{comp['soporte_hasta']}: hay que decidir el paso a otra rama y declararlo en la configuración "
                          "(rama y soporte_hasta).", ahora)
+
+
+# --- 0.6.0, etapa 3: los equipos que se actualizan por su vía (CONTRATO §11). El vigía no aplica nada ahí: verifica que
+# se apliquen y llama a una persona si no. ---
+_DE_EQUIPO = ("sin-medir", "automaticas", "seguridad", "reinicio", "version")
+
+
+def _equipos(cfg, db, ahora, leer):
+    """Lee cada equipo y abre o cierra sus incidentes. Un campo en `null` (no se pudo medir) no abre ni cierra el suyo, y
+    una lectura inválida no cambia nada salvo, pasado un día, `equipo-sin-medir-<nombre>`."""
+    vigentes = {f"equipo-{k}-{e['nombre']}" for e in cfg["equipos"] for k in _DE_EQUIPO}
+    estado.cerrar_por_prefijo(db, "equipo-", ahora, salvo=vigentes)
+    nombres = {e["nombre"] for e in cfg["equipos"]}
+    for prefijo in ("equipo-pend:", "equipo-version:"):
+        for resto in estado.marcas_con(db, prefijo):
+            if resto.split(":", 1)[0] not in nombres:
+                estado.desde(db, prefijo + resto, False, ahora)
+    for resto in estado.marcas_con(db, "equipo-"):
+        if "equipo-" + resto not in vigentes and not resto.startswith(("pend:", "version:")):
+            estado.desde(db, "equipo-" + resto, False, ahora)
+    lista = []
+    for e in cfg["equipos"]:
+        n = e["nombre"]
+        t = censo.tomar_equipo(e, ahora, cfg["foto_vigencia_s"], leer)
+        lista.append(t)
+        _durable(db, f"equipo-sin-medir-{n}", t["estado"] != "ok", ahora, SIN_MEDIR_S, "equipo sin medir",
+                 f"El vigía no puede leer el equipo {n} desde hace más de un día ({t['motivo'] or 'sin lectura'}): no "
+                 "sabe si se está actualizando.")
+        if t["estado"] != "ok":
+            continue
+        x = t["lectura"]
+        _durable(db, f"equipo-automaticas-{n}", None if x["automaticas"] is None else not x["automaticas"], ahora, 0,
+                 "equipo sin actualizaciones automáticas",
+                 f"En {n}, las actualizaciones automáticas están apagadas: nadie instala lo que sale.")
+        plazo = cfg["sistema_plazo_h"]
+        _durable(db, f"equipo-reinicio-{n}", x["reinicio_pedido"], ahora, plazo * 3600, "equipo pide reinicio",
+                 f"{n} pide reiniciar hace más de {plazo} h: lo instalado no está en uso hasta que se reinicie.")
+        if x["pendientes"] is not None:
+            # Cada pendiente de seguridad cuenta desde que apareció, por su nombre: si los de ayer entran y hoy salen
+            # otros, se está actualizando.
+            seguridad = {p["nombre"] for p in x["pendientes"] if p["seguridad"]}
+            mas_viejo = estado.desde_conjunto(db, f"equipo-pend:{n}:", seguridad, ahora)
+            if mas_viejo is not None and ahora - mas_viejo >= plazo * 3600:
+                viejos = sorted(c for c, d in estado.marcas_con(db, f"equipo-pend:{n}:").items()
+                                if ahora - d >= plazo * 3600)
+                estado.incidente(db, f"equipo-seguridad-{n}", "equipo con parches de seguridad pendientes",
+                                 f"En {n} hay actualizaciones de seguridad pendientes desde hace más de {plazo} h: "
+                                 f"{', '.join(viejos[:10])}{' y más' if len(viejos) > 10 else ''}.", ahora)
+            else:
+                estado.cerrar_incidente(db, f"equipo-seguridad-{n}", ahora)
+        if x["version"] is not None and x["disponible"] is not None:
+            # El atraso cuenta desde que la versión que corre quedó atrás: si se actualiza y sale otra, empieza de nuevo.
+            atrasada = {x["version"]} if x["disponible"] != x["version"] else set()
+            desde = estado.desde_conjunto(db, f"equipo-version:{n}:", atrasada, ahora)
+            ordinario = cfg["clases"]["ordinario"]["plazo_h"]
+            if desde is not None and ahora - desde >= ordinario * 3600:
+                estado.incidente(db, f"equipo-version-{n}", "equipo atrasado",
+                                 f"{n} corre {x['version']} y hay {x['disponible']} disponible desde hace más de "
+                                 f"{ordinario} h: no se está actualizando por su vía.", ahora)
+            else:
+                estado.cerrar_incidente(db, f"equipo-version-{n}", ahora)
+    return lista
