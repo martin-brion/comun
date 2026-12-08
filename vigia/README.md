@@ -274,3 +274,9 @@ como aviso sin comando y el recordatorio diario, lo retirado y lo que se borra a
 de 0.5.0 y de 0.6.0-dev.2 (también con dos procesos que lo abren a la vez); lo que corre sin forma de Debian, que queda
 desconocido y no cierra nada; el intento que se reconoce por su número y no por la hora (mismo segundo y reloj
 atrasado, al escalar y tras un corte); y la versión de origen con dos puntos cuando hay época.
+`RevisionCola` (en `test_cobertura.py`) tiene un caso por cada hallazgo de la revisión de la cola de avisos, con su número:
+el nombre de archivo de un identificador largo, acotado con una huella, y el error de archivo que deja el evento pendiente
+sin frenar a los otros incidentes; el índice de la cola y el plan de la consulta de recordatorios (se verifica con
+`EXPLAIN QUERY PLAN`, sin medir tiempos) y el estado viejo que recibe el índice solo; y la noticia ya emitida que no
+vuelve a salir después de la limpieza de los 90 días. La prueba de dos procesos que avisan a la vez ahora falla si uno de
+sus hilos lanza una excepción.

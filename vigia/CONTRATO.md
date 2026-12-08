@@ -234,7 +234,10 @@ aprobada por su batería, antes y después.
   (§7), y se escribe cuando ese evento sale. `<incidente>` es su identificador; si tiene caracteres fuera de
   `[A-Za-z0-9_-]`, se cambian por `-` y se agrega `.` y los 12 primeros de la huella (sha256) del identificador entero:
   dos incidentes distintos no comparten archivo. Un identificador limpio no tiene puntos, así que el nombre de uno
-  saneado nunca es el de uno limpio.
+  saneado nunca es el de uno limpio. Si el nombre pasa de 120 caracteres (el cierre y el temporal suman 16 más, y la
+  ruta del estado también cuenta), se corta a 107 y se le agrega la misma huella: un identificador largo y limpio
+  también lleva punto y huella. Un archivo que no se puede escribir deja ese evento pendiente y la pasada sigue con los
+  demás incidentes.
 - `<estado_dir>/avisos/<incidente>.cerrado.txt`: el cierre de un incidente cuyo aviso salió o se empezó a mandar (pudo
   haber llegado). Al escribirlo se retira el archivo abierto; el comando de aviso lo recibe igual que los otros. El
   archivo abierto que una versión anterior dejó con el nombre sin huella se retira también, si dice el texto de este
@@ -415,7 +418,10 @@ el estado, aparte de los incidentes. Cada vez que un incidente se abre (o se vue
   si nunca se empezó a mandar, su aviso. En ese caso el cierre no se anuncia: no se avisó nada que cerrar.
 
 Así, si mientras sale el aviso de un incidente otro proceso lo cierra y lo vuelve a abrir, salen el aviso de la apertura
-vieja, su cierre y el de la nueva, en ese orden. Lo que ya salió, o se retiró, se borra de la cola a los 90 días.
+vieja, su cierre y el de la nueva, en ese orden. Lo que ya salió, o se retiró, se borra de la cola a los 90 días. Que una noticia ya
+salió se guarda aparte (una marca `noticia:<identificador>` en el estado) y no se borra con la cola: la misma noticia no
+sale de nuevo tras la limpieza. Los recordatorios se calculan con una sola consulta agrupada y el índice
+`avisos_por_incidente` (el estado viejo lo recibe al abrirse), para que la transacción de escritura sea corta.
 
 | Incidente | Se abre | Se cierra |
 |---|---|---|
