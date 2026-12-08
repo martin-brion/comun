@@ -5,6 +5,7 @@ ser un tropiezo: un servidor que no se deja medir, parches de seguridad del sist
 expuesto sin arreglo publicado, una máquina virtual ausente y el vigía en pausa por demasiado tiempo. Cada uno se
 cierra solo cuando deja de pasar.
 """
+import hashlib
 import json
 import os
 import re
@@ -67,7 +68,36 @@ def _avisador(argv, tope):
 
 
 def _archivo(i):
+    """El nombre del archivo de aviso de un incidente. Un identificador con caracteres fuera de `[A-Za-z0-9_-]` se sanea y
+    lleva además una huella del identificador entero: dos incidentes distintos no comparten archivo."""
+    limpio = _archivo_viejo(i)
+    if limpio == i["id"]:
+        return limpio
+    return f"{limpio}-{hashlib.sha256(i['id'].encode('utf-8')).hexdigest()[:12]}"
+
+
+def _archivo_viejo(i):
+    """El nombre que le daban las versiones anteriores, sin huella: dos identificadores podían compartirlo."""
     return re.sub(r"[^A-Za-z0-9_-]", "-", i["id"])
+
+
+def _cuerpo(i):
+    return f"Vigía de parches · {'aviso' if i['tipo'] == 'noticia' else i['clase']}\n\n{i['texto']}\n"
+
+
+def _retirar_viejo(carpeta, i):
+    """El aviso abierto que una versión anterior dejó con el nombre sin huella se retira al cerrarse, solo si es el suyo
+    (dice su texto): ese nombre podía ser también el de otro incidente, que sigue abierto."""
+    if _archivo_viejo(i) == _archivo(i):
+        return
+    ruta = os.path.join(carpeta, _archivo_viejo(i) + ".txt")
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            suyo = f.read() == _cuerpo(i)
+        if suyo:
+            os.unlink(ruta)
+    except (OSError, UnicodeDecodeError):
+        pass
 
 
 def _avisar(cfg, db, ahora, correr=_avisador):
@@ -80,8 +110,7 @@ def _avisar(cfg, db, ahora, correr=_avisador):
     for i in estado.por_avisar(db, ahora):
         os.makedirs(carpeta, exist_ok=True)
         ruta = os.path.join(carpeta, _archivo(i) + ".txt")
-        titulo = "aviso" if i["tipo"] == "noticia" else i["clase"]
-        informe._escribir(ruta, f"Vigía de parches · {titulo}\n\n{i['texto']}\n")
+        informe._escribir(ruta, _cuerpo(i))
         rutas.append(ruta)
         if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
             estado.avisado(db, i["id"], ahora, apertura=i["apertura"])
@@ -91,6 +120,7 @@ def _avisar(cfg, db, ahora, correr=_avisador):
             os.unlink(os.path.join(carpeta, _archivo(i) + ".txt"))
         except OSError:
             pass
+        _retirar_viejo(carpeta, i)
         ruta = os.path.join(carpeta, _archivo(i) + ".cerrado.txt")
         informe._escribir(ruta, f"Vigía de parches · resuelto: {i['clase']}\n\nSe resolvió el "
                                 f"{informe._cuando(i['cerrado'])}. Era:\n\n{i['texto']}\n")

@@ -536,6 +536,47 @@ class Revision060(Unico):
         self.assertEqual(len(cierres), 2)
         self.assertIn("soporte hasta el 2027-02-01", cierres[-1])
 
+    # 4
+    PARECIDO = "soporte-principal-docker.io/ejemplo-app"          # saneado, da lo mismo que SOPORTE
+
+    def test_4_dos_incidentes_distintos_no_comparten_archivo_de_aviso(self):
+        db = self.db()
+        for clave in (self.SOPORTE, self.PARECIDO):
+            estado.incidente(db, clave, "fin de soporte", f"de {clave}", AHORA)
+        rutas = corrida.avisar(self.cfg, db, AHORA)                   # sin comando de aviso: el archivo es el aviso
+        archivos = {}
+        for ruta in rutas:
+            with open(ruta, encoding="utf-8") as f:
+                archivos[f.read().rsplit("\n\n", 1)[1].strip()] = ruta
+        self.assertEqual(set(archivos), {f"de {self.SOPORTE}", f"de {self.PARECIDO}"})
+        estado.cerrar_incidente(db, self.SOPORTE, AHORA + 60)
+        (cierre,) = corrida.avisar(self.cfg, db, AHORA + 120)
+        self.assertTrue(cierre.endswith(".cerrado.txt"))
+        self.assertFalse(os.path.exists(archivos[f"de {self.SOPORTE}"]))
+        self.assertTrue(os.path.exists(archivos[f"de {self.PARECIDO}"]))      # cerrar uno no retira el aviso del otro
+        # Un identificador sin caracteres que sanear conserva su nombre de siempre.
+        self.assertEqual(corrida._archivo({"id": "chequeo-web"}), "chequeo-web")
+
+    def test_4_el_aviso_abierto_con_el_nombre_viejo_se_retira_al_cerrarse_si_es_suyo(self):
+        db = self.db()
+        for clave in (self.SOPORTE, self.PARECIDO):
+            estado.incidente(db, clave, "fin de soporte", f"de {clave}", AHORA)
+        with db:
+            db.execute("UPDATE incidentes SET avisado = ?", (AHORA,))
+        # Lo que dejó una versión anterior: los dos avisados y un solo archivo, con el nombre sin huella y el texto del
+        # último que avisó.
+        carpeta = os.path.join(self.cfg["estado_dir"], "avisos")
+        os.makedirs(carpeta)
+        viejo = os.path.join(carpeta, "soporte-principal-docker-io-ejemplo-app.txt")
+        with open(viejo, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"Vigía de parches · fin de soporte\n\nde {self.PARECIDO}\n")
+        estado.cerrar_incidente(db, self.SOPORTE, AHORA + 60)
+        corrida.avisar(self.cfg, db, AHORA + 120)
+        self.assertTrue(os.path.exists(viejo))                         # dice el texto del otro: no es suyo
+        estado.cerrar_incidente(db, self.PARECIDO, AHORA + 180)
+        corrida.avisar(self.cfg, db, AHORA + 240)
+        self.assertFalse(os.path.exists(viejo))
+
 
 if __name__ == "__main__":
     unittest.main()
