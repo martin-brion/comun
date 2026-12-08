@@ -84,7 +84,7 @@ def _archivo_viejo(i):
 
 
 def _cuerpo(i):
-    return f"Vigía de parches · {'aviso' if i['tipo'] == 'noticia' else i['clase']}\n\n{i['texto']}\n"
+    return f"Vigía de parches · {'aviso' if i['evento'] == 'noticia' else i['clase']}\n\n{i['texto']}\n"
 
 
 def _retirar_viejo(carpeta, i):
@@ -103,32 +103,36 @@ def _retirar_viejo(carpeta, i):
 
 
 def _avisar(cfg, db, ahora, correr=_avisador):
-    """Deja un archivo por incidente que pide aviso (uno al abrirse y un recordatorio por día), uno por noticia y uno por
-    cada cierre de un incidente avisado; si la instancia definió un comando de aviso, se lo pasa. Un aviso cuenta como
-    dado recién cuando el comando sale con cero: si falla, se reintenta en la pasada siguiente. El canal es de la
-    instancia: no puede depender de lo que el vigía actualiza."""
+    """Manda lo pendiente de la cola de avisos (CONTRATO §7), en el orden en que pasó: el aviso de cada apertura de un
+    incidente, su recordatorio diario, su cierre y las noticias. Cada evento deja su archivo (§5) y, si la instancia
+    definió un comando de aviso, se lo pasa. Antes de llamar al canal se anota que se empezó a mandar; recién cuando el
+    comando sale con cero se marca como enviado, por su número de evento. Si falla, se reintenta en la pasada siguiente,
+    y lo que sigue de ese mismo incidente espera: no se adelanta a lo que todavía no salió. Un corte antes de marcar lo
+    vuelve a mandar: un aviso repetido es preferible a uno perdido. El canal es de la instancia: no puede depender de lo
+    que el vigía actualiza."""
     carpeta = os.path.join(cfg["estado_dir"], "avisos")
-    rutas = []
-    for i in estado.por_avisar(db, ahora):
+    rutas, frenados = [], set()
+    for e in estado.por_avisar(db, ahora):
+        if e["id"] in frenados or not estado.tomar_aviso(db, e["n"], ahora):
+            continue
         os.makedirs(carpeta, exist_ok=True)
-        ruta = os.path.join(carpeta, _archivo(i) + ".txt")
-        informe._escribir(ruta, _cuerpo(i))
+        if e["evento"] == "cerrado":
+            try:
+                os.unlink(os.path.join(carpeta, _archivo(e) + ".txt"))
+            except OSError:
+                pass
+            _retirar_viejo(carpeta, e)
+            ruta = os.path.join(carpeta, _archivo(e) + ".cerrado.txt")
+            informe._escribir(ruta, f"Vigía de parches · resuelto: {e['clase']}\n\nSe resolvió el "
+                                    f"{informe._cuando(e['ts'])}. Era:\n\n{e['texto']}\n")
+        else:
+            ruta = os.path.join(carpeta, _archivo(e) + ".txt")
+            informe._escribir(ruta, _cuerpo(e))
         rutas.append(ruta)
         if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
-            estado.avisado(db, i["id"], ahora, apertura=i["apertura"], enviado=i)
-    for i in estado.por_avisar_cierre(db, ahora):
-        os.makedirs(carpeta, exist_ok=True)
-        try:
-            os.unlink(os.path.join(carpeta, _archivo(i) + ".txt"))
-        except OSError:
-            pass
-        _retirar_viejo(carpeta, i)
-        ruta = os.path.join(carpeta, _archivo(i) + ".cerrado.txt")
-        informe._escribir(ruta, f"Vigía de parches · resuelto: {i['clase']}\n\nSe resolvió el "
-                                f"{informe._cuando(i['cerrado'])}. Era:\n\n{i['texto']}\n")
-        rutas.append(ruta)
-        if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
-            estado.avisado(db, i["id"], ahora, cierre=True, apertura=i["apertura"])
+            estado.aviso_enviado(db, e["n"], ahora)
+        else:
+            frenados.add(e["id"])
     return rutas
 
 
@@ -204,8 +208,8 @@ def salud(cfg, ahora, horas):
         ruta = os.path.abspath(os.path.join(cfg["estado_dir"], "vigia.sqlite3")).replace("\\", "/")
         db = sqlite3.connect(f"file:{ruta}?mode=ro", uri=True, timeout=10)
         try:
-            abiertos = db.execute("SELECT COUNT(*) FROM incidentes WHERE cerrado IS NULL AND "
-                                  "COALESCE(tipo, 'incidente') = 'incidente'").fetchone()[0]
+            # Un estado que una versión anterior dejó sin poner al día tiene noticias en `incidentes`: van cerradas.
+            abiertos = db.execute("SELECT COUNT(*) FROM incidentes WHERE cerrado IS NULL").fetchone()[0]
         finally:
             db.close()
     except sqlite3.Error:

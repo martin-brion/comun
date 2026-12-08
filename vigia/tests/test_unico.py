@@ -999,7 +999,8 @@ class SegundaRevision(Unico):
         corrida.avisar(cfg, db, AHORA + 120, lambda a, t: 1)              # el cierre no salió
         estado.incidente(db, "pausa", "vigía en pausa", "texto", AHORA + 180)
         rutas = corrida.avisar(cfg, db, AHORA + 240, lambda a, t: 0)
-        self.assertTrue(any("resuelto" in os.path.basename(r) for r in rutas))
+        # El cierre de la apertura anterior sigue en la cola y sale antes que la nueva.
+        self.assertEqual([os.path.basename(r) for r in rutas], ["pausa.cerrado.txt", "pausa.txt"])
 
     # 11
     def test_la_ficha_de_acceso_no_se_pide_a_un_servidor_no_aprobado(self):
@@ -1122,7 +1123,7 @@ class TerceraRevision(Unico):
         corrida.avisar(cfg, db, AHORA + 120, lambda a, t: 1)
         estado.escalar(db, "x", "principal", "roto-x", "vuelta atrás fallida", "t", AHORA + 180)
         rutas = corrida.avisar(cfg, db, AHORA + 240, lambda a, t: 0)
-        self.assertTrue(any("resuelto" in os.path.basename(r) for r in rutas))
+        self.assertEqual([os.path.basename(r) for r in rutas], ["roto-x.cerrado.txt", "roto-x.txt"])
 
     # 6
     def test_cada_peticion_a_un_registro_lleva_sus_destinos(self):

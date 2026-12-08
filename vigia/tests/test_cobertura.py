@@ -5,6 +5,8 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -12,7 +14,7 @@ from vigia import analisis, config, corrida, escaner, estado, fuentes
 
 import datos
 from datos import AHORA, H, H2, H3, H4, Red, tag
-from test_ejecutor import ACCIONES, BOT, CON_PROPIAS, ServidorPropio
+from test_ejecutor import ACCIONES, BOT, CON_PROPIAS, Corte, ServidorPropio
 from test_unico import DIA, KEV, PG, REINICIO, RECIENTE, VIEJA, Maquina, Unico
 
 ALTA = "CVE-2099-0002"
@@ -519,10 +521,12 @@ class Revision060(Unico):
         avisar, enviados = self.reabrir_mientras_sale(cfg, ["soporte hasta el 2027-02-01"], AHORA + 1)
         corrida.avisar(cfg, db, AHORA, avisar)
         corrida.avisar(cfg, db, AHORA + 60, avisar)
-        # Las aperturas (el cierre de la primera sale aparte, como noticia: RevisionDev2, hallazgo 5).
-        suyo = corrida._archivo({"id": self.SOPORTE}) + ".txt"
-        self.assertEqual([t.rsplit("\n\n", 1)[1] for a, t in enviados if a == suyo],
-                         ["soporte hasta el 2027-03-01\n", "soporte hasta el 2027-02-01\n"])
+        # La apertura que salía, su cierre (la cola lo guardó al cerrarse: ya había empezado a salir) y la nueva.
+        suyo = corrida._archivo({"id": self.SOPORTE})
+        self.assertEqual([(a, t.rsplit("\n\n", 1)[1]) for a, t in enviados],
+                         [(suyo + ".txt", "soporte hasta el 2027-03-01\n"),
+                          (suyo + ".cerrado.txt", "soporte hasta el 2027-03-01\n"),
+                          (suyo + ".txt", "soporte hasta el 2027-02-01\n")])
 
     def test_2_una_reapertura_durante_el_aviso_de_un_cierre_avisa_su_propio_cierre(self):
         cfg = self.config(aviso=["accion", "avisar"])
@@ -565,7 +569,7 @@ class Revision060(Unico):
         for clave in (self.SOPORTE, self.PARECIDO):
             estado.incidente(db, clave, "fin de soporte", f"de {clave}", AHORA)
         with db:
-            db.execute("UPDATE incidentes SET avisado = ?", (AHORA,))
+            db.execute("UPDATE avisos SET intentado = ?, enviado = ?", (AHORA, AHORA))
         # Lo que dejó una versión anterior: los dos avisados y un solo archivo, con el nombre sin huella y el texto del
         # último que avisó.
         carpeta = os.path.join(self.cfg["estado_dir"], "avisos")
@@ -655,7 +659,8 @@ class RevisionDev2(Unico):
         proceso (con su propia conexión) cierre el incidente y lo vuelva a abrir con otro texto."""
         def avisar(argv, tope):
             with open(argv[-1], encoding="utf-8") as f:
-                enviados.append(f.read().rsplit("\n\n", 1)[1].strip())
+                enviados.append(("cierre: " if argv[-1].endswith(".cerrado.txt") else "")
+                                + f.read().rsplit("\n\n", 1)[1].strip())
             if len(enviados) == envio:
                 otra = estado.abrir(cfg["estado_dir"])
                 try:
@@ -675,16 +680,16 @@ class RevisionDev2(Unico):
         self.momento = AHORA + 1
         corrida.avisar(cfg, db, AHORA, avisar)                      # sale A; mientras, se cierra y se reabre como B
         corrida.avisar(cfg, db, AHORA + 60, avisar)
-        self.assertEqual(enviados, ["soporte hasta el 2027-03-01",
-                                    "Se resolvió mientras salía su aviso: soporte hasta el 2027-03-01",
+        # El cierre de A sale como el cierre de cualquier apertura, entre las dos (la cola, RevisionDev2b).
+        self.assertEqual(enviados, ["soporte hasta el 2027-03-01", "cierre: soporte hasta el 2027-03-01",
                                     "soporte hasta el 2027-02-01"])
         self.assertEqual(corrida.avisar(cfg, db, AHORA + 120, avisar), [])
         estado.cerrar_incidente(db, self.SOPORTE, AHORA + 180)
         corrida.avisar(cfg, db, AHORA + 240, avisar)
-        self.assertIn("soporte hasta el 2027-02-01", enviados[-1])  # y después el cierre de B
+        self.assertEqual(enviados[-1], "cierre: soporte hasta el 2027-02-01")  # y después el cierre de B
 
     def test_5_un_recordatorio_que_salia_no_duplica_el_cierre(self):
-        # Con su primer aviso ya dado, quien la reabre guarda su cierre: la confirmación tardía no suma otro.
+        # El cierre de A se encola una sola vez, aunque lo que salía al cerrarse fuera un recordatorio.
         cfg = self.config(aviso=["accion", "avisar"])
         db = self.db()
         estado.incidente(db, self.SOPORTE, "fin de soporte", "soporte hasta el 2027-03-01", AHORA)
@@ -694,8 +699,8 @@ class RevisionDev2(Unico):
         corrida.avisar(cfg, db, AHORA, avisar)                      # el primer aviso de A
         corrida.avisar(cfg, db, AHORA + DIA, avisar)                # su recordatorio; mientras, se reabre como B
         corrida.avisar(cfg, db, AHORA + DIA + 60, avisar)
-        self.assertEqual(len([t for t in enviados if "resolvió" in t or "resuelto" in t]), 1, enviados)
-        self.assertIn("soporte hasta el 2027-02-01", enviados)
+        self.assertEqual(enviados, ["soporte hasta el 2027-03-01", "soporte hasta el 2027-03-01",
+                                    "cierre: soporte hasta el 2027-03-01", "soporte hasta el 2027-02-01"])
 
     # 9
     def test_9_si_el_plazo_empieza_de_nuevo_por_un_cambio_de_origen_el_vencido_se_cierra(self):
@@ -719,6 +724,392 @@ class RevisionDev2(Unico):
         # Con el plazo nuevo vencido se abre de nuevo.
         correr(AHORA + 64 * DIA)
         self.assertIn(plazo, self.incidentes())
+
+
+class Conexion:
+    """Una conexión que delega todo en la de verdad: sirve para intercalar o cortar lo que hace."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getattr__(self, nombre):
+        return getattr(self._db, nombre)
+
+    def __enter__(self):
+        return self._db.__enter__()
+
+    def __exit__(self, *a):
+        return self._db.__exit__(*a)
+
+    def execute(self, sql, *a):
+        return self._db.execute(sql, *a)
+
+
+class LeeYEspera(Conexion):
+    """En su primera lectura de `incidentes` avisa `leyo` y espera `sigue` (como mucho `espera` segundos). La lectura
+    termina entera antes de esperar: lo único que puede frenar a otro proceso mientras tanto es el permiso de escritura,
+    si lo tomó antes de leer."""
+
+    def __init__(self, db, leyo, sigue, espera):
+        super().__init__(db)
+        self._leyo, self._sigue, self._espera, self._hecho = leyo, sigue, espera, False
+
+    def execute(self, sql, *a):
+        r = self._db.execute(sql, *a)
+        if not self._hecho and sql.lstrip().upper().startswith("SELECT") and "FROM incidentes" in sql:
+            filas = r.fetchall()
+            r = mock.Mock(fetchone=lambda: filas[0] if filas else None, fetchall=lambda: filas)
+            self._hecho = True
+            self._leyo.set()
+            self._sigue.wait(self._espera)
+        return r
+
+
+class AvisaAlConfirmar(Conexion):
+    """La conexión de quien avisa: la transacción que termina después de `armar` (la confirmación de lo que salió) avisa
+    `confirmo` y espera `sigue` (como mucho `espera` segundos) antes de seguir."""
+
+    def __init__(self, db, confirmo, sigue, espera):
+        super().__init__(db)
+        self._confirmo, self._sigue, self._espera, self.armada = confirmo, sigue, espera, False
+
+    def __exit__(self, *a):
+        r = self._db.__exit__(*a)
+        if self.armada:
+            self.armada = False
+            self._confirmo.set()
+            self._sigue.wait(self._espera)
+        return r
+
+
+class CortaAlEncolar(Conexion):
+    """Una conexión que muere a mitad de una reapertura: después de cambiar el incidente, al encolar su aviso."""
+
+    def execute(self, sql, *a):
+        if sql.lstrip().upper().startswith("INSERT") and "avisos" in sql:
+            raise Corte()
+        return self._db.execute(sql, *a)
+
+
+class RevisionDev2b(Unico):
+    """Un caso por cada hallazgo de la revisión de las correcciones de 0.6.0-dev.2 que toca los avisos (1, 2 y 3), con su
+    número, y la cola durable que los corrige: cortes en cada punto, dos conexiones a la misma base y la migración de un
+    estado de una versión anterior."""
+
+    COLA = "chequeo-cola"
+    OTRO = "chequeo-cola-resuelto-a0"                     # el identificador que tomaba la noticia compensatoria
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = self.config(aviso=["accion", "avisar"])
+        self.enviados = []
+
+    def entregar(self, argv, tope=None):
+        """El canal de mentira: anota (archivo, texto) de lo que recibió y sale bien."""
+        with open(argv[-1], encoding="utf-8") as f:
+            self.enviados.append((os.path.basename(argv[-1]), f.read().rsplit("\n\n", 1)[1].strip()))
+        return 0
+
+    def otro_proceso(self, *pasos):
+        """Lo que hace otro proceso, con su propia conexión: (función de estado, argumentos)."""
+        otra = estado.abrir(self.cfg["estado_dir"])
+        try:
+            for funcion, *args in pasos:
+                funcion(otra, *args)
+        finally:
+            otra.close()
+
+    def reabrir(self, identificador, texto, ahora):
+        self.otro_proceso((estado.cerrar_incidente, identificador, ahora),
+                          (estado.incidente, identificador, "chequeo", texto, ahora))
+
+    def nombre(self, identificador, cierre=False):
+        return corrida._archivo({"id": identificador}) + (".cerrado.txt" if cierre else ".txt")
+
+    # 1
+    def test_1_una_reapertura_no_se_intercala_con_la_confirmacion_de_otro_proceso(self):
+        """El intercalado de la revisión: A sale; otro proceso la cierra; un tercero empieza a reabrirla y lee; el que
+        mandó A confirma; el tercero reemplaza la fila. Sin tomar el permiso de escritura antes de leer, el cierre de A
+        se pierde. Con la reapertura indivisible, la confirmación espera a que termine, y el cierre de A sale de la
+        cola."""
+        leyo, confirmo, reabrio = threading.Event(), threading.Event(), threading.Event()
+        db = AvisaAlConfirmar(self.db(), confirmo, reabrio, 10)
+        estado.incidente(db, self.COLA, "chequeo", "A", AHORA)
+        hilos = []
+
+        def reabrir():
+            otra = estado.abrir(self.cfg["estado_dir"])
+            try:
+                estado.incidente(LeeYEspera(otra, leyo, confirmo, 1), self.COLA, "chequeo", "B", AHORA + 2)
+            finally:
+                otra.close()
+                reabrio.set()
+
+        def avisar(argv, tope):
+            self.entregar(argv)
+            if len(self.enviados) == 1:
+                self.otro_proceso((estado.cerrar_incidente, self.COLA, AHORA + 1))
+                hilos.append(threading.Thread(target=reabrir, daemon=True))
+                hilos[0].start()
+                self.assertTrue(leyo.wait(10))                      # quien reabre ya leyó el incidente
+                db.armada = True                                    # lo que sigue es la confirmación de A
+            return 0
+        corrida.avisar(self.cfg, db, AHORA, avisar)
+        hilos[0].join(30)
+        corrida.avisar(self.cfg, db, AHORA + 60, avisar)
+        self.assertEqual(self.enviados, [(self.nombre(self.COLA), "A"), (self.nombre(self.COLA, True), "A"),
+                                         (self.nombre(self.COLA), "B")])
+
+    # 2
+    def test_2_el_cierre_de_una_apertura_no_ocupa_el_identificador_de_otro_incidente(self):
+        db = self.db()
+        estado.incidente(db, self.OTRO, "chequeo", "la otra cola", AHORA - 10)
+        estado.incidente(db, self.COLA, "chequeo", "A", AHORA)
+
+        def avisar(argv, tope):
+            self.entregar(argv)
+            if self.enviados[-1] == (self.nombre(self.COLA), "A"):
+                self.reabrir(self.COLA, "B", AHORA + 1)              # se cierra y se reabre mientras sale A
+            return 0
+        corrida.avisar(self.cfg, db, AHORA, avisar)
+        corrida.avisar(self.cfg, db, AHORA + 60, avisar)
+        self.assertEqual(self.enviados, [(self.nombre(self.OTRO), "la otra cola"), (self.nombre(self.COLA), "A"),
+                                         (self.nombre(self.COLA, True), "A"), (self.nombre(self.COLA), "B")])
+        self.assertEqual(set(self.incidentes()), {self.COLA, self.OTRO})
+
+    def test_2_un_incidente_con_el_identificador_de_un_aviso_sigue_siendo_un_incidente(self):
+        db = self.db()
+        estado.incidente(db, self.COLA, "chequeo", "A", AHORA)
+
+        def avisar(argv, tope):
+            self.entregar(argv)
+            if self.enviados[-1] == (self.nombre(self.COLA), "A"):
+                self.reabrir(self.COLA, "B", AHORA + 1)
+            return 0
+        corrida.avisar(self.cfg, db, AHORA, avisar)
+        # Después aparece el otro chequeo, con el identificador que tomaba la noticia compensatoria.
+        estado.incidente(db, self.OTRO, "chequeo", "la otra cola", AHORA + 30)
+        corrida.avisar(self.cfg, db, AHORA + 60, avisar)
+        self.assertEqual(set(self.incidentes()), {self.COLA, self.OTRO})
+        self.assertIn((self.nombre(self.OTRO), "la otra cola"), self.enviados)
+        estado.cerrar_incidente(db, self.OTRO, AHORA + 90)
+        corrida.avisar(self.cfg, db, AHORA + 120, avisar)
+        self.assertEqual(self.enviados[-1], (self.nombre(self.OTRO, True), "la otra cola"))
+
+    # 3
+    def test_3_un_corte_despues_de_mandar_mientras_otro_proceso_reabre_no_pierde_el_cierre(self):
+        """El caso de la revisión: el canal entrega A; mientras, otro proceso la cierra y la reabre como B; el proceso que
+        avisaba muere antes de marcarla. Que A empezó a salir quedó escrito antes de llamar al canal: su cierre se
+        encola al cerrarse, y A se repite porque no se sabe si llegó."""
+        db = self.db()
+        estado.incidente(db, self.COLA, "chequeo", "A", AHORA)
+
+        def entregar_y_morir(argv, tope):
+            self.entregar(argv)
+            self.reabrir(self.COLA, "B", AHORA + 1)
+            raise Corte()
+        with self.assertRaises(Corte):
+            corrida.avisar(self.cfg, db, AHORA, entregar_y_morir)
+        corrida.avisar(self.cfg, self.db(), AHORA + 60, self.entregar)          # el proceso siguiente
+        self.assertEqual(self.enviados, [(self.nombre(self.COLA), "A"), (self.nombre(self.COLA), "A"),
+                                         (self.nombre(self.COLA, True), "A"), (self.nombre(self.COLA), "B")])
+        self.assertEqual(corrida.avisar(self.cfg, self.db(), AHORA + 120, self.entregar), [])
+
+    def test_3_un_corte_antes_de_mandar_no_pierde_el_aviso_ni_su_cierre(self):
+        db = self.db()
+        estado.incidente(db, self.COLA, "chequeo", "A", AHORA)
+
+        def morir(argv, tope):
+            raise Corte()                                       # muere antes de que el canal lo reciba
+        with self.assertRaises(Corte):
+            corrida.avisar(self.cfg, db, AHORA, morir)
+        # Mientras, se resolvió. No se sabe si el aviso llegó: salen el aviso y su cierre, en orden.
+        estado.cerrar_incidente(db, self.COLA, AHORA + 30)
+        corrida.avisar(self.cfg, self.db(), AHORA + 60, self.entregar)
+        self.assertEqual(self.enviados, [(self.nombre(self.COLA), "A"), (self.nombre(self.COLA, True), "A")])
+        self.assertEqual(corrida.avisar(self.cfg, self.db(), AHORA + 120, self.entregar), [])
+
+    def test_3_un_corte_despues_de_mandar_y_antes_de_marcar_lo_repite_una_sola_vez(self):
+        db = self.db()
+        estado.incidente(db, self.COLA, "chequeo", "A", AHORA)
+
+        def entregar_y_morir(argv, tope):
+            self.entregar(argv)
+            raise Corte()
+        with self.assertRaises(Corte):
+            corrida.avisar(self.cfg, db, AHORA, entregar_y_morir)
+        corrida.avisar(self.cfg, self.db(), AHORA + 60, self.entregar)
+        corrida.avisar(self.cfg, self.db(), AHORA + 120, self.entregar)
+        self.assertEqual(self.enviados, [(self.nombre(self.COLA), "A")] * 2)
+
+    def test_3_un_corte_durante_una_reapertura_no_deja_nada_a_medias(self):
+        db = self.db()
+        estado.incidente(db, self.COLA, "chequeo", "A", AHORA)
+        corrida.avisar(self.cfg, db, AHORA, self.entregar)
+        estado.cerrar_incidente(db, self.COLA, AHORA + 30)                   # su cierre queda en la cola
+        otra = estado.abrir(self.cfg["estado_dir"])
+        self.addCleanup(otra.close)
+        with self.assertRaises(Corte):
+            estado.incidente(CortaAlEncolar(otra), self.COLA, "chequeo", "B", AHORA + 40)
+        self.assertNotIn(self.COLA, self.incidentes())                          # la reapertura no quedó a medias
+        estado.incidente(db, self.COLA, "chequeo", "B", AHORA + 50)
+        corrida.avisar(self.cfg, db, AHORA + 60, self.entregar)
+        self.assertEqual(self.enviados, [(self.nombre(self.COLA), "A"), (self.nombre(self.COLA, True), "A"),
+                                         (self.nombre(self.COLA), "B")])
+
+    # La cola, sin cortes.
+    def test_dos_procesos_que_avisan_a_la_vez_no_mandan_dos_veces_lo_mismo(self):
+        db = self.db()
+        for i in range(3):
+            estado.incidente(db, f"chequeo-{i}", "chequeo", f"texto {i}", AHORA)
+        mandando, seguir = threading.Event(), threading.Event()
+
+        def lento(argv, tope):
+            self.entregar(argv)
+            if len(self.enviados) == 1:
+                mandando.set()
+                seguir.wait(10)                         # el primer proceso sigue mandando mientras el otro arranca
+            return 0
+
+        def proceso(canal):
+            otra = estado.abrir(self.cfg["estado_dir"])
+            try:
+                corrida.avisar(self.cfg, otra, AHORA, canal)
+            finally:
+                otra.close()
+        primero = threading.Thread(target=proceso, args=(lento,), daemon=True)
+        primero.start()
+        self.assertTrue(mandando.wait(10))
+        segundo = threading.Thread(target=proceso, args=(self.entregar,), daemon=True)
+        segundo.start()
+        time.sleep(0.5)
+        seguir.set()
+        primero.join(30)
+        segundo.join(30)
+        self.assertEqual(sorted(self.enviados), [(f"chequeo-{i}.txt", f"texto {i}") for i in range(3)])
+
+    def test_sin_comando_el_archivo_es_el_aviso_y_el_recordatorio_sale_cada_dia(self):
+        cfg = self.config()
+        db = self.db()
+        estado.incidente(db, "pausa", "vigía en pausa", "texto", AHORA)
+        (ruta,) = corrida.avisar(cfg, db, AHORA)
+        self.assertEqual(os.path.basename(ruta), "pausa.txt")
+        self.assertEqual(corrida.avisar(cfg, db, AHORA + DIA - 1), [])
+        os.unlink(ruta)
+        self.assertEqual(corrida.avisar(cfg, db, AHORA + DIA), [ruta])            # el recordatorio
+        self.assertTrue(os.path.exists(ruta))
+        self.assertEqual(corrida.avisar(cfg, db, AHORA + DIA + 60), [])
+        estado.cerrar_incidente(db, "pausa", AHORA + DIA + 120)
+        (cierre,) = corrida.avisar(cfg, db, AHORA + DIA + 180)
+        self.assertEqual((os.path.basename(cierre), os.path.exists(ruta)), ("pausa.cerrado.txt", False))
+
+    def test_un_recordatorio_que_no_empezo_a_salir_se_retira_al_cerrarse(self):
+        db = self.db()
+        estado.incidente(db, self.COLA, "chequeo", "A", AHORA)
+        corrida.avisar(self.cfg, db, AHORA, self.entregar)
+        with mock.patch.object(estado, "tomar_aviso", side_effect=Corte()), self.assertRaises(Corte):
+            corrida.avisar(self.cfg, db, AHORA + DIA, self.entregar)          # el recordatorio quedó en la cola
+        estado.cerrar_incidente(db, self.COLA, AHORA + DIA + 30)
+        corrida.avisar(self.cfg, db, AHORA + DIA + 60, self.entregar)
+        self.assertEqual(self.enviados, [(self.nombre(self.COLA), "A"), (self.nombre(self.COLA, True), "A")])
+
+    def test_lo_que_ya_salio_se_borra_de_la_cola_pasado_su_tiempo(self):
+        db = self.db()
+        estado.noticia(db, "urgencia-x-1", "aplicada por urgencia", "texto", AHORA)
+        corrida.avisar(self.cfg, db, AHORA, self.entregar)
+        corrida.avisar(self.cfg, db, AHORA + estado.GUARDA_S + 1, self.entregar)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM avisos").fetchone()[0], 0)
+
+    # Un estado de una versión anterior.
+    VIEJOS = {
+        "0.5.0": "CREATE TABLE incidentes (id TEXT PRIMARY KEY, clase TEXT NOT NULL, texto TEXT NOT NULL, abierto INTEGER "
+                 "NOT NULL, cerrado INTEGER, avisado INTEGER, tipo TEXT NOT NULL DEFAULT 'incidente', cierre_avisado "
+                 "INTEGER)",
+        "0.6.0-dev.2": "CREATE TABLE incidentes (id TEXT PRIMARY KEY, clase TEXT NOT NULL, texto TEXT NOT NULL, abierto "
+                       "INTEGER NOT NULL, cerrado INTEGER, avisado INTEGER, tipo TEXT NOT NULL DEFAULT 'incidente', "
+                       "cierre_avisado INTEGER, apertura INTEGER NOT NULL DEFAULT 0)"}
+
+    def estado_viejo(self, directorio, version):
+        """Lo que deja una versión anterior: el aviso en la fila del incidente y las noticias como filas de incidentes."""
+        os.makedirs(directorio)
+        viejo = sqlite3.connect(os.path.join(directorio, "vigia.sqlite3"))
+        viejo.execute(self.VIEJOS[version])
+        filas = [  # id, abierto, cerrado, avisado, tipo, cierre_avisado
+            ("a-pendiente", AHORA - 600, None, None, "incidente", None),
+            ("b-avisado", AHORA - 7200, None, AHORA - 3600, "incidente", None),
+            ("c-cierre-pendiente", AHORA - 9000, AHORA - 60, AHORA - 8000, "incidente", None),
+            ("d-cierre-avisado", AHORA - 9000, AHORA - 600, AHORA - 8000, "incidente", AHORA - 300),
+            ("e-cerrado-sin-avisar", AHORA - 9000, AHORA - 600, None, "incidente", None),
+            ("urgencia-x-1", AHORA - 60, AHORA - 60, None, "noticia", None),
+            ("urgencia-x-0", AHORA - 9000, AHORA - 9000, AHORA - 8000, "noticia", None)]
+        for i, abierto, cerrado, avisado, tipo, cierre in filas:
+            viejo.execute("INSERT INTO incidentes (id, clase, texto, abierto, cerrado, avisado, tipo, cierre_avisado) "
+                          "VALUES (?,?,?,?,?,?,?,?)", (i, "clase", f"de {i}", abierto, cerrado, avisado, tipo, cierre))
+        if version != "0.5.0":
+            viejo.execute("UPDATE incidentes SET apertura = 2 WHERE id = 'b-avisado'")
+        viejo.commit()
+        viejo.close()
+
+    def test_un_estado_de_una_version_anterior_pasa_a_la_cola_sin_perder_ni_repetir(self):
+        for version in self.VIEJOS:
+            with self.subTest(version=version):
+                directorio = os.path.join(self.tmp.name, version)
+                self.estado_viejo(directorio, version)
+                cfg = dict(self.cfg, estado_dir=directorio)
+                db = estado.abrir(directorio)
+                self.addCleanup(db.close)
+                self.enviados = []
+                corrida.avisar(cfg, db, AHORA, self.entregar)
+                # Lo pendiente sale una vez; lo que ya había salido, no.
+                self.assertEqual(sorted(self.enviados), [("a-pendiente.txt", "de a-pendiente"),
+                                                         ("c-cierre-pendiente.cerrado.txt", "de c-cierre-pendiente"),
+                                                         ("urgencia-x-1.txt", "de urgencia-x-1")])
+                self.assertEqual(corrida.avisar(cfg, db, AHORA + 60, self.entregar), [])
+                estado.noticia(db, "urgencia-x-0", "aplicada por urgencia", "de nuevo", AHORA + 90)
+                self.assertEqual(corrida.avisar(cfg, db, AHORA + 120, self.entregar), [])
+                # El recordatorio de lo ya avisado cuenta desde su último aviso.
+                self.assertEqual([os.path.basename(r) for r in corrida.avisar(cfg, db, AHORA - 3600 + DIA,
+                                                                              self.entregar)], ["b-avisado.txt"])
+                # La fila del incidente ya no lleva el estado del aviso, y las noticias ya no son incidentes.
+                self.assertEqual(estado._columnas(db, "incidentes"),
+                                 {"id", "clase", "texto", "abierto", "cerrado", "apertura"})
+                self.assertEqual(sorted(i["id"] for i in estado.incidentes(db)), ["a-pendiente", "b-avisado"])
+                # Y sigue con la cola: su cierre sale, con la apertura que traía.
+                estado.cerrar_incidente(db, "b-avisado", AHORA - 3600 + DIA + 60)
+                corrida.avisar(cfg, db, AHORA - 3600 + DIA + 120, self.entregar)
+                self.assertEqual(self.enviados[-1], ("b-avisado.cerrado.txt", "de b-avisado"))
+                self.assertEqual(db.execute("SELECT apertura FROM avisos WHERE incidente = 'b-avisado' AND evento = "
+                                            "'cerrado'").fetchone()[0], 0 if version == "0.5.0" else 2)
+
+    def test_dos_procesos_que_abren_un_estado_viejo_lo_pasan_a_la_cola_una_vez(self):
+        directorio = os.path.join(self.tmp.name, "viejo")
+        self.estado_viejo(directorio, "0.6.0-dev.2")
+        original, barrera, local = estado._viejo, threading.Barrier(2, timeout=10), threading.local()
+
+        def viejo(db):
+            # Los dos ven el estado viejo antes de que cualquiera lo ponga al día.
+            r = original(db)
+            if not getattr(local, "visto", False):
+                local.visto = True
+                barrera.wait()
+            return r
+        errores = []
+
+        def abrir():
+            try:
+                estado.abrir(directorio).close()
+            except Exception as e:                     # noqa: BLE001 — la prueba lo informa
+                errores.append(e)
+        with mock.patch.object(estado, "_viejo", viejo):
+            hilos = [threading.Thread(target=abrir, daemon=True) for _ in range(2)]
+            for h in hilos:
+                h.start()
+            for h in hilos:
+                h.join(60)
+        self.assertEqual(errores, [])
+        db = estado.abrir(directorio)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM avisos").fetchone()[0], 7)
 
 
 if __name__ == "__main__":

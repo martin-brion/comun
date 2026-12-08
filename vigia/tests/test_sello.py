@@ -43,8 +43,8 @@ class Sello(Unico):
         return (estado.sellos(self.db(), servidor).get(clave) or {}).get("huella")
 
     def noticias(self):
-        return [dict(f) for f in self.db().execute("SELECT * FROM incidentes WHERE tipo = 'noticia' AND clase = 'sello' "
-                                                   "ORDER BY abierto")]
+        return [dict(f) for f in self.db().execute("SELECT * FROM avisos WHERE evento = 'noticia' AND clase = 'sello' "
+                                                   "ORDER BY n")]
 
 
 class PrimeraVez(Sello):

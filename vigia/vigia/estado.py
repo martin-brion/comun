@@ -6,6 +6,10 @@ Estados: detectada → aplicando → verificada → cerrada, con esperando (un i
 ensayada, programada. Una pieza que esta corrida no pudo medir no cierra ni descarta nada.
 
 El diario guarda la intención antes de cada efecto y su resultado después: tras un corte se sabe qué quedó a medias.
+
+Los avisos van en una cola durable (`avisos`), aparte de los incidentes: cada evento (se abrió la apertura N de un
+incidente, se cerró, el recordatorio, una noticia) se escribe como pendiente en la misma transacción que cambia el
+incidente, y quien avisa lo marca por su número de evento. La fila del incidente no lleva el estado del aviso.
 """
 import contextlib
 import json
@@ -14,6 +18,10 @@ import sqlite3
 
 ABIERTOS = ("detectada", "esperando", "escalada")      # el observador las sigue; «aplicando» es del ejecutor
 ORIGEN = "origen:"                  # la marca de una candidata cuyo origen cambió y cuyo plazo todavía no se reevaluó
+# Un incidente: `apertura` cuenta las veces que se abrió. Cada apertura tiene sus avisos en la cola.
+_INCIDENTES = """CREATE TABLE IF NOT EXISTS incidentes (
+  id TEXT PRIMARY KEY, clase TEXT NOT NULL, texto TEXT NOT NULL, abierto INTEGER NOT NULL, cerrado INTEGER,
+  apertura INTEGER NOT NULL DEFAULT 0)"""
 _ESQUEMA = """
 CREATE TABLE IF NOT EXISTS candidatas (
   id TEXT PRIMARY KEY, servidor TEXT NOT NULL, pieza TEXT NOT NULL, actual TEXT NOT NULL, propuesta TEXT NOT NULL,
@@ -25,9 +33,7 @@ CREATE TABLE IF NOT EXISTS diario (
   datos TEXT NOT NULL, abierta INTEGER NOT NULL, resultado TEXT, detalle TEXT NOT NULL DEFAULT '', cerrada INTEGER);
 CREATE TABLE IF NOT EXISTS estrenos (playbook TEXT PRIMARY KEY, ts INTEGER NOT NULL, candidata TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ventanas (fecha TEXT PRIMARY KEY, servidor TEXT NOT NULL, aplicadas INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS incidentes (
-  id TEXT PRIMARY KEY, clase TEXT NOT NULL, texto TEXT NOT NULL, abierto INTEGER NOT NULL, cerrado INTEGER,
-  avisado INTEGER);
+""" + _INCIDENTES + """;
 CREATE TABLE IF NOT EXISTS bloqueos (
   candidata TEXT PRIMARY KEY, compuerta TEXT NOT NULL, detalle TEXT NOT NULL, fechas TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS marcas (clave TEXT PRIMARY KEY, desde INTEGER NOT NULL);
@@ -38,18 +44,25 @@ CREATE TABLE IF NOT EXISTS escaneos (huella TEXT PRIMARY KEY, ts INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS sellos (
   servidor TEXT NOT NULL, clave TEXT NOT NULL, huella TEXT NOT NULL, pieza TEXT NOT NULL DEFAULT '', ts INTEGER NOT NULL,
   suspendido TEXT, PRIMARY KEY (servidor, clave));
+CREATE TABLE IF NOT EXISTS avisos (
+  n INTEGER PRIMARY KEY AUTOINCREMENT, incidente TEXT NOT NULL, apertura INTEGER NOT NULL, evento TEXT NOT NULL,
+  clase TEXT NOT NULL, texto TEXT NOT NULL, ts INTEGER NOT NULL, intentado INTEGER, enviado INTEGER, retirado INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS avisos_unico ON avisos (incidente, apertura, evento) WHERE evento != 'recordatorio';
 """
 ESCANEO_S = 24 * 3600              # un escaneo de una huella vale un día: después se vuelve a mirar
-# Columnas que se sumaron después: un estado de una versión anterior se completa al abrirlo, sin perder nada.
-# `apertura` cuenta las veces que un incidente se abrió de nuevo: un aviso confirma exactamente la apertura que mandó.
-_AGREGADAS = {"incidentes": (("tipo", "TEXT NOT NULL DEFAULT 'incidente'"), ("cierre_avisado", "INTEGER"),
-                             ("apertura", "INTEGER NOT NULL DEFAULT 0"))}
+GUARDA_S = 90 * 86400              # un aviso que ya salió (o se retiró) se guarda 90 días; después se borra
 _ATOMICAS = set()                  # las conexiones (por su id) que están dentro de `atomica`
 
 
 def _tx(db):
     """La transacción de una escritura de este módulo: la suya (`with db`, corta) o, dentro de `atomica`, la de afuera."""
     return contextlib.nullcontext() if id(db) in _ATOMICAS else db
+
+
+def _escritura(db):
+    """La transacción de un cambio que lee antes de decidir: con el permiso de escritura tomado antes de leer (`atomica`),
+    para que ningún otro proceso escriba entre la lectura y la escritura; dentro de `atomica`, la de afuera."""
+    return contextlib.nullcontext() if id(db) in _ATOMICAS else atomica(db)
 
 
 @contextlib.contextmanager
@@ -72,21 +85,60 @@ def atomica(db):
 
 
 def abrir(directorio):
+    """Abre el estado. Uno que dejó una versión anterior se pone al día una sola vez, sin perder nada: dos procesos que lo
+    abren a la vez no lo hacen dos veces (el segundo espera el permiso de escritura y ya lo encuentra al día)."""
     os.makedirs(directorio, exist_ok=True)
     db = sqlite3.connect(os.path.join(directorio, "vigia.sqlite3"), timeout=30)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA synchronous = FULL")
     db.executescript(_ESQUEMA)
-    for tabla, columnas in _AGREGADAS.items():
-        hay = {f["name"] for f in db.execute(f"PRAGMA table_info({tabla})")}
-        with _tx(db):
-            for nombre, tipo in columnas:
-                if nombre not in hay:
-                    db.execute(f"ALTER TABLE {tabla} ADD COLUMN {nombre} {tipo}")
-                    if nombre == "cierre_avisado":
-                        # Lo que ya estaba cerrado antes de esta versión no se anuncia ahora como cerrado.
-                        db.execute("UPDATE incidentes SET cierre_avisado = cerrado WHERE cerrado IS NOT NULL")
+    if _viejo(db):
+        with atomica(db):
+            if _viejo(db):
+                _poner_al_dia(db)
     return db
+
+
+def _columnas(db, tabla):
+    return {f["name"] for f in db.execute(f"PRAGMA table_info({tabla})")}
+
+
+def _viejo(db):
+    return "avisado" in _columnas(db, "incidentes")
+
+
+def _poner_al_dia(db):
+    if "avisado" in _columnas(db, "incidentes"):
+        _migrar_avisos(db)
+
+
+def _migrar_avisos(db):
+    """Hasta 0.6.0-dev.2 el aviso iba en la fila del incidente (`avisado`, `cierre_avisado`, `apertura`) y una noticia era
+    una fila más de `incidentes`. Se pasa a la cola, una vez: lo pendiente queda pendiente y lo que ya salió, salido (no
+    se vuelve a mandar). La fila del incidente queda sin el estado del aviso."""
+    hay = _columnas(db, "incidentes")
+    tipo = "tipo" if "tipo" in hay else "'incidente'"
+    # Antes de 0.5.0 un cierre no se avisaba: lo que estaba cerrado cuenta como avisado (así lo tomaba 0.5.0).
+    cierre = "cierre_avisado" if "cierre_avisado" in hay else "cerrado"
+    apertura = "apertura" if "apertura" in hay else "0"
+    filas = db.execute(f"SELECT id, clase, texto, abierto, cerrado, avisado, {tipo} AS tipo, {cierre} AS cierre, "
+                       f"{apertura} AS apertura FROM incidentes ORDER BY abierto, id").fetchall()
+    db.execute("DROP TABLE incidentes")
+    db.execute(_INCIDENTES)
+    for f in filas:
+        if f["tipo"] == "noticia":
+            _encolar(db, f["id"], 0, "noticia", f["clase"], f["texto"], f["abierto"], enviado=f["avisado"])
+            continue
+        db.execute("INSERT INTO incidentes (id, clase, texto, abierto, cerrado, apertura) VALUES (?,?,?,?,?,?)",
+                   (f["id"], f["clase"], f["texto"], f["abierto"], f["cerrado"], f["apertura"]))
+        if f["avisado"] is not None:
+            # Salió (el último aviso, a esa hora: el recordatorio siguiente cuenta desde ahí).
+            _encolar(db, f["id"], f["apertura"], "abierto", f["clase"], f["texto"], f["abierto"], enviado=f["avisado"])
+            if f["cerrado"] is not None and f["cierre"] is None:
+                _encolar(db, f["id"], f["apertura"], "cerrado", f["clase"], f["texto"], f["cerrado"])
+        elif f["cerrado"] is None:
+            _encolar(db, f["id"], f["apertura"], "abierto", f["clase"], f["texto"], f["abierto"])
+        # Cerrado sin haberse avisado: no hay nada que avisar.
 
 
 def registrar(db, servidor, piezas, ahora):
@@ -250,80 +302,111 @@ def contar_aplicada(db, fecha):
 
 
 def incidente(db, identificador, clase, texto, ahora):
-    """Abre un incidente, una sola vez por identificador mientras siga abierto."""
-    with _tx(db):
-        f = _preservar_cierre(db, identificador, ahora)
-        if f is None:
-            db.execute("INSERT INTO incidentes (id, clase, texto, abierto) VALUES (?,?,?,?)", (identificador, clase, texto, ahora))
-        elif f["cerrado"] is not None:
-            db.execute("UPDATE incidentes SET clase = ?, texto = ?, abierto = ?, cerrado = NULL, avisado = NULL, "
-                       "cierre_avisado = NULL, apertura = apertura + 1 WHERE id = ?",
-                       (clase, texto, ahora, identificador))
+    """Abre un incidente, una sola vez por identificador mientras siga abierto. Cada apertura lleva su número, y su aviso
+    queda en la cola en la misma transacción."""
+    with _escritura(db):
+        _abrir_incidente(db, identificador, clase, texto, ahora)
+
+
+def _abrir_incidente(db, identificador, clase, texto, ahora):
+    f = db.execute("SELECT cerrado, apertura FROM incidentes WHERE id = ?", (identificador,)).fetchone()
+    if f is None:
+        apertura = 0
+        db.execute("INSERT INTO incidentes (id, clase, texto, abierto, apertura) VALUES (?,?,?,?,?)",
+                   (identificador, clase, texto, ahora, apertura))
+    elif f["cerrado"] is not None:
+        apertura = f["apertura"] + 1
+        db.execute("UPDATE incidentes SET clase = ?, texto = ?, abierto = ?, cerrado = NULL, apertura = ? WHERE id = ?",
+                   (clase, texto, ahora, apertura, identificador))
+    else:
+        return
+    _encolar(db, identificador, apertura, "abierto", clase, texto, ahora)
 
 
 def cerrar_incidente(db, identificador, ahora):
-    with _tx(db):
-        db.execute("UPDATE incidentes SET cerrado = ? WHERE id = ? AND cerrado IS NULL", (ahora, identificador))
+    with _escritura(db):
+        _cerrar_incidente(db, identificador, ahora)
+
+
+def _cerrar_incidente(db, identificador, ahora):
+    """Cierra la apertura abierta y deja en la cola, en la misma transacción, el aviso de su cierre. Lo que de esa
+    apertura nadie empezó a mandar ya no hace falta y se retira: un recordatorio y, si su aviso nunca se empezó a mandar,
+    también ese aviso, y entonces el cierre no se anuncia (no se avisó nada que cerrar). Si alguien lo empezó a mandar,
+    pudo haber llegado aunque no se haya confirmado (un corte, un canal que falló): su cierre sale."""
+    f = db.execute("SELECT clase, texto, apertura FROM incidentes WHERE id = ? AND cerrado IS NULL",
+                   (identificador,)).fetchone()
+    if f is None:
+        return
+    db.execute("UPDATE incidentes SET cerrado = ? WHERE id = ?", (ahora, identificador))
+    sin_empezar = ("WHERE incidente = ? AND apertura = ? AND evento = ? AND intentado IS NULL AND enviado IS NULL AND "
+                   "retirado IS NULL")
+    db.execute("UPDATE avisos SET retirado = ? " + sin_empezar, (ahora, identificador, f["apertura"], "recordatorio"))
+    if not db.execute("UPDATE avisos SET retirado = ? " + sin_empezar,
+                      (ahora, identificador, f["apertura"], "abierto")).rowcount:
+        _encolar(db, identificador, f["apertura"], "cerrado", f["clase"], f["texto"], ahora)
 
 
 def incidentes(db):
-    return [dict(f) for f in db.execute(
-        "SELECT * FROM incidentes WHERE cerrado IS NULL AND tipo = 'incidente' ORDER BY abierto")]
+    return [dict(f) for f in db.execute("SELECT * FROM incidentes WHERE cerrado IS NULL ORDER BY abierto")]
 
 
 def abierto(db, identificador):
-    return db.execute("SELECT 1 FROM incidentes WHERE id = ? AND cerrado IS NULL AND tipo = 'incidente'",
-                      (identificador,)).fetchone() is not None
+    return db.execute("SELECT 1 FROM incidentes WHERE id = ? AND cerrado IS NULL", (identificador,)).fetchone() is not None
 
 
 def cerrar_por_prefijo(db, prefijo, ahora, salvo=()):
     """Cierra los incidentes abiertos cuyo identificador empieza así, salvo los nombrados."""
-    for f in db.execute("SELECT id FROM incidentes WHERE cerrado IS NULL AND tipo = 'incidente' AND id LIKE ?",
+    for f in db.execute("SELECT id FROM incidentes WHERE cerrado IS NULL AND id LIKE ?",
                         (prefijo.replace("%", "") + "%",)).fetchall():
         if f["id"] not in salvo:
             cerrar_incidente(db, f["id"], ahora)
 
 
 def noticia(db, identificador, clase, texto, ahora):
-    """Un aviso de una sola vez, sin incidente abierto (por ejemplo, una aplicación por urgencia): nada que cerrar."""
+    """Un aviso de una sola vez, sin incidente (por ejemplo, una aplicación por urgencia): nada que cerrar. Va solo a la
+    cola, con su identificador: la misma noticia no se encola dos veces, y no ocupa el identificador de un incidente."""
     with _tx(db):
-        db.execute("INSERT OR IGNORE INTO incidentes (id, clase, texto, abierto, cerrado, tipo) VALUES (?,?,?,?,?,?)",
-                   (identificador, clase, texto, ahora, ahora, "noticia"))
+        _encolar(db, identificador, 0, "noticia", clase, texto, ahora)
+
+
+# --- La cola de avisos (CONTRATO §7). ---
+def _encolar(db, incidente, apertura, evento, clase, texto, ts, enviado=None):
+    """Un evento pendiente (o, al migrar, uno que ya salió a la hora `enviado`). Un mismo evento no se encola dos veces:
+    la apertura N de un incidente tiene un solo aviso y un solo cierre, y una noticia, uno."""
+    db.execute("INSERT OR IGNORE INTO avisos (incidente, apertura, evento, clase, texto, ts, intentado, enviado) "
+               "VALUES (?,?,?,?,?,?,?,?)", (incidente, apertura, evento, clase, texto, ts, enviado, enviado))
 
 
 def por_avisar(db, ahora, cada_s=86400):
-    """Los incidentes abiertos sin aviso, o avisados hace más de un día (un aviso por incidente y un recordatorio
-    diario), y las noticias que todavía no salieron."""
-    filas = [dict(f) for f in db.execute(
-        "SELECT * FROM incidentes WHERE (tipo = 'incidente' AND cerrado IS NULL AND (avisado IS NULL OR avisado <= ?)) "
-        "OR (tipo = 'noticia' AND avisado IS NULL) ORDER BY abierto", (ahora - cada_s,))]
-    return filas
+    """Los avisos pendientes de la cola, en el orden en que pasaron. Antes, en la misma transacción, suma el recordatorio
+    de cada incidente abierto que no tiene nada pendiente y cuyo último aviso salió hace un día o más (si no se sabe
+    cuándo salió, también: un aviso repetido es preferible a uno perdido), y borra lo que salió hace más de `GUARDA_S`."""
+    with _escritura(db):
+        db.execute("DELETE FROM avisos WHERE COALESCE(enviado, retirado) < ?", (ahora - GUARDA_S,))
+        for f in db.execute("SELECT id, clase, texto, apertura FROM incidentes WHERE cerrado IS NULL").fetchall():
+            e = db.execute("SELECT SUM(enviado IS NULL AND retirado IS NULL) AS pendientes, MAX(enviado) AS ultimo FROM "
+                           "avisos WHERE incidente = ? AND apertura = ? AND evento IN ('abierto', 'recordatorio')",
+                           (f["id"], f["apertura"])).fetchone()
+            if not e["pendientes"] and (e["ultimo"] is None or e["ultimo"] <= ahora - cada_s):
+                _encolar(db, f["id"], f["apertura"], "recordatorio", f["clase"], f["texto"], ahora)
+        return [dict(f) for f in db.execute(
+            "SELECT n, incidente AS id, apertura, evento, clase, texto, ts FROM avisos WHERE enviado IS NULL AND "
+            "retirado IS NULL ORDER BY n")]
 
 
-def avisado(db, identificador, ahora, cierre=False, *, apertura, enviado=None):
-    """Anota que el aviso (o el de su cierre) salió. Se llama recién cuando el canal lo aceptó: si no, se reintenta.
-    Confirma solo la apertura que se mandó: si mientras salía otro proceso cerró y volvió a abrir el incidente, la
-    apertura nueva conserva su aviso pendiente.
-
-    Y el cierre de la que salió se conserva: si era su primer aviso (`enviado`, la fila que se mandó, sin aviso previo),
-    al reabrirla no se sabía que había salido y su cierre no quedó guardado. Sale ahora, como noticia aparte. Si era un
-    recordatorio, su cierre ya lo guardó quien la reabrió."""
+def tomar_aviso(db, n, ahora):
+    """Anota, antes de llamar al canal, que ese evento se empieza a mandar: desde ahí pudo haber llegado, así que el
+    cierre de su apertura se avisará aunque la confirmación no llegue nunca (un corte, un canal que falla). False si ya
+    no está pendiente: se retiró porque su apertura se cerró sin que nadie lo empezara a mandar."""
     with _tx(db):
-        n = db.execute(f"UPDATE incidentes SET {'cierre_avisado' if cierre else 'avisado'} = ? WHERE id = ? AND "
-                       "apertura = ?", (ahora, identificador, apertura)).rowcount
-        if (n == 0 and not cierre and enviado is not None and enviado.get("tipo") == "incidente"
-                and enviado.get("avisado") is None):
-            db.execute("INSERT OR IGNORE INTO incidentes (id, clase, texto, abierto, cerrado, tipo) VALUES (?,?,?,?,?,?)",
-                       (f"{identificador}-resuelto-a{apertura}", f"resuelto: {enviado['clase']}",
-                        f"Se resolvió mientras salía su aviso: {enviado['texto']}", ahora, ahora, "noticia"))
+        return db.execute("UPDATE avisos SET intentado = COALESCE(intentado, ?) WHERE n = ? AND enviado IS NULL AND "
+                          "retirado IS NULL", (ahora, n)).rowcount == 1
 
 
-def por_avisar_cierre(db, ahora):
-    """Los incidentes que se avisaron y ya se cerraron: su cierre se avisa una vez."""
-    filas = [dict(f) for f in db.execute(
-        "SELECT * FROM incidentes WHERE tipo = 'incidente' AND cerrado IS NOT NULL AND avisado IS NOT NULL "
-        "AND cierre_avisado IS NULL ORDER BY cerrado")]
-    return filas
+def aviso_enviado(db, n, ahora):
+    """El canal aceptó el evento `n`: se marca ese, por su número, y ningún otro."""
+    with _tx(db):
+        db.execute("UPDATE avisos SET enviado = ? WHERE n = ? AND enviado IS NULL", (ahora, n))
 
 
 def bloqueo(db, candidata_id, compuerta, detalle, fecha):
@@ -362,17 +445,6 @@ def intentos_abiertos(db):
                                                                        "ORDER BY n")]
 
 
-def _preservar_cierre(db, identificador, ahora):
-    """Antes de reabrir un incidente: si su cierre todavía no se pudo avisar, sale igual, como noticia aparte. Devuelve la
-    fila (o None). Va dentro de la transacción de quien reabre."""
-    f = db.execute("SELECT * FROM incidentes WHERE id = ?", (identificador,)).fetchone()
-    if f is not None and f["cerrado"] is not None and f["avisado"] is not None and f["cierre_avisado"] is None:
-        db.execute("INSERT OR IGNORE INTO incidentes (id, clase, texto, abierto, cerrado, tipo) VALUES (?,?,?,?,?,?)",
-                   (f"{identificador}-resuelto-{f['cerrado']}", f"resuelto: {f['clase']}",
-                    f"Se había resuelto (hora {f['cerrado']}): {f['texto']}", ahora, ahora, "noticia"))
-    return f
-
-
 def contar_una_vez(db, fecha, intento, ahora):
     """Cuenta una aplicación en el tope de su ventana una sola vez por intento, aunque un corte haga repetir el cierre."""
     with _tx(db):
@@ -407,19 +479,14 @@ def escalar(db, candidata_id, servidor, incidente, clase, texto, ahora, sellos=(
     """En una sola transacción: la candidata espera a una persona, el incidente se abre y el servidor queda bloqueado.
     Un corte no puede dejar una cosa sin la otra. El sello de los servicios que tocó (`sellos`: [(clave, pieza)]) queda
     suspendido hasta que se resuelva: lo que corre ahí lo cambió el vigía, y lo deja como lo deje una persona."""
-    with _tx(db):
+    with _escritura(db):
         for clave, pieza in sellos:
             db.execute("INSERT OR IGNORE INTO sellos (servidor, clave, huella, pieza, ts, suspendido) VALUES "
                        "(?,?,'',?,?,?)", (servidor, clave, pieza, ahora, incidente))
             db.execute("UPDATE sellos SET suspendido = ? WHERE servidor = ? AND clave = ?", (incidente, servidor, clave))
         db.execute("UPDATE candidatas SET estado = 'escalada', motivo = ?, actualizada = ? WHERE id = ?",
                    (clase, ahora, candidata_id))
-        f = _preservar_cierre(db, incidente, ahora)
-        if f is None:
-            db.execute("INSERT INTO incidentes (id, clase, texto, abierto) VALUES (?,?,?,?)", (incidente, clase, texto, ahora))
-        elif f["cerrado"] is not None:
-            db.execute("UPDATE incidentes SET clase = ?, texto = ?, abierto = ?, cerrado = NULL, avisado = NULL, "
-                       "cierre_avisado = NULL, apertura = apertura + 1 WHERE id = ?", (clase, texto, ahora, incidente))
+        _abrir_incidente(db, incidente, clase, texto, ahora)
         db.execute("INSERT OR IGNORE INTO marcas (clave, desde) VALUES (?,?)", (f"bloqueo:{servidor}:{incidente}", ahora))
 
 
@@ -427,14 +494,14 @@ def resolver(db, incidente, candidata_id, ahora):
     """Una persona dice que está resuelto, en una sola transacción: se cierra el incidente, se levanta su bloqueo y la
     candidata escalada vuelve a la vista. Se puede repetir: completa una resolución que un corte dejó a medias. False si
     no había nada que resolver."""
-    with _tx(db):
-        abierto = db.execute("SELECT 1 FROM incidentes WHERE id = ? AND cerrado IS NULL AND tipo = 'incidente'",
+    with _escritura(db):
+        abierto = db.execute("SELECT 1 FROM incidentes WHERE id = ? AND cerrado IS NULL",
                              (incidente,)).fetchone() is not None
         claves = [f["clave"] for f in db.execute("SELECT clave FROM marcas WHERE clave LIKE 'bloqueo:%'").fetchall()
                   if f["clave"].split(":", 2)[2] == incidente]
         if not abierto and not claves:
             return False
-        db.execute("UPDATE incidentes SET cerrado = ? WHERE id = ? AND cerrado IS NULL", (ahora, incidente))
+        _cerrar_incidente(db, incidente, ahora)
         for c in claves:
             db.execute("DELETE FROM marcas WHERE clave = ?", (c,))
         db.execute("UPDATE candidatas SET estado = 'detectada', motivo = 'resuelto por una persona', actualizada = ? "

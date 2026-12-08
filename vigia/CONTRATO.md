@@ -226,16 +226,21 @@ aprobada por su batería, antes y después.
 - `<registro_dir>/<año>/<mes>/<AAMMDD-HHMMSS>-ejecutor.md`: el acta de una pasada del ejecutor, con cada compuerta.
 - `<estado_dir>/resumen.txt`: el resumen de la última corrida, para una persona.
 - `<estado_dir>/avisos/<incidente>.txt`: un archivo por incidente que pide aviso. Uno al abrirse y un recordatorio por día.
-  También uno por noticia (un aviso de una sola vez, sin nada que cerrar). `<incidente>` es su identificador; si tiene
-  caracteres fuera de `[A-Za-z0-9_-]`, se cambian por `-` y se agrega `.` y los 12 primeros de la huella (sha256) del
-  identificador entero: dos incidentes distintos no comparten archivo. Un identificador limpio no tiene puntos, así que
-  el nombre de uno saneado nunca es el de uno limpio.
-- `<estado_dir>/avisos/<incidente>.cerrado.txt`: el cierre de un incidente que se había avisado. Al escribirlo se retira
-  el archivo abierto; el comando de aviso lo recibe igual que los otros. El archivo abierto que una versión anterior dejó
-  con el nombre sin huella se retira también, si dice el texto de este incidente: ese nombre podía ser el de otro.
+  También uno por noticia (un aviso de una sola vez, sin nada que cerrar). Cada archivo es un evento de la cola de avisos
+  (§7), y se escribe cuando ese evento sale. `<incidente>` es su identificador; si tiene caracteres fuera de
+  `[A-Za-z0-9_-]`, se cambian por `-` y se agrega `.` y los 12 primeros de la huella (sha256) del identificador entero:
+  dos incidentes distintos no comparten archivo. Un identificador limpio no tiene puntos, así que el nombre de uno
+  saneado nunca es el de uno limpio.
+- `<estado_dir>/avisos/<incidente>.cerrado.txt`: el cierre de un incidente cuyo aviso salió o se empezó a mandar (pudo
+  haber llegado). Al escribirlo se retira el archivo abierto; el comando de aviso lo recibe igual que los otros. El
+  archivo abierto que una versión anterior dejó con el nombre sin huella se retira también, si dice el texto de este
+  incidente: ese nombre podía ser el de otro.
 - `<estado_dir>/latido.json`: la hora de la última corrida (`corrida`) y de la última pasada del ejecutor (`ejecutor`).
-- `<estado_dir>/vigia.sqlite3`: el estado, el diario, los incidentes y los escaneos de las propuestas (valen un día).
-  No se edita a mano. Una versión nueva suma sus tablas y columnas al abrirlo, sin perder lo que había.
+- `<estado_dir>/vigia.sqlite3`: el estado, el diario, los incidentes, la cola de avisos (§7) y los escaneos de las
+  propuestas (valen un día). No se edita a mano. Una versión nueva suma sus tablas y columnas al abrirlo, sin perder lo
+  que había, una sola vez aunque dos procesos lo abran a la vez. Un estado de 0.6.0-dev.2 o anterior, que guardaba el
+  aviso en la fila del incidente y las noticias como incidentes, pasa a la cola: lo pendiente (un aviso, un cierre, una
+  noticia) queda pendiente, y lo que ya salió queda como salido y no se vuelve a mandar.
 - `<estado_dir>/PAUSA`: si existe, el ejecutor no hace nada. Lo crea y lo borra una persona.
 
 Códigos de salida de `python -m vigia`: 0 bien, 1 sin corrida previa (o, en `resuelto`, sin ese incidente abierto), 2
@@ -376,19 +381,36 @@ cambiado vuelven también; con `datos` eso no se hace a ciegas: se escala. Una c
 **Resultado de una candidata.** `aplicada`; `falló; quedó como estaba` (a la segunda se escala y se avisa); o `falló y la
 vuelta atrás también` (se escala, se avisa y la ventana se frena ahí).
 
-**El aviso.** Cada incidente deja su archivo (§5) y, si la instancia definió `aviso`, se le pasa ese archivo a ese
-comando. Por dónde llega a una persona (un chat, un mail) lo decide la instancia: el canal no puede depender de lo que
-el vigía actualiza.
+**El aviso.** Cada evento de la cola de avisos (§7) deja su archivo (§5) y, si la instancia definió `aviso`, se le pasa
+ese archivo a ese comando. Por dónde llega a una persona (un chat, un mail) lo decide la instancia: el canal no puede
+depender de lo que el vigía actualiza.
 
 ## 7. Incidentes: cuándo se llama a una persona
 
 Un aviso por incidente, un recordatorio por día mientras siga abierto y uno cuando se cierra. Nunca un aviso de éxito,
-salvo la noticia de una aplicación por urgencia. Un aviso cuenta como dado recién cuando el comando de aviso sale con
-cero; si no, se reintenta en la pasada siguiente. Y cuenta solo para la apertura que se mandó: si mientras sale otro
-proceso cierra el incidente y lo vuelve a abrir, la apertura nueva conserva su aviso pendiente, y después el de su cierre.
-El cierre de la apertura que salió también se conserva hasta que sale: si lo que salía era su primer aviso, sale como
-noticia («se resolvió mientras salía su aviso»).
-Lo que no se pudo medir no abre ni cierra un incidente.
+salvo la noticia de una aplicación por urgencia (y las del sello, §10). Lo que no se pudo medir no abre ni cierra un
+incidente.
+
+**La cola de avisos.** El aviso no va en la fila del incidente, que una reapertura reemplaza: va en una cola durable, en
+el estado, aparte de los incidentes. Cada vez que un incidente se abre (o se vuelve a abrir) se cuenta una apertura, N.
+
+- **Quién escribe.** Quien abre o cierra un incidente deja el evento pendiente («se abrió la apertura N», «se cerró la
+  apertura N») en la misma transacción que cambia el incidente, con el permiso de escritura tomado antes de leerlo:
+  ningún otro proceso escribe en el medio. Una noticia es un evento suelto, con su propio identificador: no ocupa el de
+  un incidente, y la misma noticia no se encola dos veces. El recordatorio lo deja quien avisa, cuando el último aviso
+  de esa apertura salió hace un día o más y no tiene nada pendiente.
+- **Quién marca.** Quien avisa, con el candado de los avisos (§9): toma los pendientes en el orden en que pasaron, anota
+  que empieza a mandar cada uno **antes** de llamar al canal y lo marca como enviado, por su número de evento, recién
+  cuando el comando de aviso sale con cero. Si no, se reintenta en la pasada siguiente, y lo que sigue de ese incidente
+  espera: no se adelanta a lo que no salió. Dos procesos no mandan a la vez: el segundo espera el candado y encuentra
+  marcado lo que ya salió.
+- **Un corte o un canal que falla.** Un evento que se empezó a mandar y no se marcó vuelve a salir: un aviso repetido es
+  preferible a uno perdido. Como pudo haber llegado, el cierre de su apertura también se avisa.
+- **Lo que ya no hace falta.** Al cerrarse una apertura, lo suyo que nadie empezó a mandar se retira: un recordatorio y,
+  si nunca se empezó a mandar, su aviso. En ese caso el cierre no se anuncia: no se avisó nada que cerrar.
+
+Así, si mientras sale el aviso de un incidente otro proceso lo cierra y lo vuelve a abrir, salen el aviso de la apertura
+vieja, su cierre y el de la nueva, en ese orden. Lo que ya salió, o se retiró, se borra de la cola a los 90 días.
 
 | Incidente | Se abre | Se cierra |
 |---|---|---|
@@ -483,8 +505,8 @@ historia: si se lo declara de nuevo, empieza de cero.
 
 **Avisos.** Salen en la misma pasada, por el mismo camino que todos (§6, «El aviso»; §7): lo urgente ya no espera a la
 corrida diaria. La corrida o el ejecutor y `chequear` pueden avisar a la vez, así que avisar lleva su propio candado
-(`<estado_dir>/aviso.candado`) y un aviso no sale dos veces. Si no se consigue en 30 s, esa pasada no avisa nada y lo
-pendiente sale en la siguiente.
+(`<estado_dir>/aviso.candado`) y un aviso no sale dos veces (salvo tras un corte antes de marcarlo, §7). Si no se
+consigue en 30 s, esa pasada no avisa nada y lo pendiente sale en la siguiente.
 
 **`latido`.** Un comando de la instancia, en lista, para un monitor fuera de banda que avisa cuando el latido deja de
 llegar: el vigía no puede avisar que está muerto. Se llama al final de cada corrida, de cada pasada del ejecutor y de cada

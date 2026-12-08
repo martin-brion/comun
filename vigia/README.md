@@ -127,11 +127,14 @@ Cinco tipos de acción (`playbook`):
   versión exacta de hoy. Verificar la firma de lo que baja es de la instancia.
 
 **El aviso.** Cada incidente deja un archivo y, si la instancia definió `aviso`, se lo pasa a ese comando. Una instancia
-avisa por chat y otra por mail: el vigía no sabe cuál, y el canal no puede depender de lo que el vigía actualiza. Un aviso
-cuenta como dado solo para la apertura que salió: si el incidente se cierra y se vuelve a abrir mientras sale, la
-reapertura se avisa igual, y el cierre de la que salió también. El archivo se llama como el incidente; si su identificador tiene caracteres que no van en un
-nombre de archivo (`/`, `.`, `:`), se cambian por `-` y se agrega, después de un punto, una huella del identificador,
-para que dos incidentes no compartan archivo (CONTRATO §5).
+avisa por chat y otra por mail: el vigía no sabe cuál, y el canal no puede depender de lo que el vigía actualiza. Los
+avisos van en una cola durable, en el estado (CONTRATO §7): quien abre o cierra un incidente deja el evento pendiente
+(«se abrió la apertura N», «se cerró la apertura N») en la misma transacción, y quien avisa anota que lo empieza a
+mandar antes de llamar al canal y lo marca como enviado, por su número, recién cuando el canal lo acepta. Un corte antes
+de marcarlo lo vuelve a mandar: un aviso repetido es preferible a uno perdido. Si el incidente se cierra y se vuelve a
+abrir mientras sale su aviso, salen ese aviso, su cierre y el de la reapertura, en orden. El archivo se llama como el
+incidente; si su identificador tiene caracteres que no van en un nombre de archivo (`/`, `.`, `:`), se cambian por `-` y
+se agrega, después de un punto, una huella del identificador, para que dos incidentes no compartan archivo (CONTRATO §5).
 
 **Dos capas de respaldo.** `respaldo_vigente` mira el respaldo general (la copia de la máquina o del servidor entero): es
 la condición para empezar. La copia del tipo `datos` es la vuelta atrás de un solo servicio. El vigía no sabe qué
