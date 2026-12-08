@@ -115,7 +115,7 @@ def _avisar(cfg, db, ahora, correr=_avisador):
         informe._escribir(ruta, _cuerpo(i))
         rutas.append(ruta)
         if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
-            estado.avisado(db, i["id"], ahora, apertura=i["apertura"])
+            estado.avisado(db, i["id"], ahora, apertura=i["apertura"], enviado=i)
     for i in estado.por_avisar_cierre(db, ahora):
         os.makedirs(carpeta, exist_ok=True)
         try:

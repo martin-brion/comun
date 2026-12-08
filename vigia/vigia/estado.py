@@ -274,13 +274,22 @@ def por_avisar(db, ahora, cada_s=86400):
     return filas
 
 
-def avisado(db, identificador, ahora, cierre=False, *, apertura):
+def avisado(db, identificador, ahora, cierre=False, *, apertura, enviado=None):
     """Anota que el aviso (o el de su cierre) salió. Se llama recién cuando el canal lo aceptó: si no, se reintenta.
     Confirma solo la apertura que se mandó: si mientras salía otro proceso cerró y volvió a abrir el incidente, la
-    apertura nueva conserva su aviso pendiente."""
+    apertura nueva conserva su aviso pendiente.
+
+    Y el cierre de la que salió se conserva: si era su primer aviso (`enviado`, la fila que se mandó, sin aviso previo),
+    al reabrirla no se sabía que había salido y su cierre no quedó guardado. Sale ahora, como noticia aparte. Si era un
+    recordatorio, su cierre ya lo guardó quien la reabrió."""
     with db:
-        db.execute(f"UPDATE incidentes SET {'cierre_avisado' if cierre else 'avisado'} = ? WHERE id = ? AND apertura = ?",
-                   (ahora, identificador, apertura))
+        n = db.execute(f"UPDATE incidentes SET {'cierre_avisado' if cierre else 'avisado'} = ? WHERE id = ? AND "
+                       "apertura = ?", (ahora, identificador, apertura)).rowcount
+        if (n == 0 and not cierre and enviado is not None and enviado.get("tipo") == "incidente"
+                and enviado.get("avisado") is None):
+            db.execute("INSERT OR IGNORE INTO incidentes (id, clase, texto, abierto, cerrado, tipo) VALUES (?,?,?,?,?,?)",
+                       (f"{identificador}-resuelto-a{apertura}", f"resuelto: {enviado['clase']}",
+                        f"Se resolvió mientras salía su aviso: {enviado['texto']}", ahora, ahora, "noticia"))
 
 
 def por_avisar_cierre(db, ahora):

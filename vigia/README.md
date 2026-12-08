@@ -129,7 +129,7 @@ Cinco tipos de acción (`playbook`):
 **El aviso.** Cada incidente deja un archivo y, si la instancia definió `aviso`, se lo pasa a ese comando. Una instancia
 avisa por chat y otra por mail: el vigía no sabe cuál, y el canal no puede depender de lo que el vigía actualiza. Un aviso
 cuenta como dado solo para la apertura que salió: si el incidente se cierra y se vuelve a abrir mientras sale, la
-reapertura se avisa igual. El archivo se llama como el incidente; si su identificador tiene caracteres que no van en un
+reapertura se avisa igual, y el cierre de la que salió también. El archivo se llama como el incidente; si su identificador tiene caracteres que no van en un
 nombre de archivo (`/`, `.`, `:`), se cambian por `-` y se agrega, después de un punto, una huella del identificador,
 para que dos incidentes no compartan archivo (CONTRATO §5).
 

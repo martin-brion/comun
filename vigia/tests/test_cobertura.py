@@ -519,7 +519,9 @@ class Revision060(Unico):
         avisar, enviados = self.reabrir_mientras_sale(cfg, ["soporte hasta el 2027-02-01"], AHORA + 1)
         corrida.avisar(cfg, db, AHORA, avisar)
         corrida.avisar(cfg, db, AHORA + 60, avisar)
-        self.assertEqual([t.rsplit("\n\n", 1)[1] for _, t in enviados],
+        # Las aperturas (el cierre de la primera sale aparte, como noticia: RevisionDev2, hallazgo 5).
+        suyo = corrida._archivo({"id": self.SOPORTE}) + ".txt"
+        self.assertEqual([t.rsplit("\n\n", 1)[1] for a, t in enviados if a == suyo],
                          ["soporte hasta el 2027-03-01\n", "soporte hasta el 2027-02-01\n"])
 
     def test_2_una_reapertura_durante_el_aviso_de_un_cierre_avisa_su_propio_cierre(self):
@@ -644,6 +646,56 @@ class RevisionDev2(Unico):
         for i in ("a/b", "a.b", "a:b", "kev:principal:x", "soporte-principal-docker.io/ejemplo-app"):
             self.assertIn(".", corrida._archivo({"id": i}))
         self.assertEqual(corrida._archivo({"id": limpio}), limpio)
+
+    # 5
+    SOPORTE = f"soporte-principal-{APP}"
+
+    def reabrir_en(self, cfg, envio, enviados):
+        """Un comando de aviso de mentira que anota el texto de lo que sale y, durante el envío número `envio`, deja que otro
+        proceso (con su propia conexión) cierre el incidente y lo vuelva a abrir con otro texto."""
+        def avisar(argv, tope):
+            with open(argv[-1], encoding="utf-8") as f:
+                enviados.append(f.read().rsplit("\n\n", 1)[1].strip())
+            if len(enviados) == envio:
+                otra = estado.abrir(cfg["estado_dir"])
+                try:
+                    estado.cerrar_incidente(otra, self.SOPORTE, self.momento)
+                    estado.incidente(otra, self.SOPORTE, "fin de soporte", "soporte hasta el 2027-02-01", self.momento)
+                finally:
+                    otra.close()
+            return 0
+        return avisar
+
+    def test_5_el_cierre_de_una_apertura_cuyo_primer_aviso_salia_se_conserva(self):
+        cfg = self.config(aviso=["accion", "avisar"])
+        db = self.db()
+        estado.incidente(db, self.SOPORTE, "fin de soporte", "soporte hasta el 2027-03-01", AHORA)
+        enviados = []
+        avisar = self.reabrir_en(cfg, 1, enviados)
+        self.momento = AHORA + 1
+        corrida.avisar(cfg, db, AHORA, avisar)                      # sale A; mientras, se cierra y se reabre como B
+        corrida.avisar(cfg, db, AHORA + 60, avisar)
+        self.assertEqual(enviados, ["soporte hasta el 2027-03-01",
+                                    "Se resolvió mientras salía su aviso: soporte hasta el 2027-03-01",
+                                    "soporte hasta el 2027-02-01"])
+        self.assertEqual(corrida.avisar(cfg, db, AHORA + 120, avisar), [])
+        estado.cerrar_incidente(db, self.SOPORTE, AHORA + 180)
+        corrida.avisar(cfg, db, AHORA + 240, avisar)
+        self.assertIn("soporte hasta el 2027-02-01", enviados[-1])  # y después el cierre de B
+
+    def test_5_un_recordatorio_que_salia_no_duplica_el_cierre(self):
+        # Con su primer aviso ya dado, quien la reabre guarda su cierre: la confirmación tardía no suma otro.
+        cfg = self.config(aviso=["accion", "avisar"])
+        db = self.db()
+        estado.incidente(db, self.SOPORTE, "fin de soporte", "soporte hasta el 2027-03-01", AHORA)
+        enviados = []
+        avisar = self.reabrir_en(cfg, 2, enviados)
+        self.momento = AHORA + DIA + 1
+        corrida.avisar(cfg, db, AHORA, avisar)                      # el primer aviso de A
+        corrida.avisar(cfg, db, AHORA + DIA, avisar)                # su recordatorio; mientras, se reabre como B
+        corrida.avisar(cfg, db, AHORA + DIA + 60, avisar)
+        self.assertEqual(len([t for t in enviados if "resolvió" in t or "resuelto" in t]), 1, enviados)
+        self.assertIn("soporte hasta el 2027-02-01", enviados)
 
     # 9
     def test_9_si_el_plazo_empieza_de_nuevo_por_un_cambio_de_origen_el_vencido_se_cierra(self):
