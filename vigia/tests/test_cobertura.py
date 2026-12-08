@@ -596,6 +596,23 @@ class Revision060(Unico):
         c = candidata(AHORA + 60)
         self.assertEqual((c["propuesta"], c.get("urgencia")), ("16.17", [KEV]))
 
+    # 7
+    def test_7_si_cambia_el_origen_y_no_la_propuesta_el_plazo_empieza_de_nuevo(self):
+        self.red.hub("library/postgres", [tag("16.17", VIEJA, H3), tag("16.16", VIEJA, H2), tag("16.15", VIEJA, H)])
+        datos.kev(self.red)
+        corrida.correr(self.cfg, AHORA, tomar=self.s.tomar, pedir=self.red, escanear=lambda *a: {})
+        self.assertEqual((self.candidata("16.17")["actual"], self.candidata("16.17")["detectada"]), ("16.15", AHORA))
+        # Alguien la pasó a la 16.16 y sigue disponible la 16.17: la misma propuesta, desde otro origen.
+        self.s.servicios["db"] = f"postgres:16.16@{H2}"
+        r = corrida.correr(self.cfg, AHORA + 5 * DIA, tomar=self.s.tomar, pedir=self.red, escanear=lambda *a: {})
+        fila = self.candidata("16.17")
+        self.assertEqual((fila["actual"], fila["detectada"]), ("16.16", AHORA + 5 * DIA))
+        c = next(p for p in r["servidores"][0]["piezas"] if p["pieza"] == PG)["candidata"]
+        self.assertEqual((c["detectada"], c["plazo"]["vence"]), (AHORA + 5 * DIA, "2027-02-19T08:00:00Z"))
+        # Con el mismo origen, la fecha sigue: el atraso es el mismo.
+        corrida.correr(self.cfg, AHORA + 6 * DIA, tomar=self.s.tomar, pedir=self.red, escanear=lambda *a: {})
+        self.assertEqual(self.candidata("16.17")["detectada"], AHORA + 5 * DIA)
+
 
 if __name__ == "__main__":
     unittest.main()

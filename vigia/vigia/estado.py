@@ -74,7 +74,7 @@ def registrar(db, servidor, piezas, ahora):
                 medidas.setdefault(p["pieza"], []).append(p)
         vigentes = {p["candidata"]["id"]: p["candidata"] for p in piezas if p.get("candidata")}
         for c in vigentes.values():
-            fila = db.execute("SELECT estado FROM candidatas WHERE id = ?", (c["id"],)).fetchone()
+            fila = db.execute("SELECT estado, actual FROM candidatas WHERE id = ?", (c["id"],)).fetchone()
             if fila is None:
                 # Si reemplaza a otra candidata abierta de la misma pieza (salió una versión más), hereda su fecha: el
                 # plazo cuenta desde que la pieza quedó atrasada, no desde la última publicación. Solo de una que parte
@@ -88,6 +88,13 @@ def registrar(db, servidor, piezas, ahora):
                             previa or ahora, ahora, json.dumps(c, sort_keys=True)))
                 cambios["nuevas"].append(c["id"])
             elif fila["estado"] in ABIERTOS or fila["estado"] == "aplicando":
+                if fila["estado"] in ABIERTOS and fila["actual"] != c["actual"]:
+                    # La misma propuesta, desde otra versión (alguien la actualizó a mitad de camino): el atraso de antes
+                    # terminó, y la fecha se recalcula como en una nueva.
+                    previa = db.execute("SELECT MIN(detectada) AS d FROM candidatas WHERE servidor = ? AND pieza = ? AND "
+                                        "actual = ? AND estado IN (?,?,?) AND id != ?",
+                                        (servidor, c["pieza"], c["actual"]) + ABIERTOS + (c["id"],)).fetchone()["d"]
+                    db.execute("UPDATE candidatas SET detectada = ? WHERE id = ?", (previa or ahora, c["id"]))
                 db.execute("UPDATE candidatas SET actual = ?, actualizada = ?, datos = ? WHERE id = ?",
                            (c["actual"], ahora, json.dumps(c, sort_keys=True), c["id"]))
             else:

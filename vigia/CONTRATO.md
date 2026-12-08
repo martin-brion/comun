@@ -98,7 +98,8 @@ maduración ordinaria (si ninguna, la más nueva): si salen parches seguido, uno
 siguiente. Los pasos más grandes se informan aparte, sin proponerlos. Si una etiqueta flotante apunta hoy a otra imagen y
 no se sabe qué versión corre, la candidata queda `fuera`: no se puede medir el salto. Una candidata que reemplaza a otra
 abierta de la misma pieza hereda su fecha de detección, solo si las dos parten de la misma versión: si la pieza se
-actualizó, el atraso anterior terminó y el plazo empieza de nuevo.
+actualizó, el atraso anterior terminó y el plazo empieza de nuevo. Lo mismo si sigue abierta la misma propuesta y cambia
+la versión de la que parte (`1.4.2 → 1.4.4`, alguien pasa a `1.4.3`): su fecha se recalcula como la de una nueva.
 
 **El plazo y su clase.** El plazo cuenta desde que se detecta la candidata, y su clase sale de lo que la candidata
 arregla. Si la imagen que corre tiene fallas altas o críticas o KEV (un KEV cuenta como alta), en la misma corrida y
