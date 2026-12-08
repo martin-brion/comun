@@ -67,15 +67,18 @@ def _avisador(argv, tope):
         return None
 
 
+NOMBRE_MAX = 120                   # con `.cerrado.txt.tmp` y la ruta del estado, bajo los 255 de un nombre y los 260 de una ruta de Windows
+
+
 def _archivo(i):
     """El nombre del archivo de aviso de un incidente. Un identificador con caracteres fuera de `[A-Za-z0-9_-]` se sanea y
     lleva además, después de un punto, una huella del identificador entero: dos incidentes distintos no comparten archivo.
     Un identificador limpio no tiene puntos, así que el nombre de uno saneado nunca es el de uno limpio (ni su
     `.cerrado`: la huella es hexadecimal)."""
     limpio = _archivo_viejo(i)
-    if limpio == i["id"]:
+    if limpio == i["id"] and len(limpio) <= NOMBRE_MAX:
         return limpio
-    return f"{limpio}.{hashlib.sha256(i['id'].encode('utf-8')).hexdigest()[:12]}"
+    return f"{limpio[:NOMBRE_MAX - 13]}.{hashlib.sha256(i['id'].encode('utf-8')).hexdigest()[:12]}"
 
 
 def _archivo_viejo(i):
@@ -115,19 +118,23 @@ def _avisar(cfg, db, ahora, correr=_avisador):
     for e in estado.por_avisar(db, ahora):
         if e["id"] in frenados or not estado.tomar_aviso(db, e["n"], ahora):
             continue
-        os.makedirs(carpeta, exist_ok=True)
-        if e["evento"] == "cerrado":
-            try:
-                os.unlink(os.path.join(carpeta, _archivo(e) + ".txt"))
-            except OSError:
-                pass
-            _retirar_viejo(carpeta, e)
-            ruta = os.path.join(carpeta, _archivo(e) + ".cerrado.txt")
-            informe._escribir(ruta, f"Vigía de parches · resuelto: {e['clase']}\n\nSe resolvió el "
-                                    f"{informe._cuando(e['ts'])}. Era:\n\n{e['texto']}\n")
-        else:
-            ruta = os.path.join(carpeta, _archivo(e) + ".txt")
-            informe._escribir(ruta, _cuerpo(e))
+        try:
+            os.makedirs(carpeta, exist_ok=True)
+            if e["evento"] == "cerrado":
+                try:
+                    os.unlink(os.path.join(carpeta, _archivo(e) + ".txt"))
+                except OSError:
+                    pass
+                _retirar_viejo(carpeta, e)
+                ruta = os.path.join(carpeta, _archivo(e) + ".cerrado.txt")
+                informe._escribir(ruta, f"Vigía de parches · resuelto: {e['clase']}\n\nSe resolvió el "
+                                        f"{informe._cuando(e['ts'])}. Era:\n\n{e['texto']}\n")
+            else:
+                ruta = os.path.join(carpeta, _archivo(e) + ".txt")
+                informe._escribir(ruta, _cuerpo(e))
+        except OSError:
+            frenados.add(e["id"])               # no se pudo escribir: queda pendiente y la pasada sigue con los demás
+            continue
         rutas.append(ruta)
         if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
             estado.aviso_enviado(db, e["n"], ahora)
