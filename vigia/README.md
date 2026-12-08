@@ -266,3 +266,11 @@ saneado, el lector de Windows ante una búsqueda incompleta (una prueba de texto
 Update), el cierre de una apertura cuyo primer aviso salía, el contenedor detenido que no se sella, la fecha fuera de
 rango que no corta la corrida, la validación del movimiento y la decisión del sello en una sola transacción (con el
 ejecutor en otro hilo) y el plazo vencido que se cierra si cambia el origen.
+`RevisionDev2b` (en `test_cobertura.py`, `test_programas.py` y `test_sello.py`) tiene un caso por cada hallazgo de la
+revisión de esas correcciones, con su número, y la cola de avisos que corrige los tres primeros: la reapertura que no se
+intercala con la confirmación de otro proceso, el cierre que no ocupa el identificador de otro incidente, un corte antes
+de mandar, después de mandar y antes de marcar, y durante una reapertura, dos procesos que avisan a la vez, el archivo
+como aviso sin comando y el recordatorio diario, lo retirado y lo que se borra a los 90 días, y la migración de un estado
+de 0.5.0 y de 0.6.0-dev.2 (también con dos procesos que lo abren a la vez); lo que corre sin forma de Debian, que queda
+desconocido y no cierra nada; el intento que se reconoce por su número y no por la hora (mismo segundo y reloj
+atrasado, al escalar y tras un corte); y la versión de origen con dos puntos cuando hay época.
