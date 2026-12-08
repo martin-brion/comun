@@ -379,5 +379,65 @@ class Cortes(Base):
                          ("esperando", {}, []))
 
 
+class RevisionDev2(Base):
+    """Un caso por cada hallazgo de la revisión independiente de 0.6.0-dev.2 que toca los programas, con su número."""
+
+    # 1
+    def paquete(self, actual, pendiente):
+        cfg = self.config(programas=[RESPALDO], playbooks=["imagen", "programa"], acciones={"principal": PROGRAMA})
+        self.s.version["respaldo"] = actual
+        self.s.paquetes = [{"nombre": "herramienta-respaldo", "origen": "ejemplo", "de": actual, "a": pendiente,
+                            "seguridad": False}]
+        self.correr(cfg=cfg)
+        return self.pieza(self.correr(AHORA + 30 * DIA, cfg=cfg), "programa/respaldo")
+
+    def test_1_la_comparacion_de_versiones_de_paquete_es_la_de_debian(self):
+        from vigia import programas
+        menores = [  # cada par: (anterior, posterior)
+            ("1.4.2-1", "1.4.3-1"), ("1.4.3~rc1-1", "1.4.3-1"), ("1.4.3~rc1", "1.4.3"), ("1.0~~", "1.0~~a"),
+            ("1.0~~a", "1.0~"), ("1.0~", "1.0"), ("1.0", "1.0a"), ("1.0a", "1.0+"), ("1.0", "1.0+dfsg"),
+            ("1.9", "1.10"), ("1.0-1", "1.0-2"), ("1.0-9", "1.0-10"), ("2.40.1-1~deb12u1", "2.40.1-1"),
+            ("2.40.1-1", "2.40.1-1+deb12u1"), ("9.9-9", "1:0.1-1"), ("1:9.9", "2:0.1"), ("1.2-3-4", "1.2-3-5"),
+            ("1.2-3-9", "1.2-4-1"), ("0.17.1-1", "0.17.10-1"), ("1.0.a", "1.0.+"), ("1.0-1~bpo12+1", "1.0-1"),
+            ("5:24.0.7-1~debian.12~bookworm", "5:24.0.7-1"), ("1.0-0ubuntu0~22.04.1", "1.0-0ubuntu0.22.04.1")]
+        for a, b in menores:
+            with self.subTest(a=a, b=b):
+                self.assertEqual((programas.comparar_paquete(a, b), programas.comparar_paquete(b, a)), (-1, 1))
+        for a, b in (("1.0", "1.0"), ("1.01", "1.1"), ("1.0", "1.0-0"), ("0:1.0-1", "1.0-1"), ("1.00-01", "1.0-1")):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(programas.comparar_paquete(a, b), 0)
+        # Lo que no tiene forma de versión de Debian no se sabe comparar: desconocido, nunca «anterior» ni «igual».
+        for mala in ("v1.0", "", "1.0_1", "1:", "a1.0", "1.0-", "1.0-1-", "1.0 1", "1:2:3", None, "1.0-a:b"):
+            with self.subTest(mala=mala):
+                self.assertIsNone(programas.comparar_paquete(mala, "1.0"))
+                self.assertIsNone(programas.comparar_paquete("1.0", mala))
+
+    def test_1_una_preliminar_se_reconoce_por_su_version_de_origen(self):
+        from vigia import programas
+        for texto, previa in (("1.4.3~rc1-1", True), ("1.4.3rc1-1", True), ("2.0~beta2", True), ("2.0.beta2-1", True),
+                              ("1.0~git20260101-1", True), ("1.4.3-1", False), ("1.4.3-1~deb12u1", False),
+                              ("2:1.0+dfsg-1+b1", False), ("1.0-1~bpo12+1", False), ("1.1.1w-1", False)):
+            with self.subTest(texto=texto):
+                self.assertEqual(programas.preliminar_paquete(texto), previa)
+
+    def test_1_un_retroceso_del_paquete_no_se_propone(self):
+        p = self.paquete("1.4.3-1", "1.4.2-1")
+        self.assertEqual((p["estado"], p["candidata"]), ("al día", None))
+        self.assertEqual([o["version"] for o in p["otras"]], ["1.4.2-1"])
+        self.assertEqual(self.paquete("1:1.0-1", "2.0-1")["candidata"], None)        # otra época, anterior
+
+    def test_1_una_preliminar_del_paquete_no_se_propone(self):
+        p = self.paquete("1.4.2-1", "1.4.3~rc1-1")
+        self.assertEqual((p["estado"], p["candidata"]), ("al día", None))
+        self.assertIn("preliminar", p["otras"][0]["nota"])
+        # Una revisión de la distribución con `~` es estable, y posterior: se propone.
+        c = self.paquete("1.4.2-1~deb12u1", "1.4.2-1~deb12u2")["candidata"]
+        self.assertEqual((c["propuesta"], c["compuerta_version"]), ("1.4.2-1~deb12u2", "pasaría"))
+
+    def test_1_lo_que_no_se_sabe_comparar_es_desconocido(self):
+        p = self.paquete("1.4.2-1", "1.4.3_1")
+        self.assertEqual((p["estado"], p["candidata"]), ("desconocido", None))
+
+
 if __name__ == "__main__":
     unittest.main()

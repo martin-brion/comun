@@ -31,7 +31,8 @@ Solo biblioteca estándar de Python (3.9 en adelante). No es un plugin del bot: 
    declarada con su fin.
 7. **Programas** (0.6.0): lo que corre fuera de los contenedores (el escáner, la herramienta de respaldo, el motor de
    contenedores) es una pieza más, `programa/<nombre>`. La versión que corre la imprime un comando de lectura; la nueva
-   sale de las publicaciones de su repositorio público o, si es un paquete del sistema, de los pendientes de la foto.
+   sale de las publicaciones de su repositorio público o, si es un paquete del sistema, de los pendientes de la foto:
+   solo si es posterior por la comparación de versiones de Debian y estable (un retroceso o una preliminar se informan).
 8. **Equipos** (0.6.0): lo que se actualiza por su vía (un hipervisor, un controlador de dominio). Un lector de la
    instancia, que solo lee, dice qué versión corre, qué tiene pendiente, si pide reinicio y si se actualiza solo. El
    vigía no aplica nada ahí: avisa si no se está actualizando (CONTRATO §11).

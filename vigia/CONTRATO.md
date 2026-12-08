@@ -113,7 +113,11 @@ sistema. Su clase es `ordinario`: no hay escáner de binarios.
   candidata elegida como la de una imagen; o `{"paquete": "nombre"}`, un paquete del sistema: la versión disponible
   sale de los pendientes de la foto, su fecha de publicación es la primera vez que el vigía la vio pendiente, y otra
   época (`1:…`) es un salto mayor. Con `paquete`, el comando `version` imprime la versión como la escribe el gestor de
-  paquetes.
+  paquetes. La propuesta tiene que ser posterior a la que corre por la comparación de versiones de Debian (época,
+  versión y revisión, con `~` antes que todo, incluso que el final) y estable (su versión de origen sin `~` ni una
+  palabra de preliminar como `rc` o `beta`; una revisión con `~`, como `-1~deb12u1`, es estable). Un retroceso o una
+  preliminar se informan en `otras` y no se proponen; una versión que no tiene la forma de Debian deja la pieza
+  `desconocido`: la foto lee los pendientes de apt, y otra forma no se sabe comparar.
 - La candidata de un programa no tiene `indice`, `referencia` ni `anterior`: su vuelta atrás es `actual` (§6).
 
 La candidata es el paso más chico disponible dentro de la misma familia de etiquetas (mismo prefijo, misma variante,

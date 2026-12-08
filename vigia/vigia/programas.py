@@ -46,6 +46,74 @@ def _de_paquete(texto):
     return (int(m.group(1) or 0), tuple(int(n) for n in m.group(2).split("."))) if m else None
 
 
+# Una versión de paquete de Debian: `[época:]versión[-revisión]`. La versión empieza con un dígito y puede tener guiones
+# solo si hay revisión (la revisión es lo que sigue al último). La foto lee los pendientes de apt: otra forma no se sabe
+# comparar.
+_PAQUETE = re.compile(r"(?:(\d{1,9}):)?(?:(\d[A-Za-z0-9.+~-]*)-([A-Za-z0-9.+~]+)|(\d[A-Za-z0-9.+~]*))")
+# Una versión de origen preliminar: con `~` (va antes que la versión final) o con una palabra de preliminar.
+_PRELIMINAR = re.compile(r"(?:^|[^A-Za-z])(?:rc|alpha|beta|dev|pre|preview|nightly|snapshot|test)(?:[^A-Za-z]|$)", re.I)
+
+
+def _partes(texto):
+    """(época, versión, revisión) de una versión de paquete de Debian, o None si no tiene esa forma."""
+    m = _PAQUETE.fullmatch(texto or "")
+    if not m:
+        return None
+    return int(m.group(1) or 0), m.group(2) or m.group(4), m.group(3) or ""
+
+
+def _orden(c):
+    # Como dpkg: `~` antes que todo, incluso que el final; después el final; las letras; y los demás signos.
+    if c == "~":
+        return -1
+    if c == "":
+        return 0
+    if c.isalpha():
+        return ord(c)
+    return ord(c) + 256
+
+
+def _comparar_trozo(a, b):
+    """La comparación de dpkg de una versión o una revisión: tramos sin dígitos, carácter por carácter con `_orden`, y
+    tramos de dígitos, por su valor."""
+    i = j = 0
+    while i < len(a) or j < len(b):
+        while (i < len(a) and not a[i].isdigit()) or (j < len(b) and not b[j].isdigit()):
+            x = _orden(a[i] if i < len(a) and not a[i].isdigit() else "")
+            y = _orden(b[j] if j < len(b) and not b[j].isdigit() else "")
+            if x != y:
+                return -1 if x < y else 1
+            i, j = i + 1, j + 1
+        di, dj = i, j
+        while i < len(a) and a[i].isdigit():
+            i += 1
+        while j < len(b) and b[j].isdigit():
+            j += 1
+        x, y = int(a[di:i] or "0"), int(b[dj:j] or "0")
+        if x != y:
+            return -1 if x < y else 1
+    return 0
+
+
+def comparar_paquete(a, b):
+    """-1, 0 o 1 según la versión de paquete `a` sea anterior, igual o posterior a `b`, con la comparación de Debian
+    (época, versión y revisión; `~` antes que todo). None si alguna no tiene forma de versión de Debian: lo que no se
+    sabe comparar no se propone."""
+    pa, pb = _partes(a), _partes(b)
+    if pa is None or pb is None:
+        return None
+    if pa[0] != pb[0]:
+        return -1 if pa[0] < pb[0] else 1
+    return _comparar_trozo(pa[1], pb[1]) or _comparar_trozo(pa[2], pb[2])
+
+
+def preliminar_paquete(texto):
+    """¿Es una versión preliminar? Se mira la versión de origen, no la revisión: `1.4.3~rc1-1` sí, `1.4.3-1~deb12u1`
+    no (una revisión con `~` es una actualización de la distribución)."""
+    p = _partes(texto)
+    return p is not None and ("~" in p[1] or bool(_PRELIMINAR.search(p[1])))
+
+
 def _etiqueta(numeros):
     return V.Etiqueta(".".join(map(str, numeros)), "", numeros, "", "", False)
 
@@ -123,7 +191,8 @@ def _paquete(cfg, db, servidor, p, comp, r, actual, foto, ahora):
         return r
     nueva = pendiente["a"] or ""
     de, a = _de_paquete(actual), _de_paquete(nueva)
-    if not VERSION.fullmatch(nueva) or de is None or a is None:
+    orden = comparar_paquete(nueva, actual)
+    if not VERSION.fullmatch(nueva) or de is None or a is None or orden is None:
         r["motivo"] = f"no se entiende la versión que corre ({actual}) o la del paquete ({nueva})"
         return r
     rama = analisis._rama(comp)
@@ -135,6 +204,12 @@ def _paquete(cfg, db, servidor, p, comp, r, actual, foto, ahora):
     tamano = "mayor" if de[0] != a[0] else V.salto(_etiqueta(de[1]), _etiqueta(a[1]), comp.get("linea"))
     if rama is not None and a[1][:len(rama)] != rama:
         r.update(estado="al día", otras=[{"version": nueva, "salto": tamano, "nota": "fuera de la rama"}])
+        return r
+    # La propuesta tiene que ser posterior a la que corre, por la comparación completa de Debian, y estable: un
+    # retroceso o una preliminar se informan y no se proponen.
+    if orden <= 0 or preliminar_paquete(nueva):
+        nota = "no es posterior a la que corre" if orden <= 0 else "preliminar"
+        r.update(estado="al día", otras=[{"version": nueva, "salto": tamano, "nota": f"{nota}: no se propone"}])
         return r
     visto = estado.desde(db, f"visto:paquete:{servidor}:{nombre}={nueva}", True, ahora)
     r["estado"] = "atrasada"
