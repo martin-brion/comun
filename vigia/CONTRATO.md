@@ -1,6 +1,6 @@
 # Contrato de vigia
 
-Versión del contrato: 0.5.0-dev.2. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
+Versión del contrato: 0.6.0-dev.1. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
 
 ## 1. Reglas que no se negocian
 
@@ -284,6 +284,8 @@ cero; si no, se reintenta en la pasada siguiente. Lo que no se pudo medir no abr
 | `pausa` | el archivo `PAUSA` tiene más de `pausa_max_dias` | se borra |
 | `maquinas-censo`, `maquina-…` | el censo de máquinas no se puede leer; una esperada falta o está detenida; una corre sin que la lea un servidor del vigía y sin estar excluida a propósito (`sin_vigia`); una entrada trae el nombre o el estado fuera de forma (`maquina-fuera-de-forma-<nombre saneado>`) | deja de pasar |
 
+Los de la vigilancia continua (`chequeo-<nombre>`, `chequeo-sin-medir-<nombre>`) están en §9.
+
 ## 8. Lo que solo informa
 
 - **Censo de máquinas virtuales** (`maquinas`): un archivo que deja la instancia, `{"tomada", "maquinas": [{"nombre",
@@ -295,3 +297,62 @@ cero; si no, se reintenta en la pasada siguiente. Lo que no se pudo medir no abr
 - **Repositorios montados** (`repos`): el commit local (un comando de lectura de la instancia) contra la punta de su rama
   en el remoto, por https y el protocolo de git, sin credenciales. `al día`, `distinto del remoto` o `desconocido`. No
   propone nada: un addon se actualiza por su carril.
+
+## 9. Vigilancia continua: `chequear` y `latido` (0.6.0)
+
+Un motor, muchos sensores. Lo propio de cada aplicación (su salud, su cola, sus alertas) queda como un **chequeo**: un
+sensor que el vigía corre con su cadencia y que solo dice `bien`, `mal` o `desconocido`. Decide el vigía: abre y cierra
+los incidentes y avisa (§7). Así, un vigilante suelto se retira cambiando un servicio entero por una línea de
+configuración y un script que solo lee.
+
+**`python -m vigia chequear --config …`**, para un temporizador de cada 5 minutos. Lleva su propio candado
+(`<estado_dir>/chequeo.candado`, con las reglas del de la corrida): no espera a una corrida larga, y dos pasadas de
+`chequear` nunca se encuentran. Corre los chequeos que tocan según su `cada_min`, con un minuto de margen porque el
+temporizador no es exacto (un reloj que vuelve atrás no los deja sin correr). Anota cada uno apenas lo mide, avisa lo
+pendiente en la misma pasada y, si terminó, late. No mira `PAUSA`: no aplica nada. Sale con 0 si la pasada terminó
+(aunque un chequeo dé mal: eso lo avisa el vigía), 2 con la configuración inválida y 3 si hay otra pasada de `chequear`
+en curso.
+
+**Chequear no escribe.** Un chequeo nunca escribe en un servidor: es un GET por https, una conexión TLS que solo lee el
+certificado, una consulta RDAP o un comando de lectura que declara la instancia (como el de `repos`). Las URL son solo
+https, sin credenciales, y lo único que sale es lo que la instancia declaró.
+
+**Tipos.** Todos llevan `nombre` (único, en minúsculas, dígitos y guiones; `sin-medir-…` queda reservado), `tipo`,
+`cada_min`, `tolerancia_min` (de fábrica, 10) y `tope_s` (de 1 a 300).
+
+| Tipo | Claves | `bien` | `mal` | `desconocido` |
+|---|---|---|---|---|
+| `https` | `url`; `estados` (de fábrica, `[200]`); `contiene`, opcional | el estado está en `estados` y, si se pide, el cuerpo contiene el texto | otro estado, el cuerpo sin el texto, o no se llega: sin conexión, un certificado que no valida, una redirección fuera de https. Lo que se mide es que se llegue | un error inesperado |
+| `certificado` | `host`; `puerto` (443); `dias_minimos` (21) | al certificado, validado con las autoridades del sistema y contra ese nombre, le quedan al menos `dias_minimos` días | le quedan menos, o no valida: vencido, de otro nombre o de una autoridad desconocida. Se llegó y lo que presenta está mal | la conexión falla, o el certificado no dice cuándo vence |
+| `dominio` | `url` del RDAP; `dias_minimos` (30) | al dominio le quedan al menos `dias_minimos` días (el evento `expiration` más cercano) | le quedan menos, o ya venció | una respuesta distinta de 200, una consulta que falla o una respuesta que no se entiende: sin `expiration`, o con uno ilegible |
+| `comando` | `comando`, en lista | sale con cero | sale con otro código | no existe, no termina en `tope_s` o lo corta una señal |
+
+`cada_min` de fábrica: 5 para `https` y `comando`, 60 para `certificado` y 1440 para `dominio` (un servidor de RDAP limita
+las consultas). `tope_s` de fábrica: 20, 20, 30 y 60. Cualquier otro error al medir es `desconocido`, nunca `bien`, y no
+frena a los demás chequeos.
+
+**Lo que ve el sensor.** De un `comando`, la primera línea de su salida (si no dice nada, la de su salida de errores),
+saneada (solo caracteres imprimibles y hasta 200), va al detalle y al texto del incidente: es el sensor de una aplicación
+y tiene que decir qué ve. Se leen hasta 64 KiB y el resto se descarta.
+
+**Incidentes.**
+
+| Incidente | Se abre | Se cierra |
+|---|---|---|
+| `chequeo-<nombre>` | lleva `tolerancia_min` minutos en `mal`, contados desde la primera medición en mal (con 0, en seguida; con un `cada_min` mayor, en la medición siguiente) | vuelve a `bien`. `desconocido` no lo abre, no lo cierra y no reinicia la cuenta |
+| `chequeo-sin-medir-<nombre>` | lleva más de un día en `desconocido` | se lo vuelve a medir, bien o mal |
+
+Un chequeo que la configuración deja de declarar cierra sus dos incidentes (lo decidió una persona al sacarlo) y olvida su
+historia: si se lo declara de nuevo, empieza de cero.
+
+**Avisos.** Salen en la misma pasada, por el mismo camino que todos (§6, «El aviso»; §7): lo urgente ya no espera a la
+corrida diaria. La corrida o el ejecutor y `chequear` pueden avisar a la vez, así que avisar lleva su propio candado
+(`<estado_dir>/aviso.candado`) y un aviso no sale dos veces. Si no se consigue en 30 s, esa pasada no avisa nada y lo
+pendiente sale en la siguiente.
+
+**`latido`.** Un comando de la instancia, en lista, para un monitor fuera de banda que avisa cuando el latido deja de
+llegar: el vigía no puede avisar que está muerto. Se llama al final de cada corrida, de cada pasada del ejecutor y de cada
+`chequear` que terminaron bien (una pasada que falla no late), con dos argumentos: qué terminó (`corrida`, `ejecutor` o
+`chequeo`) y cuántos incidentes hay abiertos (`desconocido` si no se pudieron contar). Tiene un minuto. Si falla, no frena
+nada ni se reintenta: el monitor se entera porque deja de llegar. `salud` sigue igual, y `chequear` no toca
+`latido.json`.
