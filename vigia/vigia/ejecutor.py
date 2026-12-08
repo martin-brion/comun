@@ -24,13 +24,14 @@ import string
 import subprocess
 import time
 
-from . import censo, config as _config, corrida, escaner, estado, fuentes, informe
+from . import censo, config as _config, corrida, escaner, estado, fuentes, informe, programas, repos, sello
 
 _SERVICIO = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
 _PROYECTO = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 _FIJA = re.compile(r"^[a-z0-9][A-Za-z0-9._/:-]{0,299}@(sha256:[0-9a-f]{64})$")
 _MARCA = re.compile(r"^m[0-9]{9,12}$")
-_PATRON = {"servicio": _SERVICIO, "referencia": _FIJA, "marca": _MARCA, "base": _FIJA, "proyecto": _PROYECTO}
+_PATRON = {"servicio": _SERVICIO, "referencia": _FIJA, "marca": _MARCA, "base": _FIJA, "proyecto": _PROYECTO,
+           "programa": re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$"), "version": programas.VERSION}
 _BASE = "org.opencontainers.image.base.digest"
 _VERSION = "org.opencontainers.image.version"
 MAX_FALLAS = 2
@@ -104,30 +105,46 @@ def _servicios(pieza, todos=None, con_proyecto=False):
 
 
 def _arreglo(candidata):
-    """Los KEV por los que esta candidata va sin esperar la maduración, o una lista vacía."""
-    urgencia = candidata.get("urgencia") or []
-    return urgencia if candidata["compuerta_version"].startswith("espera:") else []
+    """Las fallas por las que esta candidata va sin esperar la maduración ordinaria (maduró por su clase), o una lista
+    vacía."""
+    return list(candidata.get("arreglo") or []) if candidata.get("anticipada") else []
 
 
 def _urgente(candidata):
-    """Los KEV por los que esta candidata es urgente, haya madurado o no: el arreglo se comprueba igual."""
-    return candidata.get("urgencia") or []
+    """Las fallas que el escáner tiene que volver a comprobar antes de aplicar: las de una candidata que no esperó la
+    maduración ordinaria y los KEV de una urgente, haya madurado o no."""
+    return list(candidata.get("arreglo") or []) if candidata.get("anticipada") or candidata.get("urgencia") else []
+
+
+def _lista(ids, tope=10):
+    return ", ".join(ids[:tope]) + (f" y {len(ids) - tope} más" if len(ids) > tope else "")
+
+
+def _diaria(cfg, candidata):
+    """¿Entra en la ventana diaria? Solo una candidata de una clase diaria que ya pasaría la compuerta de versión."""
+    clase = (candidata.get("plazo") or {}).get("clase")
+    return (cfg["ventana_urgente"] is not None and clase in cfg["clases"]
+            and cfg["clases"][clase]["ventana"] == "diaria" and candidata["compuerta_version"] == "pasaría")
 
 
 def compuertas(cfg, db, servidor, pieza, presente, correr, todos=None, comprobar=None):
     """[(nombre, pasa, detalle)] en orden. El respaldo va al final: es la única que corre un comando del servidor."""
     c = pieza["candidata"]
     urgencia = _arreglo(c)
-    g = [("versión", c["compuerta_version"] == "pasaría" or bool(urgencia),
+    clase = (c.get("plazo") or {}).get("clase", "")
+    g = [("versión", c["compuerta_version"] == "pasaría",
           c["compuerta_version"] if not urgencia else
-          f"urgencia: {', '.join(urgencia)} con explotación conocida; no espera la maduración")]
+          f"urgencia: {_lista(urgencia)} con explotación conocida; no espera la maduración" if c.get("urgencia") else
+          f"madura por su clase ({clase}): arregla {_lista(urgencia)}; no espera la maduración ordinaria")]
     playbook = pieza.get("playbook")
     habilitado = playbook in cfg["playbooks"]
     # Una propia solo con `propia` y el sistema solo con `reinicio`, y al revés: si no, se pondría a correr la imagen
     # base sola o se reiniciaría el servidor por una imagen.
     corresponde = ((playbook == "propia") == bool(pieza.get("propia"))
-                   and (playbook == "reinicio") == bool(pieza.get("sistema")))
-    clase = "el sistema" if pieza.get("sistema") else ("una pieza propia" if pieza.get("propia") else "una pieza pública")
+                   and (playbook == "reinicio") == bool(pieza.get("sistema"))
+                   and (playbook == "programa") == bool(pieza.get("programa")))
+    clase = ("el sistema" if pieza.get("sistema") else "una pieza propia" if pieza.get("propia") else
+             "un programa" if pieza.get("programa") else "una pieza pública")
     g.append(("tipo de acción", habilitado and corresponde, playbook if habilitado and corresponde else (
         "la pieza no tiene un tipo de acción habilitado" if not habilitado else
         f"el tipo «{playbook}» no corresponde a {clase}")))
@@ -142,6 +159,11 @@ def compuertas(cfg, db, servidor, pieza, presente, correr, todos=None, comprobar
         g.append(("arranque medible", pieza.get("arrancado") is not None,
                   "se sabe cuándo arrancó" if pieza.get("arrancado") else "no se sabe cuándo arrancó el servidor: no se "
                   "podría comprobar el reinicio"))
+    elif playbook == "programa":
+        # La vuelta atrás de un programa es instalar la versión exacta que corre hoy: tiene que conocerse.
+        exacta = all(isinstance(c.get(k), str) and programas.VERSION.fullmatch(c[k]) for k in ("actual", "propuesta"))
+        g.append(("vuelta atrás", exacta, "se conoce la versión exacta de hoy" if exacta else
+                  "no se conoce con forma de versión la que corre hoy o la propuesta"))
     else:
         g.append(("imagen fija", bool(c.get("referencia")) and bool(_FIJA.fullmatch(c["referencia"])),
                   "con huella" if c.get("referencia") else "no se conoce la huella de la versión propuesta"))
@@ -153,6 +175,12 @@ def compuertas(cfg, db, servidor, pieza, presente, correr, todos=None, comprobar
     fila = estado.candidata(db, c["id"])
     if fila and fila["estado"] == "escalada":
         g.append(("sin escalar", False, "espera a una persona: " + fila["motivo"]))
+    if playbook not in ("reinicio", "programa"):
+        # Un servicio que corre otra cosa que lo sellado espera a una persona (`sellar`): el vigía no aplica encima de
+        # algo que no sabe quién cambió.
+        derivas = [x for x in pieza["servicios"] if estado.abierto(db, sello.incidente(servidor, x))]
+        g.append(("sin deriva", not derivas, "corre lo sellado o no tiene sello" if not derivas else
+                  "corre otra cosa que lo sellado: " + ", ".join(derivas)))
     if _urgente(c) and all(ok for _, ok, _ in g):
         ok, detalle = (comprobar(c["referencia"], _urgente(c)) if comprobar and c.get("referencia")
                        else (False, "no hay con qué escanear"))
@@ -198,15 +226,15 @@ def _mide(cfg, servidor, servicio, tomar, reloj, proyecto=None):
 
 def _sano(cfg, servidor, servicio, huella, tomar, reloj, dormir, medida=_huella, proyecto=None):
     """Espera a que el servicio corra con esa imagen (o, en una propia, sobre esa base) y esté sano. No alcanza con que el
-    comando haya salido bien."""
+    comando haya salido bien. Devuelve los IDs de imagen con que lo midió así (para el sello), o un conjunto vacío."""
     limite = reloj() + cfg["espera_salud_s"]
     while True:
         foto, suyos = _mide(cfg, servidor, servicio, tomar, reloj, proyecto)
         if foto is not None and suyos and all(
                 c["estado"] == "running" and c["salud"] in ("healthy", "") and huella in medida(foto, c) for c in suyos):
-            return True
+            return frozenset(c["imagen_id"] for c in suyos)
         if reloj() >= limite:
-            return False
+            return frozenset()
         dormir(PASO_S)
 
 
@@ -215,8 +243,9 @@ def _valores(par, **otros):
     return dict(otros, servicio=servicio, proyecto=proyecto)
 
 
-def _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, playbook=None):
-    """Deja el servicio con la imagen anterior y lo verifica. «vuelto» si quedó como estaba; si no, «roto»."""
+def _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, playbook=None, vistos=None):
+    """Deja el servicio con la imagen anterior y lo verifica. «vuelto» si quedó como estaba; si no, «roto». En `vistos`
+    deja con qué imagen quedó, ya verificado."""
     nombre = servidor["nombre"]
     proyecto, servicio = par
     datos = {"servicio": servicio, "proyecto": proyecto, "a": c["anterior"]}
@@ -227,14 +256,16 @@ def _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, playbook=No
         vuelta = accion(cfg, nombre, "volver_propia", _valores(par, base=c["anterior"]), correr) is True
     else:
         vuelta = accion(cfg, nombre, "volver_imagen", _valores(par, referencia=c["anterior"]), correr) is True
-    vuelta = vuelta and _sano(cfg, servidor, servicio, _FIJA.fullmatch(c["anterior"]).group(1), tomar, reloj, dormir,
-                              _medida(playbook, c.get("version")), proyecto)
-    vuelta = vuelta and accion(cfg, nombre, "verificar", _valores(par), correr) is True
+    medidos = vuelta and _sano(cfg, servidor, servicio, _FIJA.fullmatch(c["anterior"]).group(1), tomar, reloj, dormir,
+                               _medida(playbook, c.get("version")), proyecto)
+    vuelta = bool(medidos) and accion(cfg, nombre, "verificar", _valores(par), correr) is True
+    if vuelta and vistos is not None:
+        vistos[par] = medidos
     estado.resultado(db, m, "hecho" if vuelta else "fallo", "", int(reloj()))
     return "vuelto" if vuelta else "roto"
 
 
-def _aplicar_servicio(cfg, db, servidor, c, par, playbook, tomar, correr, reloj, dormir):
+def _aplicar_servicio(cfg, db, servidor, c, par, playbook, tomar, correr, reloj, dormir, vistos=None):
     """«hecho», «vuelto» (falló y quedó como estaba) o «roto» (falló y la vuelta atrás también).
 
     Con el tipo `datos` copia antes los datos del servicio bajo una marca propia de este intento y, si la versión nueva
@@ -263,7 +294,7 @@ def _aplicar_servicio(cfg, db, servidor, c, par, playbook, tomar, correr, reloj,
                          "" if copiado else "no se pudo copiar; la versión nueva no llegó a correr", int(reloj()))
         if not copiado:
             # La copia deja el servicio detenido: se lo levanta con lo que tenía. Sus datos no cambiaron.
-            return _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, playbook)
+            return _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, playbook, vistos)
     intento = {"servicio": servicio, "proyecto": proyecto, "de": c["anterior"], "a": c["referencia"]}
     if playbook == "propia":
         intento.update(tipo=playbook, version=c.get("version"))
@@ -274,10 +305,12 @@ def _aplicar_servicio(cfg, db, servidor, c, par, playbook, tomar, correr, reloj,
         bien = accion(cfg, nombre, "aplicar_propia", _valores(par, base=c["referencia"]), correr) is True
     else:
         bien = accion(cfg, nombre, "aplicar_imagen", _valores(par, referencia=c["referencia"]), correr) is True
-    bien = bien and _sano(cfg, servidor, servicio, c["indice"], tomar, reloj, dormir, _medida(playbook, c.get("version")),
-                          proyecto)
-    bien = bien and accion(cfg, nombre, "verificar", _valores(par), correr) is True
+    medidos = bien and _sano(cfg, servidor, servicio, c["indice"], tomar, reloj, dormir,
+                             _medida(playbook, c.get("version")), proyecto)
+    bien = bool(medidos) and accion(cfg, nombre, "verificar", _valores(par), correr) is True
     if bien:
+        if vistos is not None:
+            vistos[par] = medidos
         estado.resultado(db, n, "hecho", "", int(reloj()))
         return "hecho"
     estado.resultado(db, n, "fallo", "no aplicó o no pasó la verificación", int(reloj()))
@@ -288,7 +321,46 @@ def _aplicar_servicio(cfg, db, servidor, c, par, playbook, tomar, correr, reloj,
         estado.resultado(db, r, "hecho" if repuesto else "fallo", "", int(reloj()))
         if not repuesto:
             return "roto"
-    return _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, playbook)
+    return _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, playbook, vistos)
+
+
+def _version(cfg, programa, leer):
+    """La versión que imprime hoy un programa de la configuración, o None si no se pudo leer."""
+    p = programas.programa(cfg, programa or "")
+    return programas.version(p["version"], leer) if p else None
+
+
+def _corre_version(cfg, programa, esperada, leer, reloj, dormir):
+    """Espera a que el programa imprima la versión esperada. No alcanza con que la instalación haya salido bien."""
+    limite = reloj() + cfg["espera_salud_s"]
+    while True:
+        if _version(cfg, programa, leer) == esperada:
+            return True
+        if reloj() >= limite:
+            return False
+        dormir(PASO_S)
+
+
+def _aplicar_programa(cfg, db, servidor, c, programa, leer, correr, reloj, dormir):
+    """«hecho», «vuelto» o «roto», como un servicio. La instancia baja la versión, verifica su firma y la instala; el
+    vigía mide la versión que imprime y verifica. Si algo falla, instala la versión anterior y vuelve a medir y verificar."""
+    nombre = servidor["nombre"]
+    n = estado.intencion(db, c["id"], nombre, "instalar",
+                         {"tipo": "programa", "programa": programa, "de": c["actual"], "a": c["propuesta"]}, int(reloj()))
+    bien = accion(cfg, nombre, "instalar_programa", {"programa": programa, "version": c["propuesta"]}, correr) is True
+    bien = bien and _corre_version(cfg, programa, c["propuesta"], leer, reloj, dormir)
+    bien = bien and accion(cfg, nombre, "verificar_programa", {"programa": programa}, correr) is True
+    if bien:
+        estado.resultado(db, n, "hecho", "", int(reloj()))
+        return "hecho"
+    estado.resultado(db, n, "fallo", "no instaló, no imprime la versión pedida o no pasó la verificación", int(reloj()))
+    m = estado.intencion(db, c["id"], nombre, "volver", {"tipo": "programa", "programa": programa, "a": c["actual"]},
+                         int(reloj()))
+    vuelta = accion(cfg, nombre, "volver_programa", {"programa": programa, "version": c["actual"]}, correr) is True
+    vuelta = vuelta and _corre_version(cfg, programa, c["actual"], leer, reloj, dormir)
+    vuelta = vuelta and accion(cfg, nombre, "verificar_programa", {"programa": programa}, correr) is True
+    estado.resultado(db, m, "hecho" if vuelta else "fallo", "", int(reloj()))
+    return "vuelto" if vuelta else "roto"
 
 
 def _corriendo(foto):
@@ -386,46 +458,77 @@ RESUELTO = (" Cuando esté resuelto, decírselo al vigía: `python -m vigia resu
             "entonces no aplica nada más en ese servidor.")
 
 
+# Los pasos del diario que cambian lo que corre en un servicio. `construir` arma aparte y no lo toca.
+_ESCRITURA = ("aplicar", "volver", "respaldar", "restaurar")
+
+
 def escalar(db, candidata_id, servidor, incidente, clase, texto, ahora):
     """Una candidata que espera a una persona, con su incidente, y el servidor bloqueado hasta que se resuelva: todo en
-    una sola transacción."""
-    estado.escalar(db, candidata_id, servidor, incidente, clase, texto + RESUELTO.format(id=incidente), ahora)
+    una sola transacción. El sello de los servicios que su intento tocó (los que dejaron una intención de escritura en el
+    diario) queda suspendido hasta entonces: lo que corre ahí lo cambió el vigía, y lo deja como lo deje una persona. Los
+    que el intento no llegó a tocar se siguen mirando: un cambio ajeno en ellos es una deriva. Lo que tocó el intento se
+    reconoce por su número, que lleva cada entrada del diario: no por la hora."""
+    it = estado.ultimo_intento(db, candidata_id)
+    sellos = []
+    if it:
+        tocados = {(e["datos"].get("proyecto"), e["datos"].get("servicio")) for e in estado.diario(db)
+                   if e["intento"] == it["n"] and e["paso"] in _ESCRITURA}
+        sellos = [(f"{p}/{s}", it["datos"].get("pieza") or "") for p, s in (it["datos"].get("pares") or [])
+                  if (p, s) in tocados]
+    estado.escalar(db, candidata_id, servidor, incidente, clase, texto + RESUELTO.format(id=incidente), ahora, sellos)
 
 
 def _como_corre(cfg, servidor, par, de, a, medir, tomar, reloj):
-    """«a» si el servicio corre sano lo nuevo, «de» si corre sano lo de antes, None si otra cosa o no se pudo medir."""
+    """(«a» si el servicio corre sano lo nuevo, «de» si corre sano lo de antes, None si otra cosa o no se pudo medir; y
+    los IDs de imagen con que corre)."""
     proyecto, servicio = par
     foto, suyos = _mide(cfg, servidor, servicio, tomar, reloj, proyecto) if servidor else (None, None)
     if foto is None or not suyos or not all(c["estado"] == "running" and c["salud"] in ("healthy", "") for c in suyos):
-        return None
+        return None, frozenset()
     for nombre, huella in (("a", a), ("de", de)):
         if huella and all(huella in medir(foto, c) for c in suyos):
-            return nombre
-    return None
+            return nombre, frozenset(c["imagen_id"] for c in suyos)
+    return None, frozenset()
 
 
-def _recuperar_intento(cfg, db, it, servidor, tomar, reloj, correr):
+def _recuperar_intento(cfg, db, it, servidor, tomar, reloj, correr, leer=repos._correr):
     """Decide cómo quedó un intento que un corte dejó abierto, con todos sus pasos ya medidos. Lo nuevo corriendo no
-    alcanza: se verifica. Si no se puede acreditar ni lo nuevo ni lo de antes en todos sus servicios, escala."""
+    alcanza: se verifica. Si no se puede acreditar ni lo nuevo ni lo de antes en todos sus servicios (o en el programa),
+    escala. Lo que quedó acreditado queda sellado: lo cambió el vigía."""
     ahora = int(reloj())
     d, cid = it["datos"], it["candidata"]
-    medir = _medida(d.get("tipo"), d.get("version"))
-    de, a = (_FIJA.fullmatch(d.get(k) or "") for k in ("de", "a"))
     pares = [tuple(x) for x in d["pares"]]
-    como = [_como_corre(cfg, servidor, par, de and de.group(1), a and a.group(1), medir, tomar, reloj) for par in pares]
-    if como and all(x == "de" for x in como) and all(
-            accion(cfg, servidor["nombre"], "verificar", _valores(par), correr) is True for par in pares):
+    if d.get("tipo") == "programa":
+        medida = _version(cfg, d.get("programa"), leer)
+        como = ["a" if medida is not None and medida == d.get("a") else
+                "de" if medida is not None and medida == d.get("de") else None]
+        vistos = {}
+
+        def verifica():
+            return accion(cfg, it["servidor"], "verificar_programa", {"programa": d.get("programa") or ""},
+                          correr) is True
+    else:
+        medir = _medida(d.get("tipo"), d.get("version"))
+        de, a = (_FIJA.fullmatch(d.get(k) or "") for k in ("de", "a"))
+        medidos = [_como_corre(cfg, servidor, par, de and de.group(1), a and a.group(1), medir, tomar, reloj)
+                   for par in pares]
+        como = [x for x, _ in medidos]
+        vistos = {par: ids for par, (_, ids) in zip(pares, medidos)}
+
+        def verifica():
+            return all(accion(cfg, it["servidor"], "verificar", _valores(par), correr) is True for par in pares)
+    if como and all(x == "de" for x in como) and verifica():
         # Lo de antes corre y además verifica: quedó como estaba. Sin la verificación, podría ser una vuelta atrás
         # fallida que el corte no dejó escalar.
-        fallas = any(e["candidata"] == cid and e["n"] > it["paso_desde"] and e["resultado"] == "fallo"
-                     for e in estado.diario(db))
+        fallas = any(e["intento"] == it["n"] and e["resultado"] == "fallo" for e in estado.diario(db))
         estado.pasar(db, cid, "esperando" if fallas else "detectada",
                      "un intento falló y se volvió atrás" if fallas else "", ahora)
+        sello.resellar(cfg, db, it["servidor"], d.get("pieza") or "", vistos, ahora)
         estado.cerrar_intento(db, it["n"], "no aplicado", ahora)
         return True
-    if como and all(x == "a" for x in como) and all(
-            accion(cfg, servidor["nombre"], "verificar", _valores(par), correr) is True for par in pares):
+    if como and all(x == "a" for x in como) and verifica():
         estado.pasar(db, cid, "cerrada", "aplicada por el vigía y verificada (resuelto tras un corte)", ahora)
+        sello.resellar(cfg, db, it["servidor"], d.get("pieza") or "", vistos, ahora)
         estado.estrenar(db, d.get("tipo"), cid, ahora)
         for prefijo in ("estreno-" + str(d.get("tipo")), f"fallo-{cid}", f"plazo-{cid}", f"trabada-{cid}"):
             estado.cerrar_incidente(db, prefijo, ahora)
@@ -434,20 +537,21 @@ def _recuperar_intento(cfg, db, it, servidor, tomar, reloj, correr):
         if d.get("sin_madurar"):
             estado.noticia(db, f"urgencia-{cid}-{it['n']}", "aplicada por urgencia",
                            f"En {it['servidor']} se aplicó por urgencia {d.get('pieza', '')} → {d.get('propuesta', '')}, "
-                           f"sin esperar la maduración, por {', '.join(d['sin_madurar'])}. Un corte la interrumpió y se "
+                           f"sin esperar la maduración ordinaria, por {_lista(d['sin_madurar'])}. Un corte la interrumpió y se "
                            "resolvió midiendo y verificando.", ahora)
         estado.cerrar_intento(db, it["n"], "hecho", ahora)
         return True
     copia = next((f" Su copia de ese intento lleva la marca {e['datos']['marca']}." for e in estado.diario(db)
-                  if e["candidata"] == cid and e["n"] > it["paso_desde"] and e["datos"].get("marca")), "")
+                  if e["intento"] == it["n"] and e["datos"].get("marca")), "")
+    sobre = ", ".join(s for _, s in pares) if pares else f"el programa {d.get('programa')}"
     escalar(db, cid, it["servidor"], f"ambiguo-{cid}", "a medias",
-            f"En {it['servidor']}, un intento sobre {', '.join(s for _, s in pares)} quedó a medias tras un corte: no se "
-            f"pudo acreditar que corra sano y verificado lo nuevo ni lo de antes; puede estar detenido.{copia}", ahora)
+            f"En {it['servidor']}, un intento sobre {sobre} quedó a medias tras un corte: no se pudo acreditar que "
+            f"corra sano y verificado lo nuevo ni lo de antes; puede estar detenido.{copia}", ahora)
     estado.cerrar_intento(db, it["n"], "ambiguo", ahora)
     return False
 
 
-def recuperar(cfg, db, tomar, reloj, correr=_correr):
+def recuperar(cfg, db, tomar, reloj, correr=_correr, leer=repos._correr):
     """Resuelve lo que un corte dejó a medias, midiendo. No corre ninguna acción que cambie algo (solo `verificar` y
     `verificar_servidor`, que comprueban). Primero mide cada paso que quedó abierto; después decide cada intento abierto
     (también los que el corte dejó entre dos pasos). Devuelve los servidores donde esta pasada no aplica nada: los
@@ -455,9 +559,6 @@ def recuperar(cfg, db, tomar, reloj, correr=_correr):
     esperan = set()
     por_nombre = {s["nombre"]: s for s in cfg["servidores"]}
     intentos = {it["candidata"]: it for it in estado.intentos_abiertos(db)}
-    for it in intentos.values():
-        it["paso_desde"] = max((e["n"] for e in estado.diario(db) if e["candidata"] == it["candidata"]
-                                and e["abierta"] < it["abierto"]), default=0)
     for e in estado.a_medias(db):
         ahora = int(reloj())
         servidor = por_nombre.get(e["servidor"])
@@ -466,6 +567,9 @@ def recuperar(cfg, db, tomar, reloj, correr=_correr):
                 esperan.add(e["servidor"])
             continue
         envuelto = e["candidata"] in intentos
+        if e["datos"].get("tipo") == "programa":
+            _recuperar_paso_programa(cfg, db, e, envuelto, intentos, leer, correr, ahora)
+            continue
         proyecto = e["datos"].get("proyecto")
         foto, suyos = _mide(cfg, servidor, e["datos"]["servicio"], tomar, reloj, proyecto) if servidor else (None, None)
         medir = _medida(e["datos"].get("tipo"), e["datos"].get("version"))
@@ -479,6 +583,10 @@ def recuperar(cfg, db, tomar, reloj, correr=_correr):
             # Con un intento abierto, lo decide el intento entero, después.
             if not envuelto:
                 estado.pasar(db, e["candidata"], nuevo, motivo, ahora)
+                if e["paso"] in ("aplicar", "volver") and suyos and estado.candidata(db, e["candidata"]):
+                    sello.resellar(cfg, db, e["servidor"], estado.candidata(db, e["candidata"])["pieza"],
+                                   {(proyecto or "", e["datos"]["servicio"]): frozenset(c["imagen_id"] for c in suyos)},
+                                   ahora)
         if e["paso"] == "construir" and todos("de"):
             # El armado no toca lo que corre: si sigue lo de siempre, no pasó nada.
             estado.resultado(db, e["n"], "no aplicado", "recuperado tras un corte: el armado no terminó y seguía lo de "
@@ -510,8 +618,35 @@ def recuperar(cfg, db, tomar, reloj, correr=_correr):
             if envuelto:
                 estado.cerrar_intento(db, intentos.pop(e["candidata"])["n"], "ambiguo", ahora)
     for it in intentos.values():
-        _recuperar_intento(cfg, db, it, por_nombre.get(it["servidor"]), tomar, reloj, correr)
+        _recuperar_intento(cfg, db, it, por_nombre.get(it["servidor"]), tomar, reloj, correr, leer)
     return esperan | estado.bloqueados(db)
+
+
+def _recuperar_paso_programa(cfg, db, e, envuelto, intentos, leer, correr, ahora):
+    """Un paso de un programa que un corte dejó abierto: se mide la versión que imprime. Nunca se repite."""
+    d = e["datos"]
+    medida = _version(cfg, d.get("programa"), leer)
+
+    def seguir(nuevo, motivo=""):
+        if not envuelto:
+            estado.pasar(db, e["candidata"], nuevo, motivo, ahora)
+    if e["paso"] == "instalar" and medida is not None and medida == d.get("a") and (envuelto or accion(
+            cfg, e["servidor"], "verificar_programa", {"programa": d.get("programa") or ""}, correr) is True):
+        estado.resultado(db, e["n"], "hecho", "recuperado tras un corte: ya corría la versión nueva", ahora)
+        seguir("detectada")
+    elif e["paso"] == "instalar" and medida is not None and medida == d.get("de"):
+        estado.resultado(db, e["n"], "no aplicado", "recuperado tras un corte: seguía la versión anterior", ahora)
+        seguir("detectada")
+    elif e["paso"] == "volver" and medida is not None and medida == d.get("a"):
+        estado.resultado(db, e["n"], "hecho", "recuperado tras un corte: ya había vuelto", ahora)
+        seguir("esperando", "un intento falló y se volvió atrás")
+    else:
+        estado.resultado(db, e["n"], "ambiguo", "tras un corte no se pudo saber cómo quedó", ahora)
+        escalar(db, e["candidata"], e["servidor"], f"ambiguo-{e['candidata']}", "a medias",
+                f"En {e['servidor']}, el programa {d.get('programa')} quedó a medias tras un corte (paso: {e['paso']}) y "
+                "no se pudo saber qué versión corre.", ahora)
+        if envuelto:
+            estado.cerrar_intento(db, intentos.pop(e["candidata"])["n"], "ambiguo", ahora)
 
 
 def resuelto(cfg, incidente, ahora):
@@ -533,41 +668,47 @@ def _elegir(cfg, db, fecha):
     return min(con_acciones, key=lambda s: estado.ultima_ventana(db, s["nombre"]), default=None)
 
 
-def _urgentes(medido):
-    return [p for p in medido["piezas"] or [] if p.get("candidata") and p["candidata"].get("urgencia")]
+def _urgentes(cfg, medido):
+    """Las piezas con una candidata que entra en la ventana diaria."""
+    return [p for p in medido["piezas"] or [] if p.get("candidata") and _diaria(cfg, p["candidata"])]
 
 
 def _elegir_urgente(cfg, db, clave, observado, excluidos=()):
-    """En la ventana de urgencia: el servidor que ya la tomó hoy o, si no, el que tiene la urgencia de plazo más corto,
-    entre los que no esperan a una persona."""
+    """En la ventana diaria (de urgencia): el servidor que ya la tomó hoy o, si no, el que tiene la candidata diaria de
+    plazo más corto, entre los que no esperan a una persona."""
     hoy = estado.ventana(db, clave)
     medidos = {s["nombre"]: s for s in observado["servidores"] if s["estado"] == "ok" and s["piezas"] is not None}
     con_acciones = [s for s in cfg["servidores"] if cfg["acciones"].get(s["nombre"]) and s["nombre"] in medidos
                     and s["nombre"] not in excluidos]
     if hoy:
         return next((s for s in con_acciones if s["nombre"] == hoy["servidor"]), None)
-    candidatos = [(min(p["candidata"]["plazo"]["vence"] for p in _urgentes(medidos[s["nombre"]])), s["nombre"], s)
-                  for s in con_acciones if _urgentes(medidos[s["nombre"]])]
+    candidatos = [(min(p["candidata"]["plazo"]["vence"] for p in _urgentes(cfg, medidos[s["nombre"]])), s["nombre"], s)
+                  for s in con_acciones if _urgentes(cfg, medidos[s["nombre"]])]
     return min(candidatos)[2] if candidatos else None
 
 
 def _comprobador(cfg, servidor, escanear, kev):
-    """Escanea la versión propuesta y dice si ya no tiene los KEV por los que se apura. Solo con el escáner local."""
-    def comprobar(referencia, urgencia):
-        if servidor["lector"] != "local" or not cfg["escaner"]["comando"]:
-            return False, "el escáner corre en el propio servidor: no se puede comprobar el arreglo"
-        r = escanear(cfg["escaner"]["comando"], [referencia], kev, cfg["escaner"]["tope_s"]).get(referencia) or {}
-        if r.get("estado") != "ok":
+    """Vuelve a escanear la versión propuesta y dice si sigue sin las fallas que arregla. Con el escáner del servidor: el
+    local o el propio de una hoja."""
+    comando = _config.escaner_de(cfg, servidor)
+
+    def comprobar(referencia, fallas):
+        if not comando:
+            return False, "no hay un escáner para este servidor: no se puede comprobar el arreglo"
+        r = escanear(comando, [referencia], kev, cfg["escaner"]["tope_s"]).get(referencia) or {}
+        if r.get("estado") != "ok" or not isinstance(r.get("ids"), list):
             return False, "no se pudo escanear la versión propuesta: " + (r.get("motivo") or "sin resultado")
-        siguen = sorted(set(urgencia) & set(r.get("kev") or []))
-        return (not siguen, "la versión propuesta ya no tiene " + ", ".join(urgencia) if not siguen
-                else "la versión propuesta sigue con " + ", ".join(siguen))
+        siguen = sorted(set(fallas) & set(r["ids"]))
+        return (not siguen, "la versión propuesta ya no tiene " + _lista(sorted(fallas)) if not siguen
+                else "la versión propuesta sigue con " + _lista(siguen))
     return comprobar
 
 
 def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanear=escaner.escanear, correr=_correr,
-            reloj=time.time, dormir=time.sleep, local=time.localtime):
-    """Una pasada del ejecutor. Devuelve el acta: qué miró, qué compuertas frenaron y qué hizo."""
+            reloj=time.time, dormir=time.sleep, local=time.localtime, leer_local=repos._correr,
+            leer_equipo=censo._leer_equipo):
+    """Una pasada del ejecutor. Devuelve el acta: qué miró, qué compuertas frenaron y qué hizo. Cada pasada mira también
+    el sello (CONTRATO §10): la que observa, al observar; la que no, por su cuenta."""
     ahora = int(reloj())
     acta = {"ts": ahora, "presente": presente, "servidor": None, "motivo": "", "pasos": [], "ventana": "ordinaria"}
     candado = corrida._candado(cfg["estado_dir"], ahora)
@@ -576,10 +717,18 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
         if os.path.exists(os.path.join(cfg["estado_dir"], "PAUSA")):
             acta["motivo"] = "en pausa: existe el archivo PAUSA"
             return acta
-        ambiguos = recuperar(cfg, db, tomar, reloj, correr)
+        ambiguos = recuperar(cfg, db, tomar, reloj, correr, leer_local)
+
+        def mirar_sello():
+            if sello.hay_que_mirar(cfg, db):
+                sello.revisar_todo(cfg, db, tomar, leer_local, int(reloj()))
+
+        def observar():
+            return corrida._correr(cfg, ahora, tomar, pedir, escanear, True, leer_local, leer_equipo)
         tm = local(ahora)
         ordinaria = presente or en_ventana(cfg, tm)
         if not ordinaria and not en_ventana_urgente(cfg, tm):
+            mirar_sello()
             acta["motivo"] = "fuera de la ventana"
             return acta
         fecha = time.strftime("%Y-%m-%d", tm)
@@ -587,20 +736,22 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
             clave = fecha
             servidor = _elegir(cfg, db, fecha)
             if servidor is None:
+                mirar_sello()
                 acta["motivo"] = "ningún servidor tiene acciones definidas, o la ventana de hoy fue de otro"
                 return acta
             if servidor["nombre"] in ambiguos:
                 # Toma igual su turno, como un servidor que no se pudo medir: los demás no esperan por él.
                 estado.tomar_ventana(db, clave, servidor["nombre"])
+                mirar_sello()
                 acta["servidor"] = servidor["nombre"]
                 acta["motivo"] = ("espera a una persona (algo quedó roto o a medias) o un reinicio todavía se está "
                                   "resolviendo")
                 return acta
-            observado = corrida._correr(cfg, ahora, tomar, pedir, escanear, True)
+            observado = observar()
         else:
             acta["ventana"] = "urgencia"
             clave = fecha + " urgencia"
-            observado = corrida._correr(cfg, ahora, tomar, pedir, escanear, True)
+            observado = observar()
             servidor = _elegir_urgente(cfg, db, clave, observado, ambiguos)
             if servidor is None:
                 acta["motivo"] = "ventana de urgencia: no hay nada urgente"
@@ -621,7 +772,7 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
         todos = [s for p in medido["piezas"] for s in p["servicios"]]
         comprobar = _comprobador(cfg, servidor, escanear, observado.get("_kev") or set())
         candidatas = sorted((p for p in medido["piezas"] if p.get("candidata")
-                             and (ordinaria or p["candidata"].get("urgencia"))),
+                             and (ordinaria or _diaria(cfg, p["candidata"]))),
                             key=lambda p: (bool(p.get("sistema")), p["candidata"]["plazo"]["vence"], p["pieza"]))
         vistas = set()
         for pieza in candidatas:
@@ -645,9 +796,15 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                 continue
             urgencia = _arreglo(c)
             estado.pasar(db, c["id"], "aplicando", "", int(reloj()))
-            resultado, hechos, intento = "hecho", [], None
+            resultado, hechos, intento, vistos = "hecho", [], None, {}
             if pieza.get("sistema"):
                 resultado = _reiniciar(cfg, db, servidor, c, tomar, correr, reloj, dormir)
+            elif pieza.get("programa"):
+                intento = estado.abrir_intento(db, c["id"], servidor["nombre"], {
+                    "tipo": "programa", "programa": pieza["programa"], "pares": [], "de": c["actual"],
+                    "a": c["propuesta"], "version": None, "ventana": clave, "sin_madurar": urgencia,
+                    "pieza": pieza["pieza"], "propuesta": c["propuesta"]}, int(reloj()))
+                resultado = _aplicar_programa(cfg, db, servidor, c, pieza["programa"], leer_local, correr, reloj, dormir)
             else:
                 pares = _servicios(pieza, todos, _con_proyecto(cfg, servidor["nombre"], pieza["playbook"]))
                 intento = estado.abrir_intento(db, c["id"], servidor["nombre"], {
@@ -656,7 +813,7 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                     "pieza": pieza["pieza"], "propuesta": c["propuesta"]}, int(reloj()))
                 for par in pares:
                     resultado = _aplicar_servicio(cfg, db, servidor, c, par, pieza["playbook"], tomar, correr, reloj,
-                                                  dormir)
+                                                  dormir, vistos)
                     if resultado != "hecho":
                         break
                     hechos.append(par)
@@ -666,7 +823,8 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                 if pieza["playbook"] == "datos":
                     resultado = "a medias"
                 for par in reversed(hechos if resultado == "vuelto" else []):
-                    if _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, pieza["playbook"]) != "vuelto":
+                    if _volver(cfg, db, servidor, c, par, tomar, correr, reloj, dormir, pieza["playbook"],
+                               vistos) != "vuelto":
                         resultado = "roto"
             ahora = int(reloj())
             if resultado == "hecho":
@@ -681,15 +839,20 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                 for prefijo in ("fallo", "plazo", "trabada"):
                     estado.cerrar_incidente(db, f"{prefijo}-{c['id']}", ahora)
                 if urgencia:
+                    por = (f"por {_lista(urgencia)} (falla con explotación conocida, en algo que da a internet)"
+                           if c.get("urgencia") else
+                           f"por {len(urgencia)} fallas altas que arregla ({_lista(urgencia)}; clase "
+                           f"{c['plazo']['clase']})")
                     estado.noticia(db, f"urgencia-{c['id']}-{intento}", "aplicada por urgencia",
                                    f"En {servidor['nombre']} se aplicó {pieza['pieza']} {c['actual']} → {c['propuesta']} "
-                                   f"sin esperar la maduración, por {', '.join(urgencia)} (falla con explotación "
-                                   "conocida, en algo que da a internet). Verificada; el escáner comprobó que la versión "
-                                   "nueva ya no la tiene.", ahora)
+                                   f"sin esperar la maduración ordinaria, {por}. Verificada; el escáner comprobó que la "
+                                   "versión nueva ya no las tiene.", ahora)
+                # Lo que cambió el vigía, ya verificado, queda sellado antes de dar el intento por cerrado.
+                sello.resellar(cfg, db, servidor["nombre"], pieza["pieza"], vistos, ahora)
                 _cerrar(db, intento, resultado, ahora)
             elif resultado == "vuelto":
-                fallas = sum(1 for e in estado.diario(db) if e["candidata"] == c["id"]
-                             and e["paso"] in ("aplicar", "respaldar", "construir", "reiniciar") and e["resultado"] == "fallo")
+                fallas = sum(1 for e in estado.diario(db) if e["candidata"] == c["id"] and e["paso"] in (
+                    "aplicar", "respaldar", "construir", "reiniciar", "instalar") and e["resultado"] == "fallo")
                 paso["resultado"] = "falló; quedó como estaba"
                 if fallas >= MAX_FALLAS:
                     estado.pasar(db, c["id"], "escalada", f"no entró en {fallas} intentos", ahora)
@@ -702,6 +865,7 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                                      f"{fallas} veces: {como}. No se intenta más sola.", ahora)
                 else:
                     estado.pasar(db, c["id"], "esperando", "un intento falló y se volvió atrás", ahora)
+                sello.resellar(cfg, db, servidor["nombre"], pieza["pieza"], vistos, ahora)
                 _cerrar(db, intento, resultado, ahora)
             elif resultado == "a medias":
                 paso["resultado"] = "falló a medias"
@@ -719,7 +883,9 @@ def aplicar(cfg, presente=False, tomar=censo.tomar, pedir=fuentes.pedir, escanea
                          "servicios que corrían antes, o no pasó `verificar_servidor`. No tiene vuelta atrás: revisarlo."
                          if pieza.get("sistema") else
                          f"En {servidor['nombre']}, {pieza['pieza']} {c['actual']} → {c['propuesta']} falló y la "
-                         "vuelta atrás tampoco verificó. El servicio puede estar caído.")
+                         "vuelta atrás tampoco verificó. " + ("El programa puede haber quedado en otra versión o sin "
+                                                              "andar." if pieza.get("programa") else
+                                                              "El servicio puede estar caído."))
                 escalar(db, c["id"], servidor["nombre"], f"roto-{c['id']}", "reinicio incompleto" if pieza.get("sistema")
                         else "vuelta atrás fallida", texto, ahora)
                 _cerrar(db, intento, resultado, ahora)

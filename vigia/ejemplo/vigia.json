@@ -13,6 +13,17 @@
         "hoja-1",
         "python3",
         "-"
+      ],
+      "escaner": [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "hoja-1",
+        "trivy",
+        "image",
+        "--quiet",
+        "--format",
+        "json"
       ]
     }
   ],
@@ -26,7 +37,10 @@
   "componentes": {
     "docker.io/library/postgres": {
       "nivel": "patch",
-      "playbook": "datos"
+      "playbook": "datos",
+      "rama": "16",
+      "soporte_hasta": "2028-11-01",
+      "sello": true
     },
     "docker.io/library/odoo": {
       "nivel": "nunca",
@@ -37,7 +51,8 @@
       "nivel": "patch",
       "expuesto": true,
       "linea": 1,
-      "playbook": "imagen"
+      "playbook": "imagen",
+      "sello": true
     },
     "docker.io/propio/bot": {
       "base": "python:3.13-slim",
@@ -49,13 +64,29 @@
       "playbook": "reinicio"
     }
   },
-  "maduracion_dias": 7,
-  "plazos_h": {
-    "kev_expuesto": 24,
-    "alta_expuesta": 72,
-    "alta_interna": 168,
-    "ordinario": 720
+  "clases": {
+    "kev_expuesto": {
+      "plazo_h": 24,
+      "maduracion_h": 0,
+      "ventana": "diaria"
+    },
+    "alta_expuesta": {
+      "plazo_h": 72,
+      "maduracion_h": 24,
+      "ventana": "diaria"
+    },
+    "alta_interna": {
+      "plazo_h": 168,
+      "maduracion_h": 72,
+      "ventana": "diaria"
+    },
+    "ordinario": {
+      "plazo_h": 720,
+      "maduracion_h": 168,
+      "ventana": "ordinaria"
+    }
   },
+  "aviso_soporte_dias": 90,
   "fuentes": {
     "docker_hub": true,
     "registros": [
@@ -91,7 +122,8 @@
     "imagen",
     "datos",
     "propia",
-    "reinicio"
+    "reinicio",
+    "programa"
   ],
   "acciones": {
     "principal": {
@@ -153,6 +185,23 @@
       "verificar_servidor": [
         "/usr/local/sbin/vigia-accion",
         "verificar-servidor"
+      ],
+      "instalar_programa": [
+        "/usr/local/sbin/vigia-accion",
+        "instalar-programa",
+        "{programa}",
+        "{version}"
+      ],
+      "verificar_programa": [
+        "/usr/local/sbin/vigia-accion",
+        "verificar-programa",
+        "{programa}"
+      ],
+      "volver_programa": [
+        "/usr/local/sbin/vigia-accion",
+        "volver-programa",
+        "{programa}",
+        "{version}"
       ]
     }
   },
@@ -198,7 +247,95 @@
         "HEAD"
       ],
       "remoto": "https://forja.ejemplo.test/addons/ejemplo.git",
-      "rama": "18.0"
+      "rama": "18.0",
+      "sellado": true
+    }
+  ],
+  "chequeos": [
+    {
+      "nombre": "web",
+      "tipo": "https",
+      "url": "https://www.ejemplo.test/salud",
+      "estados": [
+        200
+      ],
+      "contiene": "ok"
+    },
+    {
+      "nombre": "certificado-web",
+      "tipo": "certificado",
+      "host": "www.ejemplo.test",
+      "puerto": 443,
+      "dias_minimos": 21
+    },
+    {
+      "nombre": "dominio",
+      "tipo": "dominio",
+      "url": "https://rdap.ejemplo.test/domain/ejemplo.test",
+      "dias_minimos": 30
+    },
+    {
+      "nombre": "sensor-app",
+      "tipo": "comando",
+      "comando": [
+        "/usr/local/sbin/vigia-sensor",
+        "app"
+      ],
+      "cada_min": 15,
+      "tolerancia_min": 30,
+      "tope_s": 60
+    }
+  ],
+  "latido": [
+    "/usr/local/sbin/vigia-latido"
+  ],
+  "sello": {
+    "cada_min": 15
+  },
+  "equipos": [
+    {
+      "nombre": "hipervisor",
+      "lector": [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "hipervisor.ejemplo.test",
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        "C:/vigia/equipo-windows.ps1"
+      ],
+      "tope_s": 120
+    }
+  ],
+  "programas": [
+    {
+      "nombre": "escaner",
+      "servidor": "principal",
+      "version": [
+        "/usr/local/sbin/vigia-version",
+        "escaner"
+      ],
+      "fuente": {
+        "github": "ejemplo/escaner"
+      },
+      "nivel": "patch",
+      "playbook": "programa"
+    },
+    {
+      "nombre": "respaldo",
+      "servidor": "principal",
+      "version": [
+        "/usr/local/sbin/vigia-version",
+        "respaldo"
+      ],
+      "fuente": {
+        "paquete": "herramienta-respaldo"
+      },
+      "nivel": "patch",
+      "playbook": "programa",
+      "nota": "la versión, como la escribe el gestor de paquetes"
     }
   ]
 }

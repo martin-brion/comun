@@ -74,11 +74,20 @@ class Unico(Base):
     def incidentes(self):
         return {i["id"]: i["clase"] for i in estado.incidentes(self.db())}
 
-    def escanear(self, vulnerable_la_nueva=False):
+    def escanear(self, vulnerable_la_nueva=False, vulnerable_al_comprobar=False):
+        """Lo que corre (un ID de imagen) tiene el KEV; la propuesta, no, salvo que se pida. Con
+        `vulnerable_al_comprobar`, la propuesta sale limpia en la corrida y con el KEV cuando el ejecutor la vuelve a
+        mirar antes de aplicar."""
+        vistas = set()
+
         def escanear(comando, ids, cves, tope):
             self.escaneos.append(list(ids))
-            return {i: escaner.resumir(VULNERABLE if (i.startswith("sha256:") or vulnerable_la_nueva) else LIMPIO, cves)
-                    for i in ids}
+            salida = {}
+            for i in ids:
+                mala = i.startswith("sha256:") or vulnerable_la_nueva or (vulnerable_al_comprobar and i in vistas)
+                vistas.add(i)
+                salida[i] = escaner.resumir(VULNERABLE if mala else LIMPIO, cves)
+            return salida
         return escanear
 
     def aplicar(self, presente=False, cfg=None, s=None, escanear=None):
@@ -313,7 +322,8 @@ class Urgencia(Unico):
             self.assertIn(KEV, f.read())
 
     def test_si_la_version_nueva_sigue_vulnerable_no_aplica(self):
-        (paso,) = self.aplicar(escanear=self.escanear(vulnerable_la_nueva=True))["pasos"]
+        # 0.6.0: la corrida ya la vio arreglada; al volver a mirarla antes de aplicar, el escáner la encuentra con el KEV.
+        (paso,) = self.aplicar(escanear=self.escanear(vulnerable_al_comprobar=True))["pasos"]
         self.assertEqual([n for n, ok, _ in paso["compuertas"] if not ok], ["arreglo comprobado"])
         self.assertEqual(self.s.servicios["db"], f"postgres:16.15@{H}")
 
@@ -331,7 +341,11 @@ class Urgencia(Unico):
     def test_el_nivel_nunca_tampoco_se_saltea_por_urgencia(self):
         cfg = self.config(componentes={PG: {"nivel": "nunca", "playbook": "imagen", "expuesto": True}},
                           escaner={"comando": ["escaner"]}, ventana_urgente={"desde": "07:00", "hasta": "09:00"})
-        (paso,) = self.aplicar(cfg=cfg, escanear=self.escanear())["pasos"]
+        # 0.6.0: en la ventana diaria entra solo lo que ya pasaría; en la ordinaria frena en la compuerta de versión.
+        acta = self.aplicar(cfg=cfg, escanear=self.escanear())
+        self.assertEqual((acta["motivo"], acta["pasos"], self.s.llamadas),
+                         ("ventana de urgencia: no hay nada urgente", [], []))
+        (paso,) = self.aplicar(presente=True, cfg=cfg, escanear=self.escanear())["pasos"]
         self.assertEqual(paso["compuertas"][0][:2], ("versión", False))
 
     def test_el_plazo_de_un_kev_con_arreglo_expuesto_es_de_un_dia(self):
@@ -481,7 +495,7 @@ class Observar(Unico):
         self.assertEqual(self.incidentes(), {})
 
     def test_el_latido_y_la_salud(self):
-        cfg = self.cfg = self.config(ventana=None)
+        cfg = self.cfg = self.config(ventana=None, ventana_urgente=None)
         self.assertEqual(corrida.salud(cfg, AHORA, 26)[0], 4)
         self.correr()
         self.assertEqual(corrida.salud(cfg, AHORA + 3600, 26), (0, "vigía: bien · incidentes abiertos: 0"))
@@ -894,7 +908,7 @@ class SegundaRevision(Unico):
         self.red.respuestas[fuentes.KEV] = (200, {}, json.dumps({"vulnerabilities": [{"cveID": KEV}]}).encode())
         self.cfg = self.config(componentes={PG: {"nivel": "patch", "playbook": "imagen", "expuesto": True}},
                                escaner={"comando": ["e"]})
-        (paso,) = self.aplicar(presente=True, escanear=self.escanear(vulnerable_la_nueva=True))["pasos"]
+        (paso,) = self.aplicar(presente=True, escanear=self.escanear(vulnerable_al_comprobar=True))["pasos"]
         self.assertEqual([n for n, ok, _ in paso["compuertas"] if not ok], ["arreglo comprobado"])
 
     # 5
@@ -985,7 +999,8 @@ class SegundaRevision(Unico):
         corrida.avisar(cfg, db, AHORA + 120, lambda a, t: 1)              # el cierre no salió
         estado.incidente(db, "pausa", "vigía en pausa", "texto", AHORA + 180)
         rutas = corrida.avisar(cfg, db, AHORA + 240, lambda a, t: 0)
-        self.assertTrue(any("resuelto" in os.path.basename(r) for r in rutas))
+        # El cierre de la apertura anterior sigue en la cola y sale antes que la nueva.
+        self.assertEqual([os.path.basename(r) for r in rutas], ["pausa.cerrado.txt", "pausa.txt"])
 
     # 11
     def test_la_ficha_de_acceso_no_se_pide_a_un_servidor_no_aprobado(self):
@@ -1108,7 +1123,7 @@ class TerceraRevision(Unico):
         corrida.avisar(cfg, db, AHORA + 120, lambda a, t: 1)
         estado.escalar(db, "x", "principal", "roto-x", "vuelta atrás fallida", "t", AHORA + 180)
         rutas = corrida.avisar(cfg, db, AHORA + 240, lambda a, t: 0)
-        self.assertTrue(any("resuelto" in os.path.basename(r) for r in rutas))
+        self.assertEqual([os.path.basename(r) for r in rutas], ["roto-x.cerrado.txt", "roto-x.txt"])
 
     # 6
     def test_cada_peticion_a_un_registro_lleva_sus_destinos(self):

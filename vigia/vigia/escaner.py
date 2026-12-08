@@ -40,11 +40,13 @@ def resumir(informe, cves_kev):
     kev = sorted(i for i in vistos if i in cves_kev)
     # Un KEV que el escáner encuentra en esta imagen, con una versión que lo arregla: es lo que el vigía llama
     # «aplicabilidad verificada» (la falla está en lo que corre y hay arreglo). Sin arreglo, solo una persona mitiga.
+    # Los identificadores dicen qué arregla una candidata: las fallas de lo que corre que ella ya no tiene.
     return {"estado": "ok", "motivo": "", "total": len(vistos), "altas": sum(1 for v in vistos.values() if v["alta"]),
             "altas_con_arreglo": sum(1 for v in vistos.values() if v["alta"] and v["arreglo"]), "kev": kev,
             "kev_con_arreglo": [i for i in kev if vistos[i]["arreglo"]],
             "kev_sin_arreglo": [i for i in kev if not vistos[i]["arreglo"]],
-            "kev_aplicable": any(vistos[i]["arreglo"] for i in kev)}
+            "kev_aplicable": any(vistos[i]["arreglo"] for i in kev),
+            "altas_ids": sorted(i for i, v in vistos.items() if v["alta"]), "ids": sorted(vistos)}
 
 
 def escanear(comando, imagenes, cves_kev, tope_s, correr=_correr, reloj=time.monotonic):

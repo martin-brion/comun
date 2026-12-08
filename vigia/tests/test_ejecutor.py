@@ -127,7 +127,10 @@ class Base(unittest.TestCase):
         base = datos.config(self.tmp.name, componentes={
             PG: {"nivel": "patch", "playbook": "imagen"}, WEB: {"nivel": "patch", "playbook": "imagen"}},
             acciones={"principal": ACCIONES}, playbooks=["imagen"], espera_salud_s=20,
-            ventana={"dias": [4], "desde": "07:00", "hasta": "09:00"})
+            ventana={"dias": [4], "desde": "07:00", "hasta": "09:00"},
+            # Una ventana diaria que estas pruebas no tocan: sin ella, los plazos de fábrica no se pueden cumplir
+            # (0.6.0 lo avisa con un incidente) y cada prueba lo vería.
+            ventana_urgente={"desde": "00:00", "hasta": "00:30"})
         base.update(cambios)
         return config.validar(base)
 

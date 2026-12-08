@@ -5,17 +5,19 @@ ser un tropiezo: un servidor que no se deja medir, parches de seguridad del sist
 expuesto sin arreglo publicado, una máquina virtual ausente y el vigía en pausa por demasiado tiempo. Cada uno se
 cierra solo cuando deja de pasar.
 """
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from . import analisis, censo, escaner, estado, fuentes, informe, maquinas, repos
+from . import analisis, censo, config as _config, escaner, estado, fuentes, informe, maquinas, programas, repos, sello
 
 SIN_MEDIR_S = 24 * 3600
+_reloj = time.monotonic             # el tope del escáner es de toda la pasada de un servidor: imágenes y propuestas
 
 
 class Ocupado(Exception):
@@ -27,9 +29,9 @@ class Candado:
     vive: si muere (un corte, el reinicio que él mismo pidió), el sistema lo suelta solo. Ni la antigüedad del archivo ni
     su contenido deciden nada: una pasada larga nunca se encuentra con otra."""
 
-    def __init__(self, directorio):
+    def __init__(self, directorio, nombre="corrida.candado"):
         os.makedirs(directorio, exist_ok=True)
-        self._f = open(os.path.join(directorio, "corrida.candado"), "a+b")
+        self._f = open(os.path.join(directorio, nombre), "a+b")
         try:
             if os.name == "nt":
                 import msvcrt
@@ -65,38 +67,104 @@ def _avisador(argv, tope):
         return None
 
 
+NOMBRE_MAX = 120                   # con `.cerrado.txt.tmp` y la ruta del estado, bajo los 255 de un nombre y los 260 de una ruta de Windows
+
+
 def _archivo(i):
+    """El nombre del archivo de aviso de un incidente. Un identificador con caracteres fuera de `[A-Za-z0-9_-]` se sanea y
+    lleva además, después de un punto, una huella del identificador entero: dos incidentes distintos no comparten archivo.
+    Un identificador limpio no tiene puntos, así que el nombre de uno saneado nunca es el de uno limpio (ni su
+    `.cerrado`: la huella es hexadecimal)."""
+    limpio = _archivo_viejo(i)
+    if limpio == i["id"] and len(limpio) <= NOMBRE_MAX:
+        return limpio
+    return f"{limpio[:NOMBRE_MAX - 13]}.{hashlib.sha256(i['id'].encode('utf-8')).hexdigest()[:12]}"
+
+
+def _archivo_viejo(i):
+    """El nombre que le daban las versiones anteriores, sin huella: dos identificadores podían compartirlo."""
     return re.sub(r"[^A-Za-z0-9_-]", "-", i["id"])
 
 
-def avisar(cfg, db, ahora, correr=_avisador):
-    """Deja un archivo por incidente que pide aviso (uno al abrirse y un recordatorio por día), uno por noticia y uno por
-    cada cierre de un incidente avisado; si la instancia definió un comando de aviso, se lo pasa. Un aviso cuenta como
-    dado recién cuando el comando sale con cero: si falla, se reintenta en la pasada siguiente. El canal es de la
-    instancia: no puede depender de lo que el vigía actualiza."""
+def _cuerpo(i):
+    return f"Vigía de parches · {'aviso' if i['evento'] == 'noticia' else i['clase']}\n\n{i['texto']}\n"
+
+
+def _retirar_viejo(carpeta, i):
+    """El aviso abierto que una versión anterior dejó con el nombre sin huella se retira al cerrarse, solo si es el suyo
+    (dice su texto): ese nombre podía ser también el de otro incidente, que sigue abierto."""
+    if _archivo_viejo(i) == _archivo(i):
+        return
+    ruta = os.path.join(carpeta, _archivo_viejo(i) + ".txt")
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            suyo = f.read() == _cuerpo(i)
+        if suyo:
+            os.unlink(ruta)
+    except (OSError, UnicodeDecodeError):
+        pass
+
+
+def _avisar(cfg, db, ahora, correr=_avisador):
+    """Manda lo pendiente de la cola de avisos (CONTRATO §7), en el orden en que pasó: el aviso de cada apertura de un
+    incidente, su recordatorio diario, su cierre y las noticias. Cada evento deja su archivo (§5) y, si la instancia
+    definió un comando de aviso, se lo pasa. Antes de llamar al canal se anota que se empezó a mandar; recién cuando el
+    comando sale con cero se marca como enviado, por su número de evento. Si falla, se reintenta en la pasada siguiente,
+    y lo que sigue de ese mismo incidente espera: no se adelanta a lo que todavía no salió. Un corte antes de marcar lo
+    vuelve a mandar: un aviso repetido es preferible a uno perdido. El canal es de la instancia: no puede depender de lo
+    que el vigía actualiza."""
     carpeta = os.path.join(cfg["estado_dir"], "avisos")
-    rutas = []
-    for i in estado.por_avisar(db, ahora):
-        os.makedirs(carpeta, exist_ok=True)
-        ruta = os.path.join(carpeta, _archivo(i) + ".txt")
-        titulo = "aviso" if i["tipo"] == "noticia" else i["clase"]
-        informe._escribir(ruta, f"Vigía de parches · {titulo}\n\n{i['texto']}\n")
-        rutas.append(ruta)
-        if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
-            estado.avisado(db, i["id"], ahora)
-    for i in estado.por_avisar_cierre(db, ahora):
-        os.makedirs(carpeta, exist_ok=True)
+    rutas, frenados = [], set()
+    for e in estado.por_avisar(db, ahora):
+        if e["id"] in frenados or not estado.tomar_aviso(db, e["n"], ahora):
+            continue
         try:
-            os.unlink(os.path.join(carpeta, _archivo(i) + ".txt"))
+            os.makedirs(carpeta, exist_ok=True)
+            if e["evento"] == "cerrado":
+                try:
+                    os.unlink(os.path.join(carpeta, _archivo(e) + ".txt"))
+                except OSError:
+                    pass
+                _retirar_viejo(carpeta, e)
+                ruta = os.path.join(carpeta, _archivo(e) + ".cerrado.txt")
+                informe._escribir(ruta, f"Vigía de parches · resuelto: {e['clase']}\n\nSe resolvió el "
+                                        f"{informe._cuando(e['ts'])}. Era:\n\n{e['texto']}\n")
+            else:
+                ruta = os.path.join(carpeta, _archivo(e) + ".txt")
+                informe._escribir(ruta, _cuerpo(e))
         except OSError:
-            pass
-        ruta = os.path.join(carpeta, _archivo(i) + ".cerrado.txt")
-        informe._escribir(ruta, f"Vigía de parches · resuelto: {i['clase']}\n\nSe resolvió el "
-                                f"{informe._cuando(i['cerrado'])}. Era:\n\n{i['texto']}\n")
+            frenados.add(e["id"])               # no se pudo escribir: queda pendiente y la pasada sigue con los demás
+            continue
         rutas.append(ruta)
         if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
-            estado.avisado(db, i["id"], ahora, cierre=True)
+            estado.aviso_enviado(db, e["n"], ahora)
+        else:
+            frenados.add(e["id"])
     return rutas
+
+
+# --- Vigilancia continua (0.6.0, CONTRATO §9): `chequear` avisa con su propio candado, a la par de una corrida. ---
+ESPERA_AVISO_S = 30
+
+
+def avisar(cfg, db, ahora, correr=_avisador):
+    """Lo de `_avisar`, con un candado propio de los avisos: la corrida o el ejecutor y `chequear`, que lleva su propio
+    candado, pueden avisar a la vez, y un mismo aviso no sale dos veces. Si el candado no se consigue en
+    `ESPERA_AVISO_S`, no avisa nada: lo pendiente queda sin marcar y sale en la pasada siguiente."""
+    limite = time.monotonic() + ESPERA_AVISO_S
+    while True:
+        try:
+            candado = Candado(cfg["estado_dir"], "aviso.candado")
+            break
+        except Ocupado:
+            if time.monotonic() >= limite:
+                return []
+            time.sleep(0.2)
+    try:
+        return _avisar(cfg, db, ahora, correr)
+    finally:
+        candado.soltar()
+# --- fin de la vigilancia continua ---
 
 
 def latido(cfg, clave, ahora):
@@ -111,6 +179,9 @@ def latido(cfg, clave, ahora):
     datos[clave] = ahora
     os.makedirs(cfg["estado_dir"], exist_ok=True)
     informe._escribir(ruta, json.dumps(datos, sort_keys=True) + "\n")
+    # Vigilancia continua (CONTRATO §9): además, el latido para un monitor fuera de banda, si la instancia lo definió.
+    from . import chequeos
+    chequeos.latir(cfg, clave)
 
 
 def salud(cfg, ahora, horas):
@@ -144,8 +215,8 @@ def salud(cfg, ahora, horas):
         ruta = os.path.abspath(os.path.join(cfg["estado_dir"], "vigia.sqlite3")).replace("\\", "/")
         db = sqlite3.connect(f"file:{ruta}?mode=ro", uri=True, timeout=10)
         try:
-            abiertos = db.execute("SELECT COUNT(*) FROM incidentes WHERE cerrado IS NULL AND "
-                                  "COALESCE(tipo, 'incidente') = 'incidente'").fetchone()[0]
+            # Un estado que una versión anterior dejó sin poner al día tiene noticias en `incidentes`: van cerradas.
+            abiertos = db.execute("SELECT COUNT(*) FROM incidentes WHERE cerrado IS NULL").fetchone()[0]
         finally:
             db.close()
     except sqlite3.Error:
@@ -156,11 +227,11 @@ def salud(cfg, ahora, horas):
 
 
 def correr(cfg, ahora=None, tomar=censo.tomar, pedir=fuentes.pedir, escanear=escaner.escanear, con_fuentes=True,
-           leer_local=repos._correr):
+           leer_local=repos._correr, leer_equipo=censo._leer_equipo):
     ahora = int(ahora if ahora is not None else time.time())
     candado = _candado(cfg["estado_dir"], ahora)
     try:
-        resultado = _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local)
+        resultado = _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local, leer_equipo)
         db = estado.abrir(cfg["estado_dir"])
         try:
             resultado["avisos"] = avisar(cfg, db, ahora)
@@ -206,8 +277,8 @@ def _sistema(cfg, db, nombre, sis, ahora):
 
 
 def _urgencia(p):
-    """Un KEV que el escáner encuentra en una pieza expuesta, con arreglo publicado: la candidata va por el carril de
-    urgencia (sin maduración, en la ventana extraordinaria). Devuelve los KEV, o una lista vacía."""
+    """Un KEV que el escáner encuentra en una pieza expuesta, con arreglo publicado: la candidata puede ir por el carril
+    de urgencia, si el escáner comprueba que la propuesta ya no lo tiene. Devuelve los KEV, o una lista vacía."""
     v = p.get("vulnerabilidades") or {}
     # Solo una imagen pública: la versión propuesta es otra imagen publicada, que el escáner puede revisar antes. Rehacer
     # una propia sobre su base no prueba que se arregle una falla de sus dependencias.
@@ -216,7 +287,91 @@ def _urgencia(p):
     return list(v.get("kev_con_arreglo") or [])
 
 
-def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._correr):
+def _escaneos(cfg, db, propuestas, comando, kev, ahora, restante, escanear):
+    """{referencia: resumen} de las propuestas, fijadas por huella. Un escaneo de una huella vale un día (se guarda en el
+    estado); las demás se escanean juntas, con lo que queda del tope del escáner en esta pasada."""
+    salida, faltan = {}, []
+    for c in propuestas:
+        guardado = estado.escaneo(db, c["indice"], ahora)
+        if guardado is not None:
+            salida[c["referencia"]] = guardado
+        elif c["referencia"] not in faltan:
+            faltan.append(c["referencia"])
+    if faltan and comando and restante > 0:
+        nuevos = escanear(comando, faltan, kev["cves"], restante)
+    else:
+        nuevos = {r: {"estado": "desconocido", "motivo": "se acabó el tiempo de la pasada" if comando else
+                      "sin escáner para este servidor"} for r in faltan}
+    for c in propuestas:
+        r = nuevos.get(c["referencia"])
+        if r is not None and c["referencia"] not in salida:
+            salida[c["referencia"]] = r
+            if r.get("estado") == "ok":
+                estado.guardar_escaneo(db, c["indice"], {k: r[k] for k in ("estado", "motivo", "total", "altas", "ids",
+                                                                           "altas_ids") if k in r}, ahora)
+    return salida
+
+
+def _clasificar(cfg, db, piezas, comando, kev, ahora, restante, escanear):
+    """La clase de cada candidata sale de lo que arregla. Si lo que corre tiene fallas altas o KEV, se escanea también la
+    propuesta (por su referencia con huella) y se mira cuáles de esas fallas ya no tiene. Con un KEV en algo expuesto
+    se prueba además la más nueva del paso; con la misma versión rearmada, se la propone solo si arregla alguna falla
+    alta. Devuelve {id de candidata: clase}."""
+    propuestas = []
+    for p in piezas:
+        v = p.get("vulnerabilidades") or {}
+        if p.get("sistema") or p.get("propia") or v.get("estado") != "ok" or not (v.get("altas_ids") or v.get("kev")):
+            continue
+        for c in (p.get("candidata"), p.get("candidata_urgente"), p.get("rearmada")):
+            if c and c.get("referencia") and c.get("indice"):
+                propuestas.append(c)
+    escaneos = _escaneos(cfg, db, propuestas, comando, kev, ahora, restante, escanear) if propuestas else {}
+    clases = {}
+    for p in piezas:
+        if p.get("sistema"):
+            continue
+        v = p.get("vulnerabilidades")
+        if p.get("propia"):
+            # Rehacer una propia sobre su base no prueba que se arreglen las fallas de sus dependencias: la base sola no
+            # las tiene. Vale la clase de lo que corre, sin prueba de arreglo.
+            evaluar = lambda c: analisis.clase(c, v, None)
+        else:
+            evaluar = lambda c: analisis.clase(c, v, escaneos.get(c.get("referencia")))
+        urgente = p.get("candidata_urgente")
+        clase_u, arreglo_u = evaluar(urgente) if urgente else (None, None)
+        if urgente and _urgencia(p) and kev["estado"] == "ok" and clase_u == "kev_expuesto" and arreglo_u:
+            # Con una falla explotada se propone la más nueva del paso, no la madura, si el escáner comprueba que ya no
+            # la tiene. Con su escaneo desconocido su clase es la de lo que corre, sin prueba: no desplaza a la madura.
+            p["candidata"] = urgente
+        rearmada = p.get("rearmada")
+        if rearmada:
+            clase_r, arreglo_r = evaluar(rearmada)
+            if arreglo_r:
+                if p.get("candidata"):
+                    previa = p["candidata"]
+                    p["otras"].insert(0, {"version": previa["propuesta"], "salto": previa["salto"],
+                                          "nota": previa["compuerta_version"]})
+                p["candidata"], p["estado"] = rearmada, "atrasada"
+            else:
+                p["notas"].append(f"{rearmada['nota']}: no se propone, " + (
+                    "no se pudo comprobar que arregle fallas altas" if arreglo_r is None
+                    else "no arregla fallas altas de la que corre"))
+                if arreglo_r is None:
+                    p["retiene"] = True             # sin poder comprobarlo, lo abierto de esta pieza queda como está
+        c = p.get("candidata")
+        if not c:
+            continue
+        clase_, arreglo = evaluar(c)
+        c["arreglo"] = arreglo
+        if arreglo:
+            analisis.madurar(cfg, c, clase_, ahora)
+        if clase_ == "kev_expuesto" and arreglo and kev["estado"] == "ok" and not p.get("propia"):
+            c["urgencia"] = arreglo
+        clases[c["id"]] = clase_
+    return clases
+
+
+def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._correr, leer_equipo=censo._leer_equipo):
     consultadas = {}
 
     def consultar(tipo, registro, repo):
@@ -226,6 +381,8 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                 consultadas[clave] = {"estado": "desconocido", "motivo": "corrida sin fuentes", "etiquetas": [], "hay_mas": False}
             elif tipo == "docker_hub":
                 consultadas[clave] = fuentes.docker_hub(repo, pedir)
+            elif tipo == "github":
+                consultadas[clave] = fuentes.github(repo, pedir)
             else:
                 consultadas[clave] = fuentes.registro_oci(registro, repo, pedir, cfg["fuentes"]["destinos"])
         return consultadas[clave]
@@ -264,7 +421,9 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
     cambios = {"nuevas": [], "cerradas": [], "descartadas": []}
     servidores = []
     try:
+        sello._olvidar(cfg, db, ahora)
         for servidor in cfg["servidores"]:
+            antes = estado.movimiento(db, servidor["nombre"])       # el ejecutor, antes de la foto (para el sello)
             t = tomar(servidor, ahora, cfg["foto_vigencia_s"])
             sin_medir = t["estado"] != "ok" or t["foto"]["contenedores"] is None
             _durable(db, f"sin-medir-{servidor['nombre']}", sin_medir, ahora, SIN_MEDIR_S, "servidor sin medir",
@@ -275,18 +434,26 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                                    "piezas": None, "errores": []})
                 continue
             foto = t["foto"]
+            # Mientras el ejecutor tiene algo abierto ahí (un corte lo dejó), o si se movió mientras se medía, lo que cambió
+            # puede ser obra suya: no se mira.
+            sello.revisar_servidor(cfg, db, servidor["nombre"], foto, ahora, antes)
             sis = analisis.sistema(foto)
             _sistema(cfg, db, servidor["nombre"], sis, ahora)
             piezas = analisis.piezas(cfg, servidor["nombre"], foto, consultar, detalle, ahora, fechas)
             if piezas is not None:
+                # Los programas son piezas más del servidor; el sistema sigue siendo la última.
+                piezas[-1:-1] = programas.piezas(cfg, servidor["nombre"], foto, consultar, leer_local, db, ahora)
                 ids = sorted({p["imagen_id"] for p in piezas if p["imagen_id"]})
-                if servidor["lector"] == "local":
-                    vulnerabilidades = escanear(cfg["escaner"]["comando"], ids, kev["cves"], cfg["escaner"]["tope_s"])
+                # Una hoja remota se escanea con su propio escáner (un comando de la instancia que lo corre en la hoja).
+                comando = _config.escaner_de(cfg, servidor)
+                inicio = _reloj()
+                if servidor["lector"] == "local" or comando:
+                    vulnerabilidades = escanear(comando, ids, kev["cves"], cfg["escaner"]["tope_s"])
                 else:
                     vulnerabilidades = {i: {"estado": "desconocido", "motivo": "el escáner corre en el propio servidor"}
                                         for i in ids}
                 escaneo = None
-                if servidor["lector"] == "local" and cfg["escaner"]["comando"] and ids:
+                if comando and ids:
                     fallidas = [i for i in ids if (vulnerabilidades.get(i) or {}).get("estado") != "ok"]
                     escaneo = bool(fallidas)
                 _durable(db, f"escaner-{servidor['nombre']}", escaneo, ahora, SIN_MEDIR_S, "escáner sin resultados",
@@ -306,13 +473,8 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                          f"pueden comparar con lo publicado: {', '.join(sorted(set(ciegas))[:10])}.")
                 for p in piezas:
                     p["vulnerabilidades"] = vulnerabilidades.get(p["imagen_id"]) if p["imagen_id"] else None
-                    urgencia = _urgencia(p) if kev["estado"] == "ok" else []
-                    if urgencia and p.get("candidata_urgente"):
-                        # Con una falla explotada se propone la más nueva del paso, no la madura: es la que trae el
-                        # arreglo, y el escáner lo comprueba antes de aplicar.
-                        p["candidata"] = p["candidata_urgente"]
-                    if urgencia:
-                        p["candidata"]["urgencia"] = urgencia
+                restante = cfg["escaner"]["tope_s"] - (_reloj() - inicio)
+                clases = _clasificar(cfg, db, piezas, comando, kev, ahora, restante, escanear)
                 c = estado.registrar(db, servidor["nombre"], piezas, ahora)
                 for clave in cambios:
                     cambios[clave] += c[clave]
@@ -324,12 +486,19 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                         p["candidata"]["detectada"] = desde
                         # El reinicio pendiente cuenta como un parche de seguridad: casi siempre lo es.
                         vuln = {"altas": 1} if p.get("sistema") else p["vulnerabilidades"]
-                        p["candidata"]["plazo"] = analisis.plazo(cfg, p["candidata"], vuln, desde)
+                        p["candidata"]["plazo"] = analisis.plazo(cfg, p["candidata"], vuln, desde,
+                                                                 clases.get(p["candidata"]["id"]))
+                        cid = p["candidata"]["id"]
                         if analisis._fecha(p["candidata"]["plazo"]["vence"]).timestamp() < ahora:
-                            estado.incidente(db, f"plazo-{p['candidata']['id']}", "plazo vencido",
+                            estado.incidente(db, f"plazo-{cid}", "plazo vencido",
                                              f"En {servidor['nombre']}, {p['pieza']} sigue en {p['candidata']['actual']}: el "
                                              f"plazo para pasar a {p['candidata']['propuesta']} venció el "
                                              f"{p['candidata']['plazo']['vence'][:10]}.", ahora)
+                        elif estado.marca(db, estado.ORIGEN + cid) is not None:
+                            # Cambió la versión de la que parte y su plazo empezó de nuevo: el vencido era del atraso
+                            # de antes, que terminó. Solo por eso: lo que no se pudo medir no cierra un plazo.
+                            estado.cerrar_incidente(db, f"plazo-{cid}", ahora)
+                        estado.quitar_marca(db, estado.ORIGEN + cid)
                 # Solo se cierran acá los de piezas que ya no corren; los demás los abre o cierra su propia medición.
                 for prefijo in ("kev:", "kevimg:"):
                     estado.cerrar_por_prefijo(db, f"{prefijo}{servidor['nombre']}:", ahora, salvo=presentes)
@@ -337,11 +506,14 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                     for clase in ("plazo", "fallo", "trabada"):
                         estado.cerrar_incidente(db, f"{clase}-{identificador}", ahora)
                     estado.desbloquear(db, identificador)
+                    estado.quitar_marca(db, estado.ORIGEN + identificador)
                 # Lo roto o a medias (`roto-`, `ambiguo-`) no lo cierra el observador: ver la versión no prueba que
                 # funcione ni que hayan vuelto todos sus servicios. Lo cierra una persona (`resuelto`).
+                _soporte(cfg, db, servidor["nombre"], piezas, ahora)
             servidores.append({"nombre": servidor["nombre"], "estado": "ok", "motivo": "",
                                "sistema": sis, "piezas": piezas, "errores": foto["errores"]})
         _pausa(cfg, db, ahora)
+        _incumplibles(cfg, db, ahora)
         censo_vm = None
         if cfg["maquinas"]:
             censo_vm = maquinas.leer(cfg["maquinas"], ahora)
@@ -352,10 +524,13 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
             if censo_vm["estado"] == "ok":
                 estado.cerrar_por_prefijo(db, "maquina", ahora, salvo=vistos)
         lista_repos = repos.revisar(cfg, pedir, leer_local, con_fuentes) if cfg["repos"] else []
+        sello.revisar_repos(cfg, db, {x["nombre"]: x["local"] for x in lista_repos}, ahora)
+        lista_equipos = _equipos(cfg, db, ahora, leer_equipo)
         corrida = {"ts": ahora, "servidores": servidores, "cambios": cambios,
                    "kev": {"estado": kev["estado"], "motivo": kev.get("motivo", "")},
                    "fuentes": {k: {"estado": v["estado"], "motivo": v["motivo"]} for k, v in consultadas.items()},
-                   "maquinas": censo_vm, "repos": lista_repos, "incidentes": estado.incidentes(db)}
+                   "maquinas": censo_vm, "repos": lista_repos, "equipos": lista_equipos,
+                   "incidentes": estado.incidentes(db)}
         corrida["ficha"] = informe.publicar(cfg["registro_dir"], corrida)
         texto = informe.resumen(corrida)
         informe._escribir(os.path.join(cfg["estado_dir"], "resumen.txt"), texto)
@@ -386,8 +561,10 @@ def _kev(cfg, db, servidor, p, ahora, kev_ok=True):
              f"En {servidor}, {p['pieza']} da a internet y tiene fallas con explotación conocida sin arreglo publicado "
              f"({', '.join((v.get('kev_sin_arreglo') or [])[:10])}). El vigía no puede arreglarlo: hace falta mitigarlo "
              "a mano.")
-    sin_imagen = bool(v.get("kev_con_arreglo")) and not p.get("candidata")
-    _durable(db, img, sin_imagen, ahora, cfg["plazos_h"]["kev_expuesto"] * 3600, "falla explotada sin imagen nueva",
+    # Sin imagen nueva es también una candidata que el escáner comprobó que no arregla ninguno de esos KEV.
+    c = p.get("candidata") or {}
+    sin_imagen = bool(v.get("kev_con_arreglo")) and (not c or (c.get("arreglo") is not None and not c.get("urgencia")))
+    _durable(db, img, sin_imagen, ahora, cfg["clases"]["kev_expuesto"]["plazo_h"] * 3600, "falla explotada sin imagen nueva",
              f"En {servidor}, {p['pieza']} da a internet y tiene fallas con explotación conocida "
              f"({', '.join((v.get('kev_con_arreglo') or [])[:10])}) que ya tienen arreglo, pero no hay una imagen nueva "
              "que el vigía pueda aplicar. Hace falta una persona.")
@@ -406,3 +583,104 @@ def _pausa(cfg, db, ahora):
                          ahora)
     else:
         estado.cerrar_incidente(db, "pausa", ahora)
+
+
+def _incumplibles(cfg, db, ahora):
+    """Una configuración que no puede cumplir sus plazos lo avisa: la configuración igual carga (dejar de vigilar sería
+    peor), pero un plazo vencido de esas clases no diría que algo anda mal."""
+    fallan = _config.incumplibles(cfg)
+    if not fallan:
+        estado.cerrar_incidente(db, "plazos-incumplibles", ahora)
+        return
+    estado.incidente(db, "plazos-incumplibles", "plazos incumplibles",
+                     "La configuración no puede cumplir sus plazos: " + "; ".join(
+                         f"{clase} pide {horas} h entre maduración y espera a su ventana, y su plazo es de {plazo} h"
+                         for clase, horas, plazo in fallan)
+                     + ". Esos plazos vencerían en la operación normal: hace falta una ventana diaria (ventana_urgente), "
+                       "una maduración más corta o un plazo más largo (clases).", ahora)
+
+
+def _soporte(cfg, db, servidor, piezas, ahora):
+    """Una pieza que sigue una rama declarada con su fin de soporte cerca pide decidir el paso a otra rama. Se cierra
+    cuando la configuración cambia la rama o la fecha, o cuando la pieza deja de correr."""
+    activas = {}
+    for p in piezas:
+        comp = _config.componente(cfg, p["pieza"])
+        if p.get("sistema") or not comp.get("soporte_hasta"):
+            continue
+        hasta = datetime.fromisoformat(comp["soporte_hasta"]).replace(tzinfo=timezone.utc)
+        if ahora >= (hasta - timedelta(days=cfg["aviso_soporte_dias"])).timestamp():
+            activas[f"{p['pieza']}|{comp['rama']}|{comp['soporte_hasta']}"] = (p["pieza"], comp)
+    prefijo = f"soporte:{servidor}:"
+    for clave in estado.marcas_con(db, prefijo):
+        if clave not in activas:
+            estado.cerrar_incidente(db, f"soporte-{servidor}-{clave.split('|', 1)[0]}", ahora)
+            estado.desde(db, prefijo + clave, False, ahora)
+    for clave, (pieza, comp) in sorted(activas.items()):
+        estado.desde(db, prefijo + clave, True, ahora)
+        estado.incidente(db, f"soporte-{servidor}-{pieza}", "fin de soporte",
+                         f"En {servidor}, {pieza} sigue la rama {comp['rama']}, con soporte hasta el "
+                         f"{comp['soporte_hasta']}: hay que decidir el paso a otra rama y declararlo en la configuración "
+                         "(rama y soporte_hasta).", ahora)
+
+
+# --- 0.6.0, etapa 3: los equipos que se actualizan por su vía (CONTRATO §11). El vigía no aplica nada ahí: verifica que
+# se apliquen y llama a una persona si no. ---
+_DE_EQUIPO = ("sin-medir", "automaticas", "seguridad", "reinicio", "version")
+
+
+def _equipos(cfg, db, ahora, leer):
+    """Lee cada equipo y abre o cierra sus incidentes. Un campo en `null` (no se pudo medir) no abre ni cierra el suyo, y
+    una lectura inválida no cambia nada salvo, pasado un día, `equipo-sin-medir-<nombre>`."""
+    vigentes = {f"equipo-{k}-{e['nombre']}" for e in cfg["equipos"] for k in _DE_EQUIPO}
+    estado.cerrar_por_prefijo(db, "equipo-", ahora, salvo=vigentes)
+    nombres = {e["nombre"] for e in cfg["equipos"]}
+    for prefijo in ("equipo-pend:", "equipo-version:"):
+        for resto in estado.marcas_con(db, prefijo):
+            if resto.split(":", 1)[0] not in nombres:
+                estado.desde(db, prefijo + resto, False, ahora)
+    for resto in estado.marcas_con(db, "equipo-"):
+        if "equipo-" + resto not in vigentes and not resto.startswith(("pend:", "version:")):
+            estado.desde(db, "equipo-" + resto, False, ahora)
+    lista = []
+    for e in cfg["equipos"]:
+        n = e["nombre"]
+        t = censo.tomar_equipo(e, ahora, cfg["foto_vigencia_s"], leer)
+        lista.append(t)
+        _durable(db, f"equipo-sin-medir-{n}", t["estado"] != "ok", ahora, SIN_MEDIR_S, "equipo sin medir",
+                 f"El vigía no puede leer el equipo {n} desde hace más de un día ({t['motivo'] or 'sin lectura'}): no "
+                 "sabe si se está actualizando.")
+        if t["estado"] != "ok":
+            continue
+        x = t["lectura"]
+        _durable(db, f"equipo-automaticas-{n}", None if x["automaticas"] is None else not x["automaticas"], ahora, 0,
+                 "equipo sin actualizaciones automáticas",
+                 f"En {n}, las actualizaciones automáticas están apagadas: nadie instala lo que sale.")
+        plazo = cfg["sistema_plazo_h"]
+        _durable(db, f"equipo-reinicio-{n}", x["reinicio_pedido"], ahora, plazo * 3600, "equipo pide reinicio",
+                 f"{n} pide reiniciar hace más de {plazo} h: lo instalado no está en uso hasta que se reinicie.")
+        if x["pendientes"] is not None:
+            # Cada pendiente de seguridad cuenta desde que apareció, por su nombre: si los de ayer entran y hoy salen
+            # otros, se está actualizando.
+            seguridad = {p["nombre"] for p in x["pendientes"] if p["seguridad"]}
+            mas_viejo = estado.desde_conjunto(db, f"equipo-pend:{n}:", seguridad, ahora)
+            if mas_viejo is not None and ahora - mas_viejo >= plazo * 3600:
+                viejos = sorted(c for c, d in estado.marcas_con(db, f"equipo-pend:{n}:").items()
+                                if ahora - d >= plazo * 3600)
+                estado.incidente(db, f"equipo-seguridad-{n}", "equipo con parches de seguridad pendientes",
+                                 f"En {n} hay actualizaciones de seguridad pendientes desde hace más de {plazo} h: "
+                                 f"{', '.join(viejos[:10])}{' y más' if len(viejos) > 10 else ''}.", ahora)
+            else:
+                estado.cerrar_incidente(db, f"equipo-seguridad-{n}", ahora)
+        if x["version"] is not None and x["disponible"] is not None:
+            # El atraso cuenta desde que la versión que corre quedó atrás: si se actualiza y sale otra, empieza de nuevo.
+            atrasada = {x["version"]} if x["disponible"] != x["version"] else set()
+            desde = estado.desde_conjunto(db, f"equipo-version:{n}:", atrasada, ahora)
+            ordinario = cfg["clases"]["ordinario"]["plazo_h"]
+            if desde is not None and ahora - desde >= ordinario * 3600:
+                estado.incidente(db, f"equipo-version-{n}", "equipo atrasado",
+                                 f"{n} corre {x['version']} y hay {x['disponible']} disponible desde hace más de "
+                                 f"{ordinario} h: no se está actualizando por su vía.", ahora)
+            else:
+                estado.cerrar_incidente(db, f"equipo-version-{n}", ahora)
+    return lista
