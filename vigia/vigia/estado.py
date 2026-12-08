@@ -6,6 +6,7 @@ Estados: detectada → aplicando → verificada → cerrada, con esperando (un i
 ensayada, programada. Una pieza que esta corrida no pudo medir no cierra ni descarta nada.
 
 El diario guarda la intención antes de cada efecto y su resultado después: tras un corte se sabe qué quedó a medias.
+Cada entrada lleva el número de su intento: lo que tocó un intento no se reconoce por la hora.
 
 Los avisos van en una cola durable (`avisos`), aparte de los incidentes: cada evento (se abrió la apertura N de un
 incidente, se cerró, el recordatorio, una noticia) se escribe como pendiente en la misma transacción que cambia el
@@ -30,7 +31,8 @@ CREATE TABLE IF NOT EXISTS candidatas (
 CREATE TABLE IF NOT EXISTS corridas (ts INTEGER PRIMARY KEY, resumen TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS diario (
   n INTEGER PRIMARY KEY AUTOINCREMENT, candidata TEXT NOT NULL, servidor TEXT NOT NULL, paso TEXT NOT NULL,
-  datos TEXT NOT NULL, abierta INTEGER NOT NULL, resultado TEXT, detalle TEXT NOT NULL DEFAULT '', cerrada INTEGER);
+  datos TEXT NOT NULL, abierta INTEGER NOT NULL, resultado TEXT, detalle TEXT NOT NULL DEFAULT '', cerrada INTEGER,
+  intento INTEGER);
 CREATE TABLE IF NOT EXISTS estrenos (playbook TEXT PRIMARY KEY, ts INTEGER NOT NULL, candidata TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ventanas (fecha TEXT PRIMARY KEY, servidor TEXT NOT NULL, aplicadas INTEGER NOT NULL DEFAULT 0);
 """ + _INCIDENTES + """;
@@ -104,10 +106,16 @@ def _columnas(db, tabla):
 
 
 def _viejo(db):
-    return "avisado" in _columnas(db, "incidentes")
+    return "intento" not in _columnas(db, "diario") or "avisado" in _columnas(db, "incidentes")
 
 
 def _poner_al_dia(db):
+    if "intento" not in _columnas(db, "diario"):
+        db.execute("ALTER TABLE diario ADD COLUMN intento INTEGER")
+        # Lo que dejó una versión anterior no tiene otro dato que la hora: una vez, cada entrada queda con el último
+        # intento de su candidata que había empezado cuando se escribió (como lo leía esa versión).
+        db.execute("UPDATE diario SET intento = (SELECT MAX(i.n) FROM intentos i WHERE i.candidata = diario.candidata "
+                   "AND i.abierto <= diario.abierta)")
     if "avisado" in _columnas(db, "incidentes"):
         _migrar_avisos(db)
 
@@ -250,10 +258,14 @@ def pasar(db, identificador, estado, motivo, ahora):
 
 
 def intencion(db, candidata_id, servidor, paso, datos, ahora):
-    """Deja escrito lo que se va a hacer ANTES de hacerlo. Devuelve el número de la entrada."""
+    """Deja escrito lo que se va a hacer ANTES de hacerlo. Devuelve el número de la entrada. La entrada lleva el número
+    del intento abierto de su candidata, en la misma instrucción (hay uno a la vez: el ejecutor lo abre antes del primer
+    paso, y `recuperar` cierra el de un corte antes de que se abra otro); sin intento abierto, ninguno."""
     with _tx(db):
-        return db.execute("INSERT INTO diario (candidata, servidor, paso, datos, abierta) VALUES (?,?,?,?,?)",
-                          (candidata_id, servidor, paso, json.dumps(datos, sort_keys=True), ahora)).lastrowid
+        return db.execute("INSERT INTO diario (candidata, servidor, paso, datos, abierta, intento) VALUES (?,?,?,?,?,"
+                          "(SELECT MAX(n) FROM intentos WHERE candidata = ? AND resultado IS NULL))",
+                          (candidata_id, servidor, paso, json.dumps(datos, sort_keys=True), ahora,
+                           candidata_id)).lastrowid
 
 
 def resultado(db, n, valor, detalle, ahora):

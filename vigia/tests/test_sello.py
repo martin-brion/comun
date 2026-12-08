@@ -389,6 +389,89 @@ class RevisionDev2(Sello):
         self.assertEqual((self.incidentes(), self.sellado()), ({DERIVA: "deriva"}, id_de(H)))
 
 
+class RevisionDev2b(Sello):
+    """Un caso por cada hallazgo de la revisión de las correcciones de 0.6.0-dev.2 que toca el sello, con su número."""
+
+    def setUp(self):
+        super().setUp()
+        # Dos servicios con la misma imagen: el intento de la candidata abarca los dos.
+        self.s = Maquina({"db": f"postgres:16.15@{H}", "db2": f"postgres:16.15@{H}"})
+        self.correr()
+
+    def con_un_intento_anterior(self, desfase):
+        """Justo antes de abrir el intento de esta pasada, deja uno anterior de la misma candidata, ya cerrado, que tocó
+        solo db2 (y falló ahí, con su copia), a la hora del nuevo más `desfase`: 0 es el mismo segundo; uno positivo,
+        un reloj que después retrocedió."""
+        original = estado.abrir_intento
+
+        def abrir_intento(db, cid, servidor, datos_, ahora):
+            if not self.anterior:
+                t = ahora + desfase
+                n = original(db, cid, servidor, dict(datos_), t)
+                m = estado.intencion(db, cid, servidor, "aplicar", {"servicio": "db2", "proyecto": "pila", "de": "x",
+                                                                     "a": "y", "marca": "del-anterior"}, t)
+                estado.resultado(db, m, "fallo", "no verificó", t)
+                estado.cerrar_intento(db, n, "no aplicado", t)
+                self.anterior.append(n)
+            return original(db, cid, servidor, datos_, ahora)
+        self.anterior = []
+        return mock.patch.object(estado, "abrir_intento", abrir_intento)
+
+    # 5
+    def test_5_al_escalar_se_suspende_solo_lo_que_toco_este_intento_aunque_la_hora_coincida(self):
+        for desfase in (0, 3600):
+            with self.subTest(desfase=desfase):
+                self.setUp()
+                # Falla db y también su vuelta atrás: este intento nunca llega a db2. El anterior sí la tocó.
+                self.s.falla_verificar = {"db"}
+                self.s.falla_volver = {"db"}
+                with self.con_un_intento_anterior(desfase):
+                    self.assertEqual(self.aplicar(presente=True)["pasos"][0]["resultado"],
+                                     "falló y la vuelta atrás también")
+                self.assertTrue(self.anterior)
+                roto = next(i for i in self.incidentes() if i.startswith("roto-"))
+                sellos = estado.sellos(self.db(), "principal")
+                self.assertEqual((sellos[DB]["suspendido"], sellos["pila/db2"]["suspendido"]), (roto, None))
+                # Un cambio ajeno en db2 sigue siendo una deriva.
+                self.s.servicios["db2"] = f"postgres:16.16@{H3}"
+                self.correr(self.ahora + 60)
+                self.assertEqual(set(self.incidentes()), {roto, "deriva-principal-pila/db2"})
+
+    def test_5_tras_un_corte_el_intento_se_decide_solo_por_sus_pasos_aunque_la_hora_coincida(self):
+        for desfase in (0, 3600):
+            with self.subTest(desfase=desfase):
+                self.setUp()
+                # Un corte antes de aplicar en db: lo de antes sigue corriendo y verifica. La falla y la copia del
+                # anterior no son de este intento: la candidata vuelve a quedar a la vista, sin «falló y se volvió atrás».
+                self.s.corte = ("antes", "db")
+                with self.con_un_intento_anterior(desfase), self.assertRaises(Exception):
+                    self.aplicar(presente=True)
+                self.s.corte = None
+                db = self.db()
+                self.assertEqual(ejecutor.recuperar(self.cfg, db, self.s.tomar, self.reloj, self.s.correr), set())
+                c = self.candidata()
+                self.assertEqual((c["estado"], c["motivo"]), ("detectada", ""))
+                self.assertEqual([i["resultado"] for i in db.execute("SELECT resultado FROM intentos ORDER BY n")],
+                                 ["no aplicado", "no aplicado"])
+
+    def test_5_cada_entrada_del_diario_lleva_su_intento_y_un_estado_viejo_se_completa(self):
+        self.s.falla_verificar = {"db"}
+        with self.con_un_intento_anterior(0):
+            self.aplicar(presente=True)
+        db = self.db()
+        actual = db.execute("SELECT MAX(n) FROM intentos").fetchone()[0]
+        self.assertEqual([(e["paso"], e["datos"]["servicio"], e["intento"]) for e in estado.diario(db)],
+                         [("aplicar", "db2", self.anterior[0]), ("aplicar", "db", actual), ("volver", "db", actual)])
+        # Un estado de una versión anterior, sin el número: se completa una vez por la hora, como lo leía esa versión.
+        db.execute("UPDATE intentos SET abierto = abierto - 10 WHERE n = ?", (self.anterior[0],))
+        db.execute("UPDATE diario SET abierta = abierta - 10 WHERE intento = ?", (self.anterior[0],))
+        db.execute("ALTER TABLE diario DROP COLUMN intento")
+        db.commit()
+        db.close()
+        db = self.db()
+        self.assertEqual([e["intento"] for e in estado.diario(db)], [self.anterior[0], actual, actual])
+
+
 class Configuracion(unittest.TestCase):
     def setUp(self):
         import tempfile

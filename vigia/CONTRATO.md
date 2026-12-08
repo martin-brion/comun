@@ -38,7 +38,8 @@ Versión del contrato: 0.6.0-dev.2. Lo que sigue no cambia sin decirlo en el ped
    el ssh los vuelve a leer como una línea: la instancia los pasa como datos (por ejemplo, un comando forzado que solo
    lee sus argumentos), nunca a un shell.
 10. **La intención va antes que el efecto.** Cada acción que cambia algo deja su entrada en el diario antes de correr, y
-    su resultado después.
+    su resultado después. La entrada lleva el número del intento en que corre (regla 12): lo que tocó un intento se
+    reconoce por ese número, nunca por la hora, que dos intentos pueden compartir o que puede ir hacia atrás.
 11. **Que el comando salga bien no alcanza.** Una aplicación vale cuando el servicio corre con la huella pedida, está
     sano y pasó `verificar`. La de un programa, cuando imprime la versión pedida y pasó `verificar_programa`.
 12. **Un corte no se resuelve repitiendo.** Cada intento sobre una candidata queda abierto, aparte del diario, desde
@@ -243,7 +244,8 @@ aprobada por su batería, antes y después.
   propuestas (valen un día). No se edita a mano. Una versión nueva suma sus tablas y columnas al abrirlo, sin perder lo
   que había, una sola vez aunque dos procesos lo abran a la vez. Un estado de 0.6.0-dev.2 o anterior, que guardaba el
   aviso en la fila del incidente y las noticias como incidentes, pasa a la cola: lo pendiente (un aviso, un cierre, una
-  noticia) queda pendiente, y lo que ya salió queda como salido y no se vuelve a mandar.
+  noticia) queda pendiente, y lo que ya salió queda como salido y no se vuelve a mandar. Su diario, sin el número de
+  intento de cada entrada (§1, regla 10), lo recibe una vez por la hora, como lo leía esa versión.
 - `<estado_dir>/PAUSA`: si existe, el ejecutor no hace nada. Lo crea y lo borra una persona.
 
 Códigos de salida de `python -m vigia`: 0 bien, 1 sin corrida previa (o, en `resuelto`, sin ese incidente abierto), 2

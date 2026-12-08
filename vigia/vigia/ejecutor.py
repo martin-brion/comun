@@ -466,12 +466,13 @@ def escalar(db, candidata_id, servidor, incidente, clase, texto, ahora):
     """Una candidata que espera a una persona, con su incidente, y el servidor bloqueado hasta que se resuelva: todo en
     una sola transacción. El sello de los servicios que su intento tocó (los que dejaron una intención de escritura en el
     diario) queda suspendido hasta entonces: lo que corre ahí lo cambió el vigía, y lo deja como lo deje una persona. Los
-    que el intento no llegó a tocar se siguen mirando: un cambio ajeno en ellos es una deriva."""
+    que el intento no llegó a tocar se siguen mirando: un cambio ajeno en ellos es una deriva. Lo que tocó el intento se
+    reconoce por su número, que lleva cada entrada del diario: no por la hora."""
     it = estado.ultimo_intento(db, candidata_id)
     sellos = []
     if it:
         tocados = {(e["datos"].get("proyecto"), e["datos"].get("servicio")) for e in estado.diario(db)
-                   if e["candidata"] == candidata_id and e["abierta"] >= it["abierto"] and e["paso"] in _ESCRITURA}
+                   if e["intento"] == it["n"] and e["paso"] in _ESCRITURA}
         sellos = [(f"{p}/{s}", it["datos"].get("pieza") or "") for p, s in (it["datos"].get("pares") or [])
                   if (p, s) in tocados]
     estado.escalar(db, candidata_id, servidor, incidente, clase, texto + RESUELTO.format(id=incidente), ahora, sellos)
@@ -519,8 +520,7 @@ def _recuperar_intento(cfg, db, it, servidor, tomar, reloj, correr, leer=repos._
     if como and all(x == "de" for x in como) and verifica():
         # Lo de antes corre y además verifica: quedó como estaba. Sin la verificación, podría ser una vuelta atrás
         # fallida que el corte no dejó escalar.
-        fallas = any(e["candidata"] == cid and e["n"] > it["paso_desde"] and e["resultado"] == "fallo"
-                     for e in estado.diario(db))
+        fallas = any(e["intento"] == it["n"] and e["resultado"] == "fallo" for e in estado.diario(db))
         estado.pasar(db, cid, "esperando" if fallas else "detectada",
                      "un intento falló y se volvió atrás" if fallas else "", ahora)
         sello.resellar(cfg, db, it["servidor"], d.get("pieza") or "", vistos, ahora)
@@ -542,7 +542,7 @@ def _recuperar_intento(cfg, db, it, servidor, tomar, reloj, correr, leer=repos._
         estado.cerrar_intento(db, it["n"], "hecho", ahora)
         return True
     copia = next((f" Su copia de ese intento lleva la marca {e['datos']['marca']}." for e in estado.diario(db)
-                  if e["candidata"] == cid and e["n"] > it["paso_desde"] and e["datos"].get("marca")), "")
+                  if e["intento"] == it["n"] and e["datos"].get("marca")), "")
     sobre = ", ".join(s for _, s in pares) if pares else f"el programa {d.get('programa')}"
     escalar(db, cid, it["servidor"], f"ambiguo-{cid}", "a medias",
             f"En {it['servidor']}, un intento sobre {sobre} quedó a medias tras un corte: no se pudo acreditar que "
@@ -559,9 +559,6 @@ def recuperar(cfg, db, tomar, reloj, correr=_correr, leer=repos._correr):
     esperan = set()
     por_nombre = {s["nombre"]: s for s in cfg["servidores"]}
     intentos = {it["candidata"]: it for it in estado.intentos_abiertos(db)}
-    for it in intentos.values():
-        it["paso_desde"] = max((e["n"] for e in estado.diario(db) if e["candidata"] == it["candidata"]
-                                and e["abierta"] < it["abierto"]), default=0)
     for e in estado.a_medias(db):
         ahora = int(reloj())
         servidor = por_nombre.get(e["servidor"])
