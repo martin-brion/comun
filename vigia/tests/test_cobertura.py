@@ -315,8 +315,10 @@ class ClaseSistema(Cobertura):
         self.assertTrue(self.s.pide_reinicio)
 
     def test_con_la_clase_ordinaria_el_reinicio_entra_en_la_ordinaria(self):
-        pasos = self.aplicar(presente=True, cfg=self.cfg_sistema(plazo_h=240, ventana="ordinaria"))["pasos"]
-        self.assertEqual([(p["resultado"]) for p in pasos if p["pieza"] == "sistema"], ["aplicada"])
+        self.ahora = AHORA                                           # viernes 08:00: la ventana ordinaria
+        acta = self.aplicar(cfg=self.cfg_sistema(plazo_h=240, ventana="ordinaria"))
+        self.assertNotEqual(acta["ventana"], "urgencia")
+        self.assertEqual([(p["resultado"]) for p in acta["pasos"] if p["pieza"] == "sistema"], ["aplicada"])
 
     def test_con_la_clase_diaria_el_reinicio_entra_en_la_diaria(self):
         acta = self.aplicar(cfg=self.cfg_sistema(plazo_h=96, ventana="diaria"))
@@ -344,12 +346,20 @@ class ClaseSistema(Cobertura):
         self.assertEqual((acta["ventana"], paso["pieza"], paso["resultado"]), ("urgencia", PG, "aplicada"))
 
     def test_ninguna_otra_pieza_toma_la_clase_sistema(self):
-        cfg = self.cargar(plazo_h=240, ventana="ordinaria")
+        cfg = self.cargar(plazo_h=240, ventana="diaria")              # diaria: sin la guarda, la imagen entraría
         imagen = {"pieza": PG, "expuesto": False}
         self.assertEqual(analisis.plazo(cfg, imagen, {"altas": 1}, AHORA, "sistema")["clase"], "alta_interna")
         imagen["plazo"] = {"clase": "sistema"}
         imagen["compuerta_version"] = "pasaría"
         self.assertFalse(ejecutor_diaria(cfg, imagen))
+
+    def test_al_declarar_la_clase_se_cierra_el_vencido_que_ya_no_corresponde(self):
+        sin = self.cfg_sistema()                                     # alta_interna: 168 h
+        self.correr(lambda *a: {}, ahora=AHORA, cfg=sin)
+        cid = self.pieza(self.correr(lambda *a: {}, ahora=AHORA + 8 * DIA, cfg=sin), "sistema")["candidata"]["id"]
+        self.assertIn(f"plazo-{cid}", self.incidentes())
+        self.correr(lambda *a: {}, ahora=AHORA + 9 * DIA, cfg=self.cfg_sistema(plazo_h=240, ventana="ordinaria"))
+        self.assertNotIn(f"plazo-{cid}", self.incidentes())          # vence a los 10 días: todavía no
 
     def test_una_clase_mal_formada_no_carga(self):
         for clase in ({"ventana": "ordinaria"}, {"plazo_h": 240}, {"plazo_h": 0, "ventana": "ordinaria"},
