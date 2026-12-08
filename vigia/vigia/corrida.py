@@ -28,9 +28,9 @@ class Candado:
     vive: si muere (un corte, el reinicio que él mismo pidió), el sistema lo suelta solo. Ni la antigüedad del archivo ni
     su contenido deciden nada: una pasada larga nunca se encuentra con otra."""
 
-    def __init__(self, directorio):
+    def __init__(self, directorio, nombre="corrida.candado"):
         os.makedirs(directorio, exist_ok=True)
-        self._f = open(os.path.join(directorio, "corrida.candado"), "a+b")
+        self._f = open(os.path.join(directorio, nombre), "a+b")
         try:
             if os.name == "nt":
                 import msvcrt
@@ -70,7 +70,7 @@ def _archivo(i):
     return re.sub(r"[^A-Za-z0-9_-]", "-", i["id"])
 
 
-def avisar(cfg, db, ahora, correr=_avisador):
+def _avisar(cfg, db, ahora, correr=_avisador):
     """Deja un archivo por incidente que pide aviso (uno al abrirse y un recordatorio por día), uno por noticia y uno por
     cada cierre de un incidente avisado; si la instancia definió un comando de aviso, se lo pasa. Un aviso cuenta como
     dado recién cuando el comando sale con cero: si falla, se reintenta en la pasada siguiente. El canal es de la
@@ -100,6 +100,30 @@ def avisar(cfg, db, ahora, correr=_avisador):
     return rutas
 
 
+# --- Vigilancia continua (0.6.0, CONTRATO §9): `chequear` avisa con su propio candado, a la par de una corrida. ---
+ESPERA_AVISO_S = 30
+
+
+def avisar(cfg, db, ahora, correr=_avisador):
+    """Lo de `_avisar`, con un candado propio de los avisos: la corrida o el ejecutor y `chequear`, que lleva su propio
+    candado, pueden avisar a la vez, y un mismo aviso no sale dos veces. Si el candado no se consigue en
+    `ESPERA_AVISO_S`, no avisa nada: lo pendiente queda sin marcar y sale en la pasada siguiente."""
+    limite = time.monotonic() + ESPERA_AVISO_S
+    while True:
+        try:
+            candado = Candado(cfg["estado_dir"], "aviso.candado")
+            break
+        except Ocupado:
+            if time.monotonic() >= limite:
+                return []
+            time.sleep(0.2)
+    try:
+        return _avisar(cfg, db, ahora, correr)
+    finally:
+        candado.soltar()
+# --- fin de la vigilancia continua ---
+
+
 def latido(cfg, clave, ahora):
     """Deja la hora de la última corrida y de la última pasada del ejecutor: un monitor de afuera la mira (`salud`)."""
     ruta = os.path.join(cfg["estado_dir"], "latido.json")
@@ -112,6 +136,9 @@ def latido(cfg, clave, ahora):
     datos[clave] = ahora
     os.makedirs(cfg["estado_dir"], exist_ok=True)
     informe._escribir(ruta, json.dumps(datos, sort_keys=True) + "\n")
+    # Vigilancia continua (CONTRATO §9): además, el latido para un monitor fuera de banda, si la instancia lo definió.
+    from . import chequeos
+    chequeos.latir(cfg, clave)
 
 
 def salud(cfg, ahora, horas):

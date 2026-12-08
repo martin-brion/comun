@@ -49,6 +49,22 @@ Solo biblioteca estándar de Python (3.9 en adelante). No es un plugin del bot: 
 7. Deja un acta con cada compuerta y, si hace falta una persona, un aviso. Un estreno pendiente o una candidata trabada
    dos ventanas seguidas también se avisan: nada queda frenado en silencio.
 
+**Vigilar** (`python -m vigia chequear`, cada 5 minutos; CONTRATO §9): un motor, muchos sensores.
+
+1. Corre los **chequeos** que tocan según su `cada_min`, con su propio candado: no espera a una corrida larga.
+2. Cada uno dice `bien`, `mal` o `desconocido`. `https`: un GET a una URL, con el estado y, si se pide, un texto
+   esperados; no llegar es «mal». `certificado`: los días que le quedan al certificado de un servidor, validado con las
+   autoridades del sistema. `dominio`: los días que le quedan al dominio, por RDAP. `comando`: un sensor de la
+   instancia, que solo lee y dice qué ve en su primera línea; cero es «bien».
+3. Lo que lleva mal más que su tolerancia (10 minutos de fábrica) abre `chequeo-<nombre>`, con lo que vio el sensor, y lo
+   avisa en la misma pasada; se cierra cuando vuelve a estar bien. Lo que no se puede medir no abre ni cierra nada; si
+   dura más de un día, abre `chequeo-sin-medir-<nombre>`.
+4. Al final de cada corrida, pasada del ejecutor y `chequear` que terminaron bien, llama el **latido** de la instancia:
+   un monitor fuera de banda avisa cuando deja de llegar.
+
+Así, la salud de una aplicación, la cola de un correo o las alertas de un almacenamiento dejan de ser un vigilante
+aparte: son una línea de `chequeos` y un script que solo lee.
+
 Lo que no se pudo saber queda «desconocido». Nunca «al día», nunca «cero vulnerabilidades».
 
 ## Lo que el ejecutor no sabe hacer por sí mismo
@@ -121,6 +137,7 @@ python -m vigia aplicar --config vigia.json --presente   # con el dueño mirando
 python -m vigia salud --config vigia.json      # para un monitor de afuera: 0 bien, 4 si no corre o está en pausa de más
 python -m vigia resuelto --config vigia.json <incidente>   # una persona: «esto ya está», levanta el bloqueo
 python -m vigia foto                           # la foto de este servidor, en JSON
+python -m vigia chequear --config vigia.json   # los chequeos que tocan; 3 si hay otra pasada de chequear en curso
 ```
 
 La primera corrida no pide instalar nada en el servidor: desde otra máquina, con un lector por ssh (ver el ejemplo).
@@ -131,6 +148,7 @@ la próxima corrida después de cada reinicio (`verificar_servidor`). Con lo mí
 - `aplicar` todos los días dentro de la ventana de urgencia y en la ventana ordinaria; y una vez al arrancar el servidor,
   para resolver un reinicio que cortó al propio vigía;
 - `salud` desde un monitor que no vive en lo que el vigía vigila, con aviso si da distinto de cero.
+- `chequear` cada 5 minutos (`OnCalendar=*:0/5`), si hay `chequeos`; con `latido`, también es el que más seguido late.
 
 **Una hoja remota** (lector por ssh) se observa; para que tenga vulnerabilidades, clases, urgencia y la compuerta de
 arreglo comprobado, se le declara su propio `escaner`: un comando, en lista, que corre el escáner en la hoja (por
@@ -163,6 +181,8 @@ ejemplo, el mismo ssh con `trivy image --quiet --format json`). Sin él, su esc�
 | `pausa_max_dias` | Días con el archivo `PAUSA` antes de avisar. De fábrica, 7. |
 | `maquinas` | `{archivo, vigencia_s, esperadas: {nombre: {servidor, apagada, sin_vigia}}}`: el censo de máquinas virtuales (CONTRATO §8). |
 | `repos` | Lista de `{nombre, servidor, local, remoto, rama}`: repositorios montados, por commit (CONTRATO §8). |
+| `chequeos` | Lista de `{nombre, tipo, cada_min, tolerancia_min, tope_s}` y las claves de su tipo: `https` (`url`, `estados`, `contiene`), `certificado` (`host`, `puerto`, `dias_minimos`), `dominio` (`url` del RDAP, `dias_minimos`) o `comando` (`comando`, en lista). Ver CONTRATO §9. |
+| `latido` | Comando (lista) que se llama al terminar bien cada corrida, pasada del ejecutor y `chequear`, con qué terminó y cuántos incidentes hay abiertos. Es para un monitor fuera de banda; si falla, no frena nada. |
 
 La pieza `sistema` se declara como cualquier componente: `"sistema": {"nivel": "patch", "playbook": "reinicio"}`. De
 fábrica tiene nivel `nunca`: el vigía solo informa que el servidor pide reinicio.
@@ -191,3 +211,6 @@ parches del sistema, censo de máquinas y repositorios. `tests/test_cobertura.py
 la candidata nueva que no hereda el atraso, la clase por lo que arregla la propuesta, el escaneo guardado un día y dentro
 del tope, las clases y sus claves viejas, la ventana diaria con el arreglo comprobado, los plazos incumplibles, la
 versión rearmada, la rama de soporte y la hoja con su escáner.
+`tests/test_chequeos.py` cubre la vigilancia continua de 0.6.0: cada tipo de chequeo (con un `pedir` de mentira para
+https y RDAP, una conexión TLS de mentira y comandos de mentira que corren acá), sus incidentes y avisos, lo que toca según
+`cada_min`, los dos candados nuevos y el latido.

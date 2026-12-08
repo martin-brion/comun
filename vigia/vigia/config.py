@@ -224,7 +224,7 @@ def incumplibles(cfg):
     return fallan
 
 
-def validar(crudo):
+def _validar_parches(crudo):
     if not isinstance(crudo, dict) or set(crudo) - _CLAVES:
         raise ConfigError("claves desconocidas en la configuración")
     servidores = crudo.get("servidores")
@@ -339,3 +339,91 @@ def cargar(ruta):
 
 def componente(cfg, pieza):
     return cfg["componentes"].get(pieza, cfg["por_defecto"])
+
+
+# --- Vigilancia continua (0.6.0, CONTRATO §9): `chequeos` y `latido`. Se validan aparte y se suman a lo de arriba. ---
+_CLAVES |= {"chequeos", "latido"}
+TIPOS_CHEQUEO = ("https", "certificado", "dominio", "comando")
+# Si el chequeo no lo dice: cada cuánto corre (un certificado o un dominio no cambian en cinco minutos, y un servidor de
+# RDAP limita las consultas), cuánto puede tardar y cuántos días tienen que quedar.
+CADA_MIN = {"https": 5, "certificado": 60, "dominio": 1440, "comando": 5}
+TOPE_S = {"https": 20, "certificado": 20, "dominio": 30, "comando": 60}
+DIAS_MINIMOS = {"certificado": 21, "dominio": 30}
+TOLERANCIA_MIN = 10
+_DEL_TIPO = {"https": {"url", "estados", "contiene"}, "certificado": {"host", "puerto", "dias_minimos"},
+             "dominio": {"url", "dias_minimos"}, "comando": {"comando"}}
+_DE_TODOS = {"nombre", "tipo", "cada_min", "tolerancia_min", "tope_s"}
+_HOST_CHEQUEO = re.compile(r"^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*$")
+# Solo https y sin credenciales: la parte del servidor es un nombre y, si hace falta, un puerto; nunca `usuario@`.
+_URL_CHEQUEO = re.compile(r"^https://(?P<host>[a-z0-9][a-z0-9.-]{0,252})(:\d{1,5})?"
+                          r"(/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,1900})?$")
+
+
+def _entero(valor, minimo, maximo):
+    return type(valor) is int and minimo <= valor <= maximo
+
+
+def _url_https(valor):
+    m = _URL_CHEQUEO.fullmatch(valor) if isinstance(valor, str) else None
+    return m is not None and _HOST_CHEQUEO.fullmatch(m.group("host")) is not None
+
+
+def _chequeos(lista):
+    """Los sensores de `chequear`: cada uno mira una sola cosa y dice bien, mal o desconocido (CONTRATO §9)."""
+    if not isinstance(lista, list):
+        raise ConfigError("chequeos es una lista")
+    vistos, limpios = set(), []
+    for ch in lista:
+        if not isinstance(ch, dict) or ch.get("tipo") not in TIPOS_CHEQUEO:
+            raise ConfigError("chequeos: cada uno con su tipo: https, certificado, dominio o comando")
+        nombre, tipo = ch.get("nombre"), ch["tipo"]
+        # `sin-medir-` queda reservado: `chequeo-sin-medir-<nombre>` es el incidente de otro chequeo.
+        if (not isinstance(nombre, str) or not _NOMBRE.fullmatch(nombre) or nombre in vistos
+                or nombre.startswith("sin-medir-")):
+            raise ConfigError("chequeos: cada uno con un nombre único, en minúsculas, dígitos y guiones")
+        if set(ch) - _DE_TODOS - _DEL_TIPO[tipo]:
+            raise ConfigError(f"chequeo {nombre}: claves desconocidas para el tipo {tipo}")
+        r = {"nombre": nombre, "tipo": tipo, "cada_min": ch.get("cada_min", CADA_MIN[tipo]),
+             "tolerancia_min": ch.get("tolerancia_min", TOLERANCIA_MIN), "tope_s": ch.get("tope_s", TOPE_S[tipo])}
+        if (not _entero(r["cada_min"], 1, 10080) or not _entero(r["tolerancia_min"], 0, 10080)
+                or not _entero(r["tope_s"], 1, 300)):
+            raise ConfigError(f"chequeo {nombre}: cada_min va de 1 a 10080, tolerancia_min de 0 a 10080 y tope_s de 1 "
+                              "a 300")
+        if tipo in DIAS_MINIMOS:
+            r["dias_minimos"] = ch.get("dias_minimos", DIAS_MINIMOS[tipo])
+            if not _entero(r["dias_minimos"], 0, 365):
+                raise ConfigError(f"chequeo {nombre}: dias_minimos va de 0 a 365")
+        if tipo in ("https", "dominio"):
+            r["url"] = ch.get("url")
+            if not _url_https(r["url"]):
+                raise ConfigError(f"chequeo {nombre}: url es https, sin credenciales")
+        if tipo == "https":
+            r["estados"], r["contiene"] = ch.get("estados", [200]), ch.get("contiene")
+            if not (isinstance(r["estados"], list) and r["estados"] and all(_entero(e, 100, 599) for e in r["estados"])):
+                raise ConfigError(f"chequeo {nombre}: estados es una lista de códigos http")
+            if r["contiene"] is not None and not (isinstance(r["contiene"], str) and 0 < len(r["contiene"]) <= 200
+                                                  and r["contiene"].isprintable()):
+                raise ConfigError(f"chequeo {nombre}: contiene es un texto de hasta 200 caracteres")
+            r["estados"] = list(r["estados"])
+        elif tipo == "certificado":
+            r["host"], r["puerto"] = ch.get("host"), ch.get("puerto", 443)
+            if not isinstance(r["host"], str) or not _HOST_CHEQUEO.fullmatch(r["host"]) or not _entero(r["puerto"], 1, 65535):
+                raise ConfigError(f"chequeo {nombre}: host (un nombre, en minúsculas) y puerto válidos")
+        elif tipo == "comando":
+            r["comando"] = ch.get("comando")
+            if not _comando(r["comando"]):
+                raise ConfigError(f"chequeo {nombre}: comando es un comando en lista")
+            r["comando"] = list(r["comando"])
+        vistos.add(nombre)
+        limpios.append(r)
+    return limpios
+
+
+def validar(crudo):
+    cfg = _validar_parches(crudo)
+    latido = crudo.get("latido")
+    if latido is not None and not _comando(latido):
+        raise ConfigError("latido es un comando en lista")
+    cfg["chequeos"] = _chequeos(crudo.get("chequeos", []))
+    cfg["latido"] = list(latido) if latido is not None else None
+    return cfg

@@ -4,6 +4,7 @@ python -m vigia aplicar --config vigia.json [--presente]     una pasada del ejec
 python -m vigia salud --config vigia.json [--horas 26]       para un monitor de afuera: 0 bien, 4 si no corre o está en pausa
 python -m vigia resuelto --config vigia.json <incidente>      una persona cierra un incidente y levanta su bloqueo
 python -m vigia foto                                         la foto de este servidor, en JSON
+python -m vigia chequear --config vigia.json                 los chequeos que tocan (cada 5 minutos), con su candado
 """
 import argparse
 import json
@@ -11,7 +12,7 @@ import os
 import sys
 import time
 
-from . import config, corrida, ejecutor, foto
+from . import chequeos, config, corrida, ejecutor, foto
 
 
 def main(argv=None):
@@ -33,6 +34,8 @@ def main(argv=None):
     rs.add_argument("--config", required=True)
     rs.add_argument("incidente")
     sub.add_parser("foto")
+    ch = sub.add_parser("chequear", help="los chequeos que tocan: https, certificado, dominio y sensores de la instancia")
+    ch.add_argument("--config", required=True)
     args = p.parse_args(argv)
     salida = sys.stdout
     for flujo in (sys.stdout, sys.stderr):
@@ -65,6 +68,14 @@ def main(argv=None):
         except OSError:
             print("vigia: todavía no hay una corrida", file=sys.stderr)
             return 1
+    if args.orden == "chequear":
+        # Vigilancia continua (CONTRATO §9): su propio candado; 3 si hay otra pasada de chequear en curso.
+        try:
+            salida.write(chequeos.texto(chequeos.chequear(cfg)))
+            return 0
+        except corrida.Ocupado as e:
+            print(f"vigia: {e}", file=sys.stderr)
+            return 3
     try:
         if args.orden == "aplicar":
             acta = ejecutor.aplicar(cfg, presente=args.presente)
