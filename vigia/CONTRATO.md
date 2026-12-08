@@ -118,7 +118,9 @@ sistema. Su clase es `ordinario`: no hay escáner de binarios.
   versión y revisión, con `~` antes que todo, incluso que el final) y estable (su versión de origen sin `~` ni una
   palabra de preliminar como `rc` o `beta`; una revisión con `~`, como `-1~deb12u1`, es estable). Un retroceso o una
   preliminar se informan en `otras` y no se proponen; una versión que no tiene la forma de Debian deja la pieza
-  `desconocido`: la foto lee los pendientes de apt, y otra forma no se sabe comparar.
+  `desconocido`: la foto lee los pendientes de apt, y otra forma no se sabe comparar. La que corre se valida antes que
+  nada: sin esa forma la pieza queda `desconocido` aunque no haya nada pendiente o el pendiente sea esa misma versión
+  letra por letra, y lo abierto queda como estaba.
 - La candidata de un programa no tiene `indice`, `referencia` ni `anterior`: su vuelta atrás es `actual` (§6).
 
 La candidata es el paso más chico disponible dentro de la misma familia de etiquetas (mismo prefijo, misma variante,

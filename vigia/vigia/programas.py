@@ -185,6 +185,11 @@ def _paquete(cfg, db, servidor, p, comp, r, actual, foto, ahora):
     if paquetes is None:
         r["motivo"] = "no se pudo consultar el gestor de paquetes"
         return r
+    # Lo que corre se valida antes de cualquier «al día»: una versión sin la forma de Debian no se sabe comparar, ni
+    # siquiera con una igual, y lo desconocido no cierra nada.
+    if _partes(actual) is None or _de_paquete(actual) is None:
+        r["motivo"] = f"no se entiende la versión que corre ({actual}): no tiene la forma de una versión de Debian"
+        return r
     pendiente = next((x for x in paquetes if x["nombre"] == nombre), None)
     if pendiente is None or pendiente["a"] == actual:
         r["estado"] = "al día"

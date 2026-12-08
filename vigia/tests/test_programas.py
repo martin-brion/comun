@@ -439,5 +439,35 @@ class RevisionDev2(Base):
         self.assertEqual((p["estado"], p["candidata"]), ("desconocido", None))
 
 
+class RevisionDev2b(Base):
+    """Un caso por cada hallazgo de la revisión de las correcciones de 0.6.0-dev.2 que toca los programas, con su
+    número."""
+
+    def respaldo(self, actual, *pendientes):
+        """El programa con un paquete como fuente: la versión que imprime y lo que el gestor tiene pendiente."""
+        self.s.version["respaldo"] = actual
+        self.s.paquetes = [{"nombre": "herramienta-respaldo", "origen": "ejemplo", "de": actual, "a": a,
+                            "seguridad": False} for a in pendientes]
+        return self.config(programas=[RESPALDO], playbooks=["imagen", "programa"], acciones={"principal": PROGRAMA})
+
+    # 4
+    def test_4_lo_que_corre_sin_forma_de_debian_es_desconocido_y_no_cierra_nada(self):
+        cfg = self.respaldo("1.4.2-1", "1.4.3-1")
+        self.correr(AHORA, cfg)
+        self.correr(AHORA + 31 * DIA, cfg)                                  # venció el plazo ordinario
+        cid = self.candidata("1.4.3-1")["id"]
+        self.assertIn(f"plazo-{cid}", self.incidentes())
+        # Lo que corre deja de tener la forma de Debian: sin nada pendiente, o con un pendiente que es esa misma versión
+        # letra por letra, no se sabe comparar. Nunca «al día»: la candidata y su plazo vencido siguen abiertos.
+        for ahora, pendientes in ((AHORA + 32 * DIA, ()), (AHORA + 33 * DIA, ("1.4.2_1",))):
+            with self.subTest(pendientes=pendientes):
+                cfg = self.respaldo("1.4.2_1", *pendientes)
+                p = self.pieza(self.correr(ahora, cfg), "programa/respaldo")
+                self.assertEqual((p["estado"], p["candidata"], p["actual"]), ("desconocido", None, "1.4.2_1"))
+                self.assertIn("forma de una versión de Debian", p["motivo"])
+                self.assertEqual(self.candidata("1.4.3-1")["estado"], "detectada")
+                self.assertIn(f"plazo-{cid}", self.incidentes())
+
+
 if __name__ == "__main__":
     unittest.main()
