@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS avisos (
   n INTEGER PRIMARY KEY AUTOINCREMENT, incidente TEXT NOT NULL, apertura INTEGER NOT NULL, evento TEXT NOT NULL,
   clase TEXT NOT NULL, texto TEXT NOT NULL, ts INTEGER NOT NULL, intentado INTEGER, enviado INTEGER, retirado INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS avisos_unico ON avisos (incidente, apertura, evento) WHERE evento != 'recordatorio';
+CREATE INDEX IF NOT EXISTS avisos_por_incidente ON avisos (incidente, apertura, evento);
 """
+NOTICIA = "noticia:"               # la marca de una noticia ya emitida: sobrevive a la limpieza de la cola
 ESCANEO_S = 24 * 3600              # un escaneo de una huella vale un día: después se vuelve a mirar
 GUARDA_S = 90 * 86400              # un aviso que ya salió (o se retiró) se guarda 90 días; después se borra
 _ATOMICAS = set()                  # las conexiones (por su id) que están dentro de `atomica`
@@ -136,6 +138,7 @@ def _migrar_avisos(db):
     for f in filas:
         if f["tipo"] == "noticia":
             _encolar(db, f["id"], 0, "noticia", f["clase"], f["texto"], f["abierto"], enviado=f["avisado"])
+            db.execute("INSERT OR IGNORE INTO marcas (clave, desde) VALUES (?,?)", (NOTICIA + f["id"], f["abierto"]))
             continue
         db.execute("INSERT INTO incidentes (id, clase, texto, abierto, cerrado, apertura) VALUES (?,?,?,?,?,?)",
                    (f["id"], f["clase"], f["texto"], f["abierto"], f["cerrado"], f["apertura"]))
@@ -378,7 +381,9 @@ def noticia(db, identificador, clase, texto, ahora):
     """Un aviso de una sola vez, sin incidente (por ejemplo, una aplicación por urgencia): nada que cerrar. Va solo a la
     cola, con su identificador: la misma noticia no se encola dos veces, y no ocupa el identificador de un incidente."""
     with _tx(db):
-        _encolar(db, identificador, 0, "noticia", clase, texto, ahora)
+        # La marca de «ya salió» vive aparte de la cola: la limpieza de los 90 días borra filas de `avisos`, no marcas.
+        if db.execute("INSERT OR IGNORE INTO marcas (clave, desde) VALUES (?,?)", (NOTICIA + identificador, ahora)).rowcount:
+            _encolar(db, identificador, 0, "noticia", clase, texto, ahora)
 
 
 # --- La cola de avisos (CONTRATO §7). ---
@@ -389,17 +394,21 @@ def _encolar(db, incidente, apertura, evento, clase, texto, ts, enviado=None):
                "VALUES (?,?,?,?,?,?,?,?)", (incidente, apertura, evento, clase, texto, ts, enviado, enviado))
 
 
+_RECORDATORIOS = ("SELECT i.id, i.clase, i.texto, i.apertura, SUM(a.n IS NOT NULL AND a.enviado IS NULL AND a.retirado IS NULL) "
+                  "AS pendientes, MAX(a.enviado) AS ultimo FROM incidentes i LEFT JOIN avisos a ON a.incidente = i.id AND "
+                  "a.apertura = i.apertura AND a.evento IN ('abierto', 'recordatorio') WHERE i.cerrado IS NULL "
+                  "GROUP BY i.id, i.apertura")
+
+
 def por_avisar(db, ahora, cada_s=86400):
     """Los avisos pendientes de la cola, en el orden en que pasaron. Antes, en la misma transacción, suma el recordatorio
     de cada incidente abierto que no tiene nada pendiente y cuyo último aviso salió hace un día o más (si no se sabe
     cuándo salió, también: un aviso repetido es preferible a uno perdido), y borra lo que salió hace más de `GUARDA_S`."""
     with _escritura(db):
         db.execute("DELETE FROM avisos WHERE COALESCE(enviado, retirado) < ?", (ahora - GUARDA_S,))
-        for f in db.execute("SELECT id, clase, texto, apertura FROM incidentes WHERE cerrado IS NULL").fetchall():
-            e = db.execute("SELECT SUM(enviado IS NULL AND retirado IS NULL) AS pendientes, MAX(enviado) AS ultimo FROM "
-                           "avisos WHERE incidente = ? AND apertura = ? AND evento IN ('abierto', 'recordatorio')",
-                           (f["id"], f["apertura"])).fetchone()
-            if not e["pendientes"] and (e["ultimo"] is None or e["ultimo"] <= ahora - cada_s):
+        # Una sola consulta agrupada, con el índice `avisos_por_incidente`: la transacción no recorre toda la cola.
+        for f in db.execute(_RECORDATORIOS).fetchall():
+            if not f["pendientes"] and (f["ultimo"] is None or f["ultimo"] <= ahora - cada_s):
                 _encolar(db, f["id"], f["apertura"], "recordatorio", f["clase"], f["texto"], ahora)
         return [dict(f) for f in db.execute(
             "SELECT n, incidente AS id, apertura, evento, clase, texto, ts FROM avisos WHERE enviado IS NULL AND "
