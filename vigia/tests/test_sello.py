@@ -273,6 +273,48 @@ class Repos(Sello):
         self.assertEqual(self.incidentes(), {"deriva-repo-addons": "deriva"})
 
 
+class RevisionDev2(Sello):
+    """Un caso por cada hallazgo de la revisión independiente de 0.6.0-dev.2 que toca el sello, con su número."""
+
+    # 6
+    def detenido(self, nombre="db"):
+        """Una foto donde Docker lista el contenedor, pero al inspeccionarlo ya se detuvo."""
+        original = self.s.tomar
+
+        def tomar(servidor, ahora, vigencia):
+            t = original(servidor, ahora, vigencia)
+            for c in t["foto"]["contenedores"] if t["estado"] == "ok" else []:
+                if c["nombre"] == nombre:
+                    c["estado"] = "exited"
+            return t
+        return tomar
+
+    def test_6_sellar_no_acepta_un_servicio_detenido(self):
+        self.correr()
+        self.s.servicios["db"] = f"postgres:16.16@{H2}"
+        self.correr(AHORA + 60)
+        hecho, texto = sello.sellar(self.cfg, "principal", "db", AHORA + 90, self.detenido())
+        self.assertFalse(hecho, texto)
+        self.assertEqual((self.incidentes(), self.sellado()), ({DERIVA: "deriva"}, id_de(H)))
+
+    def test_6_lo_que_no_corre_no_abre_ni_cierra_una_deriva_ni_se_sella(self):
+        datos.kev(self.red)
+
+        def correr(ahora, tomar):
+            corrida.correr(self.cfg, ahora, tomar=tomar, pedir=self.red, escanear=lambda *a: {})
+        correr(AHORA, self.detenido())                                     # detenido la primera vez: no se sella
+        self.assertIsNone(self.sellado())
+        correr(AHORA + 60, self.s.tomar)
+        self.s.servicios["db"] = f"postgres:16.16@{H2}"
+        correr(AHORA + 120, self.detenido())                               # otra imagen, pero detenido: no abre
+        self.assertEqual(self.incidentes(), {})
+        correr(AHORA + 180, self.s.tomar)
+        self.assertEqual(self.incidentes(), {DERIVA: "deriva"})
+        self.s.servicios["db"] = f"postgres:16.15@{H}"
+        correr(AHORA + 240, self.detenido())                               # lo sellado, pero detenido: no cierra
+        self.assertEqual((self.incidentes(), self.sellado()), ({DERIVA: "deriva"}, id_de(H)))
+
+
 class Configuracion(unittest.TestCase):
     def setUp(self):
         import tempfile

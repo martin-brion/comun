@@ -39,11 +39,13 @@ def _de_servicios(cfg):
 
 
 def servicios(cfg, foto):
-    """{clave: (huella, [piezas])} de lo que corre. La huella son los IDs de imagen de sus contenedores."""
+    """{clave: (huella, [piezas])} de lo que corre. La huella son los IDs de imagen de sus contenedores en marcha: uno
+    detenido (o que se detuvo entre la lista y la inspección) no cuenta. Lo que no corre no se sella ni cierra una
+    deriva, y un servicio sin ninguno en marcha no se compara: queda como estaba."""
     por = {}
     for c in foto["contenedores"] or []:
         k = clave(c)
-        if not k:
+        if not k or c["estado"] != "running":
             continue
         huellas, piezas = por.setdefault(k, (set(), set()))
         huellas.add(c["imagen_id"])

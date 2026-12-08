@@ -246,8 +246,8 @@ está muerto. Solo lee.
 avisa su cierre), se levanta el bloqueo del servidor y la candidata escalada vuelve a quedar a la vista.
 
 `python -m vigia sellar --config … <servidor> <servicio|repo>`: una persona acepta lo que corre como lo sellado (§10). Sale
-con 0 si quedó sellado, 1 si no se pudo (no se pudo medir, no existe, no tiene sello o el ejecutor tiene algo abierto
-en ese servidor) y 2 con la configuración inválida.
+con 0 si quedó sellado, 1 si no se pudo (no se pudo medir, no existe, no corre, no tiene sello o el ejecutor tiene algo
+abierto en ese servidor) y 2 con la configuración inválida.
 
 La ficha de la corrida suma, si hay `equipos`, la lectura de cada uno (§11).
 
@@ -495,7 +495,8 @@ El vigía sabe qué cambió él. Lo que cambia sin él (un despliegue a mano, ot
 legítimo o no: lo decide una persona.
 
 **Qué se sella.** Con `sello: true` en un componente (o en `por_defecto`, para todos), cada servicio de esa pieza: los ID
-de imagen con que corren sus contenedores. Un servicio se nombra `proyecto/servicio` en compose y, si no, por el nombre
+de imagen con que corren sus contenedores en marcha (`running`). Un contenedor detenido, o que se detuvo entre la lista y
+la inspección, no cuenta. Un servicio se nombra `proyecto/servicio` en compose y, si no, por el nombre
 del contenedor. Con `sellado: true` en un repositorio de `repos`, su commit local. Lo sellado se guarda en el estado.
 
 **Cuándo se mira.** En cada corrida; en cada pasada del ejecutor, también la que no aplica nada (fuera de la ventana, sin
@@ -508,15 +509,15 @@ si el ejecutor se movió mientras se lo medía: el que está cambiando algo es e
 | un servicio o un repositorio que aparece por primera vez | se sella y deja una noticia (una por servidor y mirada) |
 | corre lo sellado | nada; si había una deriva abierta, se cierra |
 | corre otra cosa, y no la cambió el vigía | abre `deriva-<servidor>-<servicio>` o `deriva-repo-<nombre>`: «corre otra cosa que lo sellado, y no la cambió el vigía». El texto dice cómo aceptarlo |
-| no se pudo medir, o el servicio no corre | nada: lo que no se mide no abre ni cierra, y de lo que no corre no se sabe qué correría |
+| no se pudo medir, o el servicio no tiene ningún contenedor en marcha | nada: lo que no se mide no abre ni cierra, y de lo que no corre no se sabe qué correría. Ni se sella ni cierra una deriva; su sello y su deriva quedan como estaban |
 | una aplicación o una vuelta atrás del vigía, ya verificadas (también la que se resuelve tras un corte) | lo que quedó corriendo se sella antes de dar el intento por cerrado |
 | algo que el ejecutor deja roto o a medias (`roto-…`, `ambiguo-…`) | el sello de esos servicios queda suspendido: no es una deriva, lo cambió el vigía. Cuando el incidente se cierra (`resuelto`), lo que corre se sella y deja una noticia |
 | la configuración deja de sellarlo (o deja de declarar el servidor o el repositorio) | se olvida y su deriva se cierra: lo decidió una persona |
 
 **El pase.** `python -m vigia sellar --config … <servidor> <servicio|repo>` (§5) mide en ese momento lo que corre y lo deja
 como lo sellado; la deriva se cierra. Así entra un despliegue legítimo. Acepta `proyecto/servicio` o solo el servicio si
-no hay dos con ese nombre. No sella lo que no se pudo medir, ni algo sin sello, ni en un servidor donde el ejecutor tiene
-algo abierto.
+no hay dos con ese nombre. No sella lo que no se pudo medir, ni lo que no corre (un servicio sin contenedores en
+marcha), ni algo sin sello, ni en un servidor donde el ejecutor tiene algo abierto.
 
 **Con una deriva abierta** el ejecutor no aplica nada sobre ese servicio (§6, compuerta 9).
 
