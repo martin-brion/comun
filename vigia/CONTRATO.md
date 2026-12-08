@@ -224,8 +224,9 @@ aprobada por su batería, antes y después.
 - `<estado_dir>/resumen.txt`: el resumen de la última corrida, para una persona.
 - `<estado_dir>/avisos/<incidente>.txt`: un archivo por incidente que pide aviso. Uno al abrirse y un recordatorio por día.
   También uno por noticia (un aviso de una sola vez, sin nada que cerrar). `<incidente>` es su identificador; si tiene
-  caracteres fuera de `[A-Za-z0-9_-]`, se cambian por `-` y se agrega `-` y los 12 primeros de la huella (sha256) del
-  identificador entero: dos incidentes distintos no comparten archivo.
+  caracteres fuera de `[A-Za-z0-9_-]`, se cambian por `-` y se agrega `.` y los 12 primeros de la huella (sha256) del
+  identificador entero: dos incidentes distintos no comparten archivo. Un identificador limpio no tiene puntos, así que
+  el nombre de uno saneado nunca es el de uno limpio.
 - `<estado_dir>/avisos/<incidente>.cerrado.txt`: el cierre de un incidente que se había avisado. Al escribirlo se retira
   el archivo abierto; el comando de aviso lo recibe igual que los otros. El archivo abierto que una versión anterior dejó
   con el nombre sin huella se retira también, si dice el texto de este incidente: ese nombre podía ser el de otro.

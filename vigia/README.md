@@ -130,8 +130,8 @@ Cinco tipos de acción (`playbook`):
 avisa por chat y otra por mail: el vigía no sabe cuál, y el canal no puede depender de lo que el vigía actualiza. Un aviso
 cuenta como dado solo para la apertura que salió: si el incidente se cierra y se vuelve a abrir mientras sale, la
 reapertura se avisa igual. El archivo se llama como el incidente; si su identificador tiene caracteres que no van en un
-nombre de archivo (`/`, `.`, `:`), se cambian por `-` y se agrega una huella del identificador, para que dos incidentes
-no compartan archivo (CONTRATO §5).
+nombre de archivo (`/`, `.`, `:`), se cambian por `-` y se agrega, después de un punto, una huella del identificador,
+para que dos incidentes no compartan archivo (CONTRATO §5).
 
 **Dos capas de respaldo.** `respaldo_vigente` mira el respaldo general (la copia de la máquina o del servidor entero): es
 la condición para empezar. La copia del tipo `datos` es la vuelta atrás de un solo servicio. El vigía no sabe qué

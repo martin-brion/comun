@@ -1,5 +1,6 @@
 """Lo que suma 0.6.0: plazos que el vigía pueda cumplir, más arreglos al alcance, hojas con escáner, vigilancia
 continua y lo que corre fuera de los contenedores. Un caso por regla, que falla sin el cambio."""
+import hashlib
 import json
 import os
 import sqlite3
@@ -612,6 +613,37 @@ class Revision060(Unico):
         # Con el mismo origen, la fecha sigue: el atraso es el mismo.
         corrida.correr(self.cfg, AHORA + 6 * DIA, tomar=self.s.tomar, pedir=self.red, escanear=lambda *a: {})
         self.assertEqual(self.candidata("16.17")["detectada"], AHORA + 5 * DIA)
+
+
+class RevisionDev2(Unico):
+    """Un caso por cada hallazgo de la revisión independiente de 0.6.0-dev.2 que toca los avisos y los plazos, con su
+    número."""
+
+    # 3
+    SANEADO = "deriva-principal-pila/db"
+
+    def test_3_el_nombre_de_un_identificador_saneado_nunca_es_el_de_uno_limpio(self):
+        # Un contenedor sin compose puede llamarse como el saneado con su huella: ese identificador es limpio.
+        limpio = f"deriva-principal-pila-db-{hashlib.sha256(self.SANEADO.encode()).hexdigest()[:12]}"
+        nombres = {corrida._archivo({"id": i}) for i in (self.SANEADO, limpio)}
+        self.assertEqual(len(nombres), 2)
+        self.assertNotIn(corrida._archivo({"id": self.SANEADO}) + ".txt",
+                         {corrida._archivo({"id": limpio}) + s for s in (".txt", ".cerrado.txt")})
+        db = self.db()
+        for clave in (self.SANEADO, limpio):
+            estado.incidente(db, clave, "deriva", f"de {clave}", AHORA)
+        rutas = corrida.avisar(self.cfg, db, AHORA)                   # sin comando de aviso: el archivo es el aviso
+        self.assertEqual(len(set(rutas)), 2)
+        estado.cerrar_incidente(db, self.SANEADO, AHORA + 60)
+        corrida.avisar(self.cfg, db, AHORA + 120)
+        carpeta = os.path.join(self.cfg["estado_dir"], "avisos")
+        with open(os.path.join(carpeta, corrida._archivo({"id": limpio}) + ".txt"), encoding="utf-8") as f:
+            self.assertIn(f"de {limpio}", f.read())                   # cerrar uno no retira ni pisa el del otro
+        self.assertFalse(os.path.exists(os.path.join(carpeta, corrida._archivo({"id": self.SANEADO}) + ".txt")))
+        # Para cualquier par: un nombre saneado lleva un punto, y uno limpio nunca.
+        for i in ("a/b", "a.b", "a:b", "kev:principal:x", "soporte-principal-docker.io/ejemplo-app"):
+            self.assertIn(".", corrida._archivo({"id": i}))
+        self.assertEqual(corrida._archivo({"id": limpio}), limpio)
 
 
 if __name__ == "__main__":

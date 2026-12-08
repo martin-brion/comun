@@ -69,11 +69,13 @@ def _avisador(argv, tope):
 
 def _archivo(i):
     """El nombre del archivo de aviso de un incidente. Un identificador con caracteres fuera de `[A-Za-z0-9_-]` se sanea y
-    lleva además una huella del identificador entero: dos incidentes distintos no comparten archivo."""
+    lleva además, después de un punto, una huella del identificador entero: dos incidentes distintos no comparten archivo.
+    Un identificador limpio no tiene puntos, así que el nombre de uno saneado nunca es el de uno limpio (ni su
+    `.cerrado`: la huella es hexadecimal)."""
     limpio = _archivo_viejo(i)
     if limpio == i["id"]:
         return limpio
-    return f"{limpio}-{hashlib.sha256(i['id'].encode('utf-8')).hexdigest()[:12]}"
+    return f"{limpio}.{hashlib.sha256(i['id'].encode('utf-8')).hexdigest()[:12]}"
 
 
 def _archivo_viejo(i):
