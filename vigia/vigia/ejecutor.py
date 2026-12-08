@@ -106,10 +106,21 @@ def _limite(ventana, ahora, local):
 
 
 def _largo_maximo(cfg, candidata):
-    """Cuánto dura la más larga de las ventanas en que puede entrar esa candidata: la ordinaria (si hay) las toma todas;
-    la diaria, solo las de una clase diaria que ya pasarían."""
-    ventanas = [cfg["ventana"]] + ([cfg["ventana_urgente"]] if _diaria(cfg, candidata) else [])
-    return max((_segundos(v["hasta"]) - _segundos(v["desde"]) for v in ventanas if v), default=0)
+    """Cuánto dura el tramo más largo que esa candidata puede usar de verdad. La ordinaria (si hay) las toma todas y
+    tiene prioridad; la diaria, solo las de una clase diaria que ya pasarían, y sin lo que la ordinaria le tapa ese día.
+    Si la ordinaria la parte en dos, vale el pedazo libre más largo, no la suma: ante la duda, el menor. Entre los días
+    vale el mayor: la que entra un día no es trabada."""
+    ordinaria, diaria = cfg["ventana"], cfg["ventana_urgente"]
+    tramos = [_segundos(ordinaria["hasta"]) - _segundos(ordinaria["desde"])] if ordinaria else []
+    if _diaria(cfg, candidata):
+        desde, hasta = _segundos(diaria["desde"]), _segundos(diaria["hasta"])
+        for dia in diaria["dias"]:
+            libres = [(desde, hasta)]
+            if ordinaria and dia in ordinaria["dias"]:
+                tapa_desde, tapa_hasta = _segundos(ordinaria["desde"]), _segundos(ordinaria["hasta"])
+                libres = [(desde, min(hasta, tapa_desde)), (max(desde, tapa_hasta), hasta)]
+            tramos.append(max(b - a for a, b in libres))
+    return max([0] + tramos)
 
 
 def _servicios_de(pieza):

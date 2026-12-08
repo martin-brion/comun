@@ -136,6 +136,47 @@ class Cierre(Tiempo):
         (paso,) = self.aplicar(cfg=cfg)["pasos"]
         self.assertEqual((paso["pieza"], paso["resultado"]), ("sistema", "aplicada"))
 
+    def con_superpuestas(self, dias):
+        """Un reinicio de 110 minutos; la ordinaria de 07:00 a 07:30 esos días y la diaria de 07:00 a 09:00 todos."""
+        return self.con_reinicio(ventana={"dias": dias, "desde": "07:00", "hasta": "07:30"},
+                                 ventana_urgente={"desde": "07:00", "hasta": "09:00"}, duracion_s={"reinicio": 110 * MIN})
+
+    def test_lo_que_la_ordinaria_le_tapa_a_la_diaria_no_cuenta_para_el_largo(self):
+        # Revisión de las correcciones de dev.4, hallazgo 2: la ordinaria, todos los días, tiene prioridad hasta las
+        # 07:30; a la diaria le quedan 90 minutos de verdad, no 120. El reinicio no entra en ninguna: se avisa a la segunda.
+        cfg = self.con_superpuestas(list(range(7)))
+        for dia in (1, 2):                               # sábado y domingo a las 07:30, ya en la diaria
+            self.ahora = AHORA - 30 * MIN + dia * DIA
+            acta = self.aplicar(cfg=cfg)
+            (paso,) = acta["pasos"]
+            self.assertEqual((acta["ventana"], paso["pieza"]), ("urgencia", "sistema"))
+            nombre, ok, detalle = self.frena(paso)
+            self.assertEqual((nombre, ok), ("largo de la ventana", False))
+            self.assertIn("la ventana más larga en que puede entrar dura 1 h 30 min", detalle)
+        self.assertIn("trabada", self.incidentes().values())
+        self.assertNotIn("reiniciar", self.ordenes())
+
+    def test_si_la_ordinaria_parte_la_diaria_vale_el_pedazo_libre_mas_largo(self):
+        # La ordinaria de 07:30 a 08:00 deja libres 30 y 60 minutos de la diaria: vale 60, no la suma. Ante la duda, el
+        # menor: un reinicio de 70 no entra en ninguna.
+        cfg = self.con_reinicio(ventana={"dias": list(range(7)), "desde": "07:30", "hasta": "08:00"},
+                                ventana_urgente={"desde": "07:00", "hasta": "09:00"}, duracion_s={"reinicio": 70 * MIN})
+        self.ahora = AHORA + DIA                         # sábado 08:00, en la diaria
+        (paso,) = self.aplicar(cfg=cfg)["pasos"]
+        nombre, ok, detalle = self.frena(paso)
+        self.assertEqual((nombre, ok), ("largo de la ventana", False))
+        self.assertIn("dura 1 h", detalle)
+
+    def test_un_dia_sin_ordinaria_la_diaria_cuenta_entera(self):
+        # Con la ordinaria solo los viernes, el sábado la diaria está libre de 07:00 a 09:00: el mismo reinicio entra.
+        cfg = self.con_superpuestas([4])
+        self.ahora = AHORA - 30 * MIN                    # viernes 07:30: quedan 90, espera (no es trabada)
+        (paso,) = self.aplicar(cfg=cfg)["pasos"]
+        self.assertEqual(self.frena(paso)[:2], ("cierre de la ventana", False))
+        self.ahora = AHORA - 60 * MIN + DIA              # sábado 07:00: quedan 120
+        (paso,) = self.aplicar(cfg=cfg)["pasos"]
+        self.assertEqual((paso["pieza"], paso["resultado"]), ("sistema", "aplicada"))
+
     def test_un_escaneo_largo_no_deja_correr_el_respaldo_de_algo_que_ya_no_entra(self):
         # Revisión de dev.4, hallazgo 3: un KEV con arreglo, en la diaria del sábado (de 07:00 a 09:00). A las 08:00
         # entra (estima 20 minutos); volver a escanear la propuesta lleva 45 y ya no: el respaldo no corre.

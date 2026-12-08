@@ -292,4 +292,6 @@ contar el de fábrica, lo que cortó un corte que no se anota), el tope opcional
 configuración y el estado viejo que recibe la tabla. Suma un caso por hallazgo de la revisión de dev.4: la duración
 medida con un reloj monótono (con un salto de la hora, la muestra no se guarda), la falla que se divide solo por los
 servicios que recorrió y que nunca baja lo que dijeron las aplicadas, el cierre que se vuelve a mirar entre el escaneo y
-el respaldo, y lo que entra en otra ventana en que puede entrar, que no es trabado.
+el respaldo, y lo que entra en otra ventana en que puede entrar, que no es trabado. Y de la revisión de esas
+correcciones: lo que la ordinaria le tapa a la diaria no cuenta para el largo (si la parte en dos, vale el pedazo libre
+más largo), y un día sin ordinaria la diaria cuenta entera.

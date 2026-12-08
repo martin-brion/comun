@@ -385,7 +385,10 @@ pasa `verificar_programa`, quedó como estaba; si imprime otra, no verifica o no
     entra, esos comandos no se corren (un escaneo largo no deja correr un respaldo que ya no entra). Si lo estimado no
     entra entero en ninguna de las ventanas en que puede entrar esa candidata (la ordinaria y, si es de una clase diaria,
     la diaria), frena en **largo de la ventana**, que solo destraba una persona; si entra en otra, espera esa y no es
-    trabada. Con `--presente` no hay ventana, y tampoco esta compuerta.
+    trabada. De la diaria cuenta lo que la candidata puede usar de verdad: sin lo que le tapa la ordinaria (que tiene
+    prioridad) los días que hay las dos; si la ordinaria la parte en dos, el pedazo libre más largo, no la suma. Entre
+    los días vale el mayor: un día sin ordinaria, la diaria cuenta entera. Con `--presente` no hay ventana, y tampoco
+    esta compuerta.
 
 El tipo `reinicio` cambia 5 a 7 por **arranque medible**: la foto dice cuándo arrancó el servidor. El tipo `programa`
 cambia 5 a 7 por **vuelta atrás**: la versión de hoy y la propuesta tienen forma de versión (§3). Ninguno de los dos
