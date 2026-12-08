@@ -256,3 +256,10 @@ origen cambiado.
 cubren 0.6.0-dev.2, un caso por regla: la deriva, su pase y el resellado tras aplicar, volver y resolver un corte, cuándo se
 mira y lo que el ejecutor deja escalado; la lectura de un equipo, bien y fuera de forma, y cada uno de sus incidentes; un
 programa de punta a punta, con su vuelta atrás, sus fallas y cada corte.
+`RevisionDev2` (en `test_programas.py`, `test_cobertura.py`, `test_equipos.py` y `test_sello.py`) tiene un caso por cada
+hallazgo de la revisión independiente de 0.6.0-dev.2, con su número: la comparación de versiones de paquete de Debian (sin
+retrocesos ni preliminares), el sello suspendido solo en lo que el intento tocó, el nombre de aviso de un identificador
+saneado, el lector de Windows ante una búsqueda incompleta (una prueba de texto: no se puede probar acá contra Windows
+Update), el cierre de una apertura cuyo primer aviso salía, el contenedor detenido que no se sella, la fecha fuera de
+rango que no corta la corrida, la validación del movimiento y la decisión del sello en una sola transacción (con el
+ejecutor en otro hilo) y el plazo vencido que se cierra si cambia el origen.
