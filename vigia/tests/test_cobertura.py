@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from vigia import analisis, config, corrida, escaner, estado, fuentes
+from vigia.ejecutor import _diaria as ejecutor_diaria
 
 import datos
 from datos import AHORA, H, H2, H3, H4, Red, tag
@@ -275,6 +276,96 @@ class VentanaDiaria(Cobertura):
         acta = self.aplicar(cfg=cfg)
         (paso,) = acta["pasos"]
         self.assertEqual((acta["ventana"], paso["pieza"], paso["resultado"]), ("urgencia", "sistema", "aplicada"))
+
+
+class ClaseSistema(Cobertura):
+    """0.6.0-dev.3: la clase opcional `sistema` lleva el reinicio pedido a la ventana que la instancia elija, sin mover
+    las imágenes."""
+
+    URGENTE = {"desde": "07:00", "hasta": "09:00"}
+
+    def setUp(self):
+        super().setUp()
+        estado.estrenar(self.db(), "reinicio", "antes", AHORA)
+        self.s.pide_reinicio = True
+        self.ahora = AHORA + 2 * DIA                                 # domingo 08:00
+
+    def cfg_sistema(self, **clase):
+        extra = {"clases": {"sistema": clase}} if clase else {}
+        return self.config(componentes={PG: {"nivel": "patch", "playbook": "imagen"},
+                                        "sistema": {"nivel": "patch", "playbook": "reinicio"}},
+                           playbooks=["imagen", "reinicio"], acciones={"principal": REINICIO},
+                           ventana_urgente=self.URGENTE, escaner={"comando": ["e"]}, **extra)
+
+    def cargar(self, **clase):
+        """La configuración cruda de esa clase, pasada por la validación."""
+        return config.validar(datos.config(
+            self.tmp.name, componentes={"sistema": {"nivel": "patch", "playbook": "reinicio"}},
+            playbooks=["reinicio"], acciones={"principal": REINICIO}, ventana_urgente=self.URGENTE,
+            **({"clases": {"sistema": clase}} if clase else {})))
+
+    def plazo(self, cfg):
+        c = self.pieza(self.correr(lambda *a: {}, cfg=cfg), "sistema")["candidata"]
+        return c["plazo"]
+
+    def test_con_la_clase_ordinaria_el_reinicio_no_entra_en_la_diaria(self):
+        cfg = self.cfg_sistema(plazo_h=240, ventana="ordinaria")
+        acta = self.aplicar(cfg=cfg)
+        self.assertEqual((acta["motivo"], acta["pasos"]), ("ventana de urgencia: no hay nada urgente", []))
+        self.assertTrue(self.s.pide_reinicio)
+
+    def test_con_la_clase_ordinaria_el_reinicio_entra_en_la_ordinaria(self):
+        pasos = self.aplicar(presente=True, cfg=self.cfg_sistema(plazo_h=240, ventana="ordinaria"))["pasos"]
+        self.assertEqual([(p["resultado"]) for p in pasos if p["pieza"] == "sistema"], ["aplicada"])
+
+    def test_con_la_clase_diaria_el_reinicio_entra_en_la_diaria(self):
+        acta = self.aplicar(cfg=self.cfg_sistema(plazo_h=96, ventana="diaria"))
+        (paso,) = acta["pasos"]
+        self.assertEqual((acta["ventana"], paso["pieza"], paso["resultado"]), ("urgencia", "sistema", "aplicada"))
+
+    def test_la_candidata_toma_el_plazo_y_la_clase_declarados(self):
+        self.assertEqual(self.plazo(self.cfg_sistema(plazo_h=240, ventana="ordinaria")),
+                         {"clase": "sistema", "vence": "2027-01-25T08:00:00Z"})
+
+    def test_sin_la_clase_todo_queda_como_en_dev_2(self):
+        cfg = self.cfg_sistema()
+        self.assertNotIn("sistema", cfg["clases"])
+        self.assertEqual(self.plazo(cfg)["clase"], "alta_interna")
+        (paso,) = self.aplicar(cfg=cfg)["pasos"]
+        self.assertEqual((paso["pieza"], paso["resultado"]), ("sistema", "aplicada"))
+
+    def test_una_imagen_alta_interna_sigue_entrando_en_la_diaria(self):
+        cfg = self.cfg_sistema(plazo_h=240, ventana="ordinaria")
+        estado.estrenar(self.db(), "imagen", "antes", AHORA)
+        self.s.pide_reinicio = False
+        e = Escaner(informe((ALTA, "HIGH")), {REF16: informe()})
+        acta = self.aplicar(cfg=cfg, escanear=e)
+        (paso,) = acta["pasos"]
+        self.assertEqual((acta["ventana"], paso["pieza"], paso["resultado"]), ("urgencia", PG, "aplicada"))
+
+    def test_ninguna_otra_pieza_toma_la_clase_sistema(self):
+        cfg = self.cargar(plazo_h=240, ventana="ordinaria")
+        imagen = {"pieza": PG, "expuesto": False}
+        self.assertEqual(analisis.plazo(cfg, imagen, {"altas": 1}, AHORA, "sistema")["clase"], "alta_interna")
+        imagen["plazo"] = {"clase": "sistema"}
+        imagen["compuerta_version"] = "pasaría"
+        self.assertFalse(ejecutor_diaria(cfg, imagen))
+
+    def test_una_clase_mal_formada_no_carga(self):
+        for clase in ({"ventana": "ordinaria"}, {"plazo_h": 240}, {"plazo_h": 0, "ventana": "ordinaria"},
+                      {"plazo_h": 240, "ventana": "semanal"}, {"plazo_h": 240, "ventana": "diaria", "maduracion_h": 24},
+                      {"plazo_h": 240, "ventana": "diaria", "sorpresa": 1}):
+            with self.assertRaises(config.ConfigError, msg=clase):
+                self.cargar(**clase)
+        cfg = self.cargar(plazo_h=240, ventana="ordinaria", maduracion_h=0)
+        self.assertEqual(cfg["clases"]["sistema"], {"plazo_h": 240, "maduracion_h": 0, "ventana": "ordinaria"})
+
+    def test_una_clase_incumplible_se_mide_como_las_demas(self):
+        cfg = self.cargar(plazo_h=100, ventana="ordinaria")
+        cfg["ventana"] = {"dias": [1], "desde": "02:00", "hasta": "05:00"}
+        self.assertEqual([f for f in config.incumplibles(cfg) if f[0] == "sistema"], [("sistema", 168, 100)])
+        cfg = self.cargar(plazo_h=100, ventana="diaria")
+        self.assertEqual([f for f in config.incumplibles(cfg) if f[0] == "sistema"], [])
 
 
 class Incumplibles(Cobertura):

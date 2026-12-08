@@ -1,6 +1,6 @@
 # Contrato de vigia
 
-Versión del contrato: 0.6.0-dev.2. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
+Versión del contrato: 0.6.0-dev.3. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
 
 ## 1. Reglas que no se negocian
 
@@ -96,7 +96,7 @@ o `desconocido`. Los paquetes los instala la rutina desatendida de la distribuci
 reinicio que esa rutina pide (`/var/run/reboot-required`, o un kernel más nuevo instalado sin usar). Su candidata propone
 el kernel más nuevo, o `<kernel> reiniciado`; no tiene maduración (lo instalado ya está instalado) y toma la clase
 `alta_interna`, o `alta_expuesta` si se declara `expuesto`: con `ventana_urgente`, el reinicio pedido entra la madrugada
-siguiente. Su nivel y su tipo de acción salen del componente `sistema` de la configuración.
+siguiente. Si la instancia declara la clase `sistema` (§3), el reinicio toma su plazo y su ventana. Su nivel y su tipo de acción salen del componente `sistema` de la configuración.
 
 **Un programa** (0.6.0) es lo que corre fuera de los contenedores y de los paquetes que instala la rutina desatendida: el
 escáner, la herramienta de respaldo, el motor de contenedores. Se declara en `programas` y es una pieza más de su
@@ -152,13 +152,20 @@ Son los valores de fábrica de la clave `clases`. `diaria` es `ventana_urgente`;
 ordinaria. `plazos_h` (el plazo de cada clase) y `maduracion_dias` (la maduración de `ordinario`) siguen valiendo; si una
 de ellas y `clases` dicen distinto sobre lo mismo, la configuración no carga.
 
+- **La clase `sistema`** (0.6.0-dev.3) es opcional, y declarada va entera: `plazo_h` y `ventana` (`ordinaria` o `diaria`).
+  No tiene maduración: si viene `maduracion_h`, solo vale 0. La usa únicamente la candidata de reinicio de la pieza
+  `sistema`, para su plazo y su ventana: ninguna otra pieza la toma, tampoco por el escaneo, y las imágenes no cambian. Con
+  ventana `ordinaria`, el reinicio pedido se acumula hasta la ventana ordinaria y no entra en la diaria. Sin declararla, el
+  reinicio toma `alta_interna` (o `alta_expuesta`) como antes. `plazos_h` no la nombra. Una clase mal formada, o con un
+  valor que no es de la lista, no carga; una incumplible se mide como las demás (abajo).
+
 - **Escaneo de la propuesta desconocido** (no se pudo, se acabó el tope, una hoja sin escáner propio): vale la clase de lo
   que corre, que es el plazo más corto, pero la candidata no toma la maduración de su clase: sin prueba de arreglo nada
   se apura. Lo mismo en una imagen propia: su propuesta es la base, que sola no tiene las fallas de sus dependencias.
 - **La maduración** de una candidata con el arreglo comprobado es la de su clase (`madura`, `compuerta_version`). Si así
   pasaría antes de cumplir la ordinaria, queda `anticipada`: antes de aplicarla, el escáner vuelve a mirar la propuesta
   (§6, compuerta 10) y cada aplicación así deja una noticia. Con maduración cero no hace falta la fecha de publicación.
-- **La ventana:** en la diaria entran solo las candidatas de una clase `diaria` que ya pasarían; en la ordinaria, todas.
+- **La ventana:** en la diaria entran solo las candidatas de una clase `diaria` (la de `sistema`, solo la del reinicio) que ya pasarían; en la ordinaria, todas.
 - **Una configuración que no puede cumplir sus plazos lo avisa:** para cada clase, la maduración más el período de su
   ventana (la mayor distancia entre dos días de esa ventana) tiene que caber en el plazo. Si no, se abre
   `plazos-incumplibles` con las clases que fallan, y la configuración igual carga: dejar de vigilar sería peor. Una

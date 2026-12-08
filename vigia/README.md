@@ -198,6 +198,7 @@ ejemplo, el mismo ssh con `trivy image --quiet --format json`). Sin él, su esc�
 | `componentes` | Por pieza (`registro/repositorio`): `nivel` (`nunca`, `patch`, `minor`), `expuesto`, `linea`, `base`, `playbook`, `nota`, `rama`, `soporte_hasta` y `sello` (CONTRATO §10). |
 | `por_defecto` | Lo que vale para una pieza sin declarar. De fábrica: `nivel: nunca`, sin tipo de acción. |
 | `clases` | Por clase (`kev_expuesto`, `alta_expuesta`, `alta_interna`, `ordinario`): `plazo_h`, `maduracion_h` y `ventana` (`diaria` u `ordinaria`). De fábrica: 24/0/diaria, 72/24/diaria, 168/72/diaria y 720/168/ordinaria (CONTRATO §3). |
+| `clases.sistema` | Opcional (0.6.0-dev.3): `plazo_h` y `ventana` para el reinicio que pide el sistema, sin mover las imágenes. Con `ordinaria`, el reinicio espera la ventana ordinaria; sin declararla, toma `alta_interna` (CONTRATO §3). Solo la usa la pieza `sistema`. |
 | `maduracion_dias`, `plazos_h` | Las claves de antes: la maduración de `ordinario`, en días, y el plazo de cada clase. Siguen valiendo; si dicen distinto que `clases`, no carga. |
 | `aviso_soporte_dias` | Cuántos días antes del `soporte_hasta` de una rama se pide decidir. De fábrica, 90. |
 | `fuentes` | `docker_hub`, `kev`, la lista de `registros` OCI aprobados y `destinos`: los servidores adonde puede mandar un registro aprobado (su ficha de acceso, el almacén de sus capas). Un registro fuera de la lista no se consulta; una redirección o una ficha fuera de `destinos`, tampoco. |
@@ -244,7 +245,7 @@ restauración de esa copia exacta, copia fallida, restauración fallida y cortes
 hallazgo de la revisión independiente): contenedor desde un ID, proyecto de compose, aviso de cierre y noticias, estreno
 pendiente y candidata trabada, urgencia (aplica sin madurar solo con el arreglo comprobado), reinicio (bien, sin volver,
 sin reiniciar, después de una falla, cortando al propio vigía), servidor sin medir, pausa de más, latido y salud,
-parches del sistema, censo de máquinas y repositorios. `tests/test_cobertura.py` cubre lo de 0.6.0, un caso por regla:
+parches del sistema, censo de máquinas y repositorios. `tests/test_cobertura.py` cubre lo de 0.6.0 (y la clase `sistema` de dev.3), un caso por regla:
 la candidata nueva que no hereda el atraso, la clase por lo que arregla la propuesta, el escaneo guardado un día y dentro
 del tope, las clases y sus claves viejas, la ventana diaria con el arreglo comprobado, los plazos incumplibles, la
 versión rearmada, la rama de soporte y la hoja con su escáner.
