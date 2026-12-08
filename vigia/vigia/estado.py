@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS escaneos (huella TEXT PRIMARY KEY, ts INTEGER NOT NUL
 """
 ESCANEO_S = 24 * 3600              # un escaneo de una huella vale un día: después se vuelve a mirar
 # Columnas que se sumaron después: un estado de una versión anterior se completa al abrirlo, sin perder nada.
-_AGREGADAS = {"incidentes": (("tipo", "TEXT NOT NULL DEFAULT 'incidente'"), ("cierre_avisado", "INTEGER"))}
+# `apertura` cuenta las veces que un incidente se abrió de nuevo: un aviso confirma exactamente la apertura que mandó.
+_AGREGADAS = {"incidentes": (("tipo", "TEXT NOT NULL DEFAULT 'incidente'"), ("cierre_avisado", "INTEGER"),
+                             ("apertura", "INTEGER NOT NULL DEFAULT 0"))}
 
 
 def abrir(directorio):
@@ -215,7 +217,7 @@ def incidente(db, identificador, clase, texto, ahora):
             db.execute("INSERT INTO incidentes (id, clase, texto, abierto) VALUES (?,?,?,?)", (identificador, clase, texto, ahora))
         elif f["cerrado"] is not None:
             db.execute("UPDATE incidentes SET clase = ?, texto = ?, abierto = ?, cerrado = NULL, avisado = NULL, "
-                       "cierre_avisado = NULL WHERE id = ?",
+                       "cierre_avisado = NULL, apertura = apertura + 1 WHERE id = ?",
                        (clase, texto, ahora, identificador))
 
 
@@ -258,11 +260,13 @@ def por_avisar(db, ahora, cada_s=86400):
     return filas
 
 
-def avisado(db, identificador, ahora, cierre=False):
-    """Anota que el aviso (o el de su cierre) salió. Se llama recién cuando el canal lo aceptó: si no, se reintenta."""
+def avisado(db, identificador, ahora, cierre=False, *, apertura):
+    """Anota que el aviso (o el de su cierre) salió. Se llama recién cuando el canal lo aceptó: si no, se reintenta.
+    Confirma solo la apertura que se mandó: si mientras salía otro proceso cerró y volvió a abrir el incidente, la
+    apertura nueva conserva su aviso pendiente."""
     with db:
-        db.execute(f"UPDATE incidentes SET {'cierre_avisado' if cierre else 'avisado'} = ? WHERE id = ?",
-                   (ahora, identificador))
+        db.execute(f"UPDATE incidentes SET {'cierre_avisado' if cierre else 'avisado'} = ? WHERE id = ? AND apertura = ?",
+                   (ahora, identificador, apertura))
 
 
 def por_avisar_cierre(db, ahora):
@@ -350,7 +354,7 @@ def escalar(db, candidata_id, servidor, incidente, clase, texto, ahora):
             db.execute("INSERT INTO incidentes (id, clase, texto, abierto) VALUES (?,?,?,?)", (incidente, clase, texto, ahora))
         elif f["cerrado"] is not None:
             db.execute("UPDATE incidentes SET clase = ?, texto = ?, abierto = ?, cerrado = NULL, avisado = NULL, "
-                       "cierre_avisado = NULL WHERE id = ?", (clase, texto, ahora, incidente))
+                       "cierre_avisado = NULL, apertura = apertura + 1 WHERE id = ?", (clase, texto, ahora, incidente))
         db.execute("INSERT OR IGNORE INTO marcas (clave, desde) VALUES (?,?)", (f"bloqueo:{servidor}:{incidente}", ahora))
 
 

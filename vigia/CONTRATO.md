@@ -323,7 +323,9 @@ el vigía actualiza.
 
 Un aviso por incidente, un recordatorio por día mientras siga abierto y uno cuando se cierra. Nunca un aviso de éxito,
 salvo la noticia de una aplicación por urgencia. Un aviso cuenta como dado recién cuando el comando de aviso sale con
-cero; si no, se reintenta en la pasada siguiente. Lo que no se pudo medir no abre ni cierra un incidente.
+cero; si no, se reintenta en la pasada siguiente. Y cuenta solo para la apertura que se mandó: si mientras sale otro
+proceso cierra el incidente y lo vuelve a abrir, la apertura nueva conserva su aviso pendiente, y después el de su cierre.
+Lo que no se pudo medir no abre ni cierra un incidente.
 
 | Incidente | Se abre | Se cierra |
 |---|---|---|

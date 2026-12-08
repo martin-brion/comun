@@ -106,7 +106,9 @@ Cuatro tipos de acción (`playbook`):
   corta: la instancia corre una pasada de `aplicar` al arrancar y esa pasada lo resuelve midiendo.
 
 **El aviso.** Cada incidente deja un archivo y, si la instancia definió `aviso`, se lo pasa a ese comando. Una instancia
-avisa por chat y otra por mail: el vigía no sabe cuál, y el canal no puede depender de lo que el vigía actualiza.
+avisa por chat y otra por mail: el vigía no sabe cuál, y el canal no puede depender de lo que el vigía actualiza. Un aviso
+cuenta como dado solo para la apertura que salió: si el incidente se cierra y se vuelve a abrir mientras sale, la
+reapertura se avisa igual.
 
 **Dos capas de respaldo.** `respaldo_vigente` mira el respaldo general (la copia de la máquina o del servidor entero): es
 la condición para empezar. La copia del tipo `datos` es la vuelta atrás de un solo servicio. El vigía no sabe qué

@@ -84,7 +84,7 @@ def _avisar(cfg, db, ahora, correr=_avisador):
         informe._escribir(ruta, f"Vigía de parches · {titulo}\n\n{i['texto']}\n")
         rutas.append(ruta)
         if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
-            estado.avisado(db, i["id"], ahora)
+            estado.avisado(db, i["id"], ahora, apertura=i["apertura"])
     for i in estado.por_avisar_cierre(db, ahora):
         os.makedirs(carpeta, exist_ok=True)
         try:
@@ -96,7 +96,7 @@ def _avisar(cfg, db, ahora, correr=_avisador):
                                 f"{informe._cuando(i['cerrado'])}. Era:\n\n{i['texto']}\n")
         rutas.append(ruta)
         if not cfg["aviso"] or correr(list(cfg["aviso"]) + [ruta], 120) == 0:
-            estado.avisado(db, i["id"], ahora, cierre=True)
+            estado.avisado(db, i["id"], ahora, cierre=True, apertura=i["apertura"])
     return rutas
 
 

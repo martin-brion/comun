@@ -490,6 +490,52 @@ class Revision060(Unico):
         acta = self.aplicar(presente=True, cfg=self.propia("0.6"), s=s)
         self.assertEqual((acta["pasos"][0]["resultado"], s.servicios["bot"]), ("aplicada", H2))
 
+    # 2
+    SOPORTE = f"soporte-principal-{APP}"
+
+    def reabrir_mientras_sale(self, cfg, textos, ahora):
+        """Un comando de aviso de mentira: anota lo que salió y, durante el primer envío, otro proceso (la corrida, con su
+        propia conexión) cierra el incidente y lo vuelve a abrir con otro texto."""
+        enviados = []
+
+        def avisar(argv, tope):
+            with open(argv[-1], encoding="utf-8") as f:
+                enviados.append((os.path.basename(argv[-1]), f.read()))
+            if len(enviados) == 1:
+                otra = estado.abrir(cfg["estado_dir"])
+                try:
+                    estado.cerrar_incidente(otra, self.SOPORTE, ahora)
+                    estado.incidente(otra, self.SOPORTE, "fin de soporte", textos.pop(0), ahora)
+                finally:
+                    otra.close()
+            return 0
+        return avisar, enviados
+
+    def test_2_una_reapertura_durante_otro_aviso_conserva_su_aviso(self):
+        cfg = self.config(aviso=["accion", "avisar"])
+        db = self.db()
+        estado.incidente(db, self.SOPORTE, "fin de soporte", "soporte hasta el 2027-03-01", AHORA)
+        avisar, enviados = self.reabrir_mientras_sale(cfg, ["soporte hasta el 2027-02-01"], AHORA + 1)
+        corrida.avisar(cfg, db, AHORA, avisar)
+        corrida.avisar(cfg, db, AHORA + 60, avisar)
+        self.assertEqual([t.rsplit("\n\n", 1)[1] for _, t in enviados],
+                         ["soporte hasta el 2027-03-01\n", "soporte hasta el 2027-02-01\n"])
+
+    def test_2_una_reapertura_durante_el_aviso_de_un_cierre_avisa_su_propio_cierre(self):
+        cfg = self.config(aviso=["accion", "avisar"])
+        db = self.db()
+        estado.incidente(db, self.SOPORTE, "fin de soporte", "soporte hasta el 2027-03-01", AHORA)
+        corrida.avisar(cfg, db, AHORA, lambda a, t: 0)
+        estado.cerrar_incidente(db, self.SOPORTE, AHORA + 60)
+        avisar, enviados = self.reabrir_mientras_sale(cfg, ["soporte hasta el 2027-02-01"], AHORA + 61)
+        corrida.avisar(cfg, db, AHORA + 120, avisar)                 # sale el cierre; mientras, se reabre
+        corrida.avisar(cfg, db, AHORA + 180, avisar)                 # la apertura nueva
+        estado.cerrar_incidente(db, self.SOPORTE, AHORA + 240)
+        corrida.avisar(cfg, db, AHORA + 300, avisar)
+        cierres = [t for a, t in enviados if a.endswith(".cerrado.txt")]
+        self.assertEqual(len(cierres), 2)
+        self.assertIn("soporte hasta el 2027-02-01", cierres[-1])
+
 
 if __name__ == "__main__":
     unittest.main()
