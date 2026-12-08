@@ -15,6 +15,7 @@ CLASES = {"kev_expuesto": {"plazo_h": 24, "maduracion_h": 0, "ventana": "diaria"
           "ordinario": {"plazo_h": 720, "maduracion_h": 168, "ventana": "ordinaria"}}
 PLAZOS_H = {k: v["plazo_h"] for k, v in CLASES.items()}
 _CLASE = {"plazo_h", "maduracion_h", "ventana"}
+SISTEMA = "sistema"      # la clase opcional del reinicio de la pieza `sistema` (0.6.0-dev.3); las imágenes no la toman
 AVISO_SOPORTE_DIAS = 90
 POR_DEFECTO = {"nivel": "nunca", "expuesto": False}
 _NOMBRE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -170,10 +171,10 @@ def _clases(crudo):
     de `ordinario`) siguen valiendo; si una de ellas y `clases` dicen distinto sobre lo mismo, no carga: no se adivina
     cuál vale."""
     dadas = crudo.get("clases", {})
-    if (not isinstance(dadas, dict) or set(dadas) - set(CLASES)
+    if (not isinstance(dadas, dict) or set(dadas) - set(CLASES) - {SISTEMA}
             or not all(isinstance(c, dict) and not set(c) - _CLASE for c in dadas.values())):
-        raise ConfigError("clases: kev_expuesto, alta_expuesta, alta_interna u ordinario, cada una con plazo_h, "
-                          "maduracion_h o ventana")
+        raise ConfigError("clases: kev_expuesto, alta_expuesta, alta_interna, ordinario o sistema, cada una con "
+                          "plazo_h, maduracion_h o ventana")
     plazos = crudo.get("plazos_h", {})
     if not isinstance(plazos, dict) or set(plazos) - set(CLASES):
         raise ConfigError("plazos_h inválido")
@@ -199,6 +200,19 @@ def _clases(crudo):
                 raise ConfigError(f"clases.{nombre}.{clave} dice distinto que "
                                   + ("plazos_h" if clave == "plazo_h" else "maduracion_dias"))
         clases[nombre] = c
+    if SISTEMA in dadas:
+        # La clase del reinicio que pide el sistema (0.6.0-dev.3): opcional, y declarada va entera. No tiene maduración:
+        # lo instalado ya está instalado.
+        c = dadas[SISTEMA]
+        if set(c) - {"plazo_h", "ventana", "maduracion_h"} or not {"plazo_h", "ventana"} <= set(c):
+            raise ConfigError("clases.sistema: plazo_h y ventana («diaria» u «ordinaria»); maduracion_h solo vale 0")
+        if type(c["plazo_h"]) is not int or c["plazo_h"] <= 0:
+            raise ConfigError("clases.sistema: el plazo es un entero de horas mayor que cero")
+        if c["ventana"] not in ("diaria", "ordinaria"):
+            raise ConfigError("clases.sistema: la ventana es «diaria» u «ordinaria»")
+        if "maduracion_h" in c and (type(c["maduracion_h"]) is not int or c["maduracion_h"] != 0):
+            raise ConfigError("clases.sistema: el reinicio no madura; maduracion_h solo vale 0")
+        clases[SISTEMA] = {"plazo_h": c["plazo_h"], "maduracion_h": 0, "ventana": c["ventana"]}
     return clases
 
 

@@ -488,6 +488,10 @@ def madurar(cfg, candidata, clase_, ahora):
 
 def plazo(cfg, candidata, vulnerabilidades, detectada, clase_=None):
     """Hasta cuándo debería estar aplicada, contando desde que se detectó. Sin clase dada, la de lo que corre."""
+    if candidata.get("pieza") == SISTEMA and "sistema" in cfg["clases"]:
+        clase_ = "sistema"                          # el reinicio, si la instancia declaró su clase
+    elif clase_ == "sistema":
+        clase_ = None                               # ninguna otra pieza toma la clase del reinicio, tampoco por el escaneo
     clase_ = clase_ or clase_de_lo_que_corre(candidata, vulnerabilidades)
     horas = cfg["clases"][clase_]["plazo_h"]
     return {"clase": clase_, "vence": _iso(datetime.fromtimestamp(detectada, timezone.utc) + timedelta(hours=horas))}

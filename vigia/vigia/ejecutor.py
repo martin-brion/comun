@@ -123,6 +123,8 @@ def _lista(ids, tope=10):
 def _diaria(cfg, candidata):
     """¿Entra en la ventana diaria? Solo una candidata de una clase diaria que ya pasaría la compuerta de versión."""
     clase = (candidata.get("plazo") or {}).get("clase")
+    if clase == "sistema" and candidata.get("pieza") != "sistema":
+        return False                                # la clase del reinicio es solo de la pieza `sistema`
     return (cfg["ventana_urgente"] is not None and clase in cfg["clases"]
             and cfg["clases"][clase]["ventana"] == "diaria" and candidata["compuerta_version"] == "pasaría")
 

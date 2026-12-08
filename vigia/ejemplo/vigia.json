@@ -84,6 +84,10 @@
       "plazo_h": 720,
       "maduracion_h": 168,
       "ventana": "ordinaria"
+    },
+    "sistema": {
+      "plazo_h": 240,
+      "ventana": "ordinaria"
     }
   },
   "aviso_soporte_dias": 90,
