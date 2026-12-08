@@ -325,9 +325,10 @@ def _clasificar(cfg, db, piezas, comando, kev, ahora, restante, escanear):
         else:
             evaluar = lambda c: analisis.clase(c, v, escaneos.get(c.get("referencia")))
         urgente = p.get("candidata_urgente")
-        if urgente and _urgencia(p) and kev["estado"] == "ok" and evaluar(urgente)[0] == "kev_expuesto":
+        clase_u, arreglo_u = evaluar(urgente) if urgente else (None, None)
+        if urgente and _urgencia(p) and kev["estado"] == "ok" and clase_u == "kev_expuesto" and arreglo_u:
             # Con una falla explotada se propone la más nueva del paso, no la madura, si el escáner comprueba que ya no
-            # la tiene.
+            # la tiene. Con su escaneo desconocido su clase es la de lo que corre, sin prueba: no desplaza a la madura.
             p["candidata"] = urgente
         rearmada = p.get("rearmada")
         if rearmada:

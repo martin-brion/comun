@@ -577,6 +577,25 @@ class Revision060(Unico):
         corrida.avisar(self.cfg, db, AHORA + 240)
         self.assertFalse(os.path.exists(viejo))
 
+    # 6
+    def test_6_la_mas_nueva_sin_escaneo_no_desplaza_a_la_madura_que_ya_arregla_el_kev(self):
+        ref17 = f"{PG}:16.17@{H3}"
+        self.red.hub("library/postgres", [tag("16.17", RECIENTE, H3), tag("16.16", VIEJA, H2), tag("16.15", VIEJA, H)])
+        self.red.respuestas[fuentes.KEV] = (200, {}, json.dumps({"vulnerabilities": [{"cveID": KEV}]}).encode())
+        self.cfg = self.config(componentes={PG: {"nivel": "patch", "playbook": "imagen", "expuesto": True}},
+                               escaner={"comando": ["e"]})
+        e = Escaner(informe((KEV, "CRITICAL")), {REF16: informe()})      # la 16.17 no da resultado
+
+        def candidata(ahora):
+            r = corrida.correr(self.cfg, ahora, tomar=self.s.tomar, pedir=self.red, escanear=e)
+            return next(p for p in r["servidores"][0]["piezas"] if p["pieza"] == PG)["candidata"]
+        c = candidata(AHORA)
+        self.assertEqual((c["propuesta"], c.get("urgencia"), c["compuerta_version"]), ("16.16", [KEV], "pasaría"))
+        # Con el arreglo probado, la más nueva sí se promueve.
+        e.propuestas[ref17] = informe()
+        c = candidata(AHORA + 60)
+        self.assertEqual((c["propuesta"], c.get("urgencia")), ("16.17", [KEV]))
+
 
 if __name__ == "__main__":
     unittest.main()
