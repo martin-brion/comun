@@ -208,7 +208,7 @@ ejemplo, el mismo ssh con `trivy image --quiet --format json`). Sin él, su esc�
 | `ventana` | `{dias, desde, hasta}`: días 0 (lunes) a 6 y un tramo del mismo día, en la hora del servidor. Sin ventana no aplica solo. |
 | `playbooks` | Tipos de acción habilitados. De fábrica, ninguno. |
 | `acciones` | Por servidor: las acciones con nombre, cada una un comando en lista con sus huecos. |
-| `duracion_s` | Por tipo de acción, cuántos segundos se estima que tarda un intento cuando todavía no hubo ninguno de ese tipo en ese servidor: por servicio en `imagen`, `datos` y `propia`; entero en `reinicio` y `programa`. De fábrica: 1200, 1800, 3600, 1800 y 900. Con intentos anteriores vale lo que tardó el más lento de los últimos tres, más la mitad (al menos cinco minutos). Lo que no termina antes del cierre de la ventana no se empieza (CONTRATO §6). |
+| `duracion_s` | Por tipo de acción, cuántos segundos se estima que tarda un intento cuando todavía no hubo ninguno de ese tipo en ese servidor: por servicio en `imagen`, `datos` y `propia`; entero en `reinicio` y `programa`. De fábrica: 1200, 1800, 3600, 1800 y 900. Con intentos aplicados antes vale lo que tardó el más lento de los últimos tres, más la mitad (al menos cinco minutos); una falla reciente solo puede subir esa cuenta. Lo que no termina antes del cierre de la ventana no se empieza (CONTRATO §6). |
 | `max_por_ventana` | Opcional: cuántas candidatas se aplican como mucho en una ventana, sin contar el reinicio. Sin declararlo no hay tope por cantidad: lo que limita es el cierre de la ventana. |
 | `espera_salud_s` | Cuánto se espera a que un servicio quede sano con la imagen nueva. De fábrica, 180. |
 | `aviso` | Comando (lista) que recibe la ruta del archivo de un aviso. El canal no puede depender de lo que el vigía actualiza. |
@@ -289,4 +289,7 @@ que entra después, el reinicio que también tiene que entrar, `--presente` sin 
 trabada) y lo que no entra en ninguna ventana (sí, a la segunda), el salto de la hora del servidor, la estimación sin
 antecedentes (de fábrica, por tipo y por servicio) y con ellos (el más lento de los últimos tres, la falla que deja
 contar el de fábrica, lo que cortó un corte que no se anota), el tope opcional, el reinicio fuera del tope, la
-configuración y el estado viejo que recibe la tabla.
+configuración y el estado viejo que recibe la tabla. Suma un caso por hallazgo de la revisión de dev.4: la duración
+medida con un reloj monótono (con un salto de la hora, la muestra no se guarda), la falla que se divide solo por los
+servicios que recorrió y que nunca baja lo que dijeron las aplicadas, el cierre que se vuelve a mirar entre el escaneo y
+el respaldo, y lo que entra en otra ventana en que puede entrar, que no es trabado.

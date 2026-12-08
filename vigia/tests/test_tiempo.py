@@ -7,12 +7,12 @@ import sqlite3
 import time
 import unittest
 
-from vigia import config, ejecutor, estado
+from vigia import config, ejecutor, estado, fuentes
 
 import datos
 from datos import AHORA, H, H2, H3, H4, tag
 from test_ejecutor import Corte
-from test_unico import DIA, PG, REINICIO, VIEJA, Maquina, Unico
+from test_unico import DIA, KEV, PG, RECIENTE, REINICIO, VIEJA, Maquina, Unico
 
 WEB = "docker.io/ejemplo/web"
 UNO = "docker.io/ejemplo/uno"
@@ -48,6 +48,19 @@ class Tiempo(Unico):
         estado.estrenar(self.db(), "reinicio", "antes", AHORA)
         return self.config(componentes={"sistema": SISTEMA, **(componentes or {})}, playbooks=["imagen", "reinicio"],
                            acciones={"principal": REINICIO}, **cambios)
+
+    def lento(self, segundos, salto=0):
+        """Cada «aplicar» del servidor tarda `segundos`; en el medio, la hora salta `salto` segundos (el reloj monótono
+        no lo ve). Reemplaza al de una llamada anterior."""
+        vars(self.s).pop("correr", None)
+        correr = self.s.correr
+
+        def corre(argv, tope):
+            if argv[1] == "aplicar":
+                self.ahora += segundos + salto
+                self.saltos += salto
+            return correr(argv, tope)
+        self.s.correr = corre
 
 
 class Cierre(Tiempo):
@@ -107,6 +120,43 @@ class Cierre(Tiempo):
         self.assertEqual(self.s.llamadas, [])
         self.assertEqual(self.aplicar(presente=True, cfg=cfg)["pasos"][0]["resultado"], "aplicada")
         self.assertEqual(self.incidentes(), {})
+
+    def test_lo_que_entra_en_otra_ventana_en_que_puede_entrar_no_es_trabado(self):
+        # Revisión de dev.4, hallazgo 4: un reinicio de una hora no entra en la diaria de media hora, pero sí en la
+        # ordinaria de dos. En la diaria espera; no se declara trabado.
+        cfg = self.con_reinicio(ventana_urgente={"desde": "07:00", "hasta": "07:30"}, duracion_s={"reinicio": 3600})
+        for dia in (1, 2):                               # sábado y domingo a las 07:00
+            self.ahora = AHORA - 60 * MIN + dia * DIA
+            acta = self.aplicar(cfg=cfg)
+            (paso,) = acta["pasos"]
+            self.assertEqual((acta["ventana"], paso["pieza"]), ("urgencia", "sistema"))
+            self.assertEqual(self.frena(paso)[:2], ("cierre de la ventana", False))
+        self.assertNotIn("trabada", self.incidentes().values())
+        self.ahora = AHORA - 30 * MIN + 7 * DIA          # el viernes siguiente a las 07:30: en la ordinaria quedan 90
+        (paso,) = self.aplicar(cfg=cfg)["pasos"]
+        self.assertEqual((paso["pieza"], paso["resultado"]), ("sistema", "aplicada"))
+
+    def test_un_escaneo_largo_no_deja_correr_el_respaldo_de_algo_que_ya_no_entra(self):
+        # Revisión de dev.4, hallazgo 3: un KEV con arreglo, en la diaria del sábado (de 07:00 a 09:00). A las 08:00
+        # entra (estima 20 minutos); volver a escanear la propuesta lleva 45 y ya no: el respaldo no corre.
+        self.red.hub("library/postgres", [tag("16.16", RECIENTE, H2), tag("16.15", VIEJA, H)])
+        self.red.respuestas[fuentes.KEV] = (200, {}, json.dumps({"vulnerabilities": [{"cveID": KEV}]}).encode())
+        cfg = self.config(componentes={PG: {"nivel": "patch", "playbook": "imagen", "expuesto": True}},
+                          escaner={"comando": ["escaner"]}, ventana_urgente={"desde": "07:00", "hasta": "09:00"})
+        self.ahora = AHORA + DIA
+        propuesta, escanear, vistas = f"{PG}:16.16@{H2}", self.escanear(), []
+
+        def lento(comando, ids, cves, tope):
+            if propuesta in ids and propuesta in vistas:
+                self.ahora += 45 * MIN                   # el ejecutor la vuelve a mirar antes de aplicar
+            vistas.extend(ids)
+            return escanear(comando, ids, cves, tope)
+        acta = self.aplicar(cfg=cfg, escanear=lento)
+        (paso,) = acta["pasos"]
+        self.assertEqual(acta["ventana"], "urgencia")
+        self.assertEqual([n for n, _, _ in paso["compuertas"]][-2:], ["arreglo comprobado", "cierre de la ventana"])
+        self.assertEqual([n for n, ok, _ in paso["compuertas"] if not ok], ["cierre de la ventana"])
+        self.assertNotIn("respaldo", self.ordenes())
 
     def test_si_la_hora_del_servidor_salta_en_la_ventana_vale_el_cierre_mas_temprano(self):
         # Ventana de 07:00 a 10:00. A las 08:30 el reloj del servidor salta a las 09:30: a las 08:00 quedan 60 minutos,
@@ -183,6 +233,46 @@ class Estimacion(Tiempo):
         self.assertEqual(self.estima(pieza()), 4500)
         estado.anotar_duracion(db, "principal", "imagen", 1, 60, "hecho", AHORA)
         self.assertEqual(self.estima(pieza()), 4500)                                  # la falla lenta sigue contando
+
+    def test_lo_que_tarda_se_mide_con_un_reloj_que_no_salta(self):
+        # Revisión de dev.4, hallazgo 1: un intento de 10 minutos y, en el medio, la hora vuelve atrás 500 segundos. Con
+        # la hora mediría menos de 2 minutos: esa muestra no se guarda.
+        self.lento(10 * MIN, salto=-500)
+        self.assertEqual(self.aplicar(presente=True)["pasos"][0]["resultado"], "aplicada")
+        self.assertEqual(estado.duraciones(self.db(), "principal", "imagen", 5), [])
+        self.assertEqual(self.estima(pieza()), 1200)                                    # sigue el de fábrica
+        # Sin salto, se guarda lo que midió el reloj monótono.
+        self.red.hub("library/postgres", [tag("16.17", VIEJA, H3), tag("16.16", VIEJA, H2)])
+        self.lento(10 * MIN)
+        self.aplicar(presente=True)
+        (d,) = estado.duraciones(self.db(), "principal", "imagen", 5)
+        self.assertEqual(d["resultado"], "hecho")
+        self.assertTrue(10 * MIN <= d["segundos"] < 11 * MIN, d["segundos"])
+
+    def test_una_falla_se_divide_solo_por_los_servicios_que_recorrio(self):
+        # Revisión de dev.4, hallazgo 2: falla el primero de tres servicios y vuelve atrás; tardó media hora. Esa media
+        # hora es de uno solo: para los tres se estima el triple (más la mitad), no lo mismo.
+        self.s = Maquina({f"web-{x}": f"ejemplo/web:1.2.3@{H3}" for x in "abc"})
+        self.s.falla_verificar = {"web-a", "web-b", "web-c"}           # el primero que se aplique falla
+        self.red.hub("ejemplo/web", [tag("1.2.4", VIEJA, H4), tag("1.2.3", VIEJA, H3)])
+        self.lento(29 * MIN)
+        (paso,) = self.aplicar(presente=True)["pasos"]
+        self.assertEqual(paso["resultado"], "falló; quedó como estaba")
+        (d,) = estado.duraciones(self.db(), "principal", "imagen", 5)
+        self.assertEqual((d["resultado"], d["servicios"]), ("vuelto", 1))
+        self.assertGreaterEqual(d["segundos"], 29 * MIN)
+        base = d["segundos"] * 3
+        self.assertEqual(self.estima(pieza(servicios=3)), base + base // 2)
+
+    def test_una_falla_nunca_baja_lo_que_dijeron_las_aplicadas(self):
+        # Revisión de dev.4, hallazgo 2: una aplicada de 40 minutos y después tres fallas de un minuto. Las fallas no
+        # dicen cuánto tarda una aplicación entera: la estimación sigue en 40 más la mitad.
+        db = self.db()
+        estado.anotar_duracion(db, "principal", "imagen", 1, 40 * MIN, "hecho", AHORA)
+        for _ in range(3):
+            estado.anotar_duracion(db, "principal", "imagen", 1, MIN, "vuelto", AHORA)
+        self.assertEqual(self.estima(pieza()), 60 * MIN)
+        self.assertEqual(self.estima(pieza(servicios=2)), 120 * MIN)
 
     def test_lo_que_interrumpio_un_corte_no_se_anota(self):
         self.s.corte = ("despues", "db")

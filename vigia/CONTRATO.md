@@ -381,9 +381,11 @@ pasa `verificar_programa`, quedó como estaba; si imprime otra, no verifica o no
 11. Respaldo: `respaldo_vigente` salió con cero. Va después de las demás porque es la única que corre un comando del
     servidor; solo la sigue el cierre.
 12. Cierre de la ventana (0.6.0-dev.4): por lo que se estima que tarda, el intento termina antes de que cierre la ventana
-    en que está (su `hasta`). Se mira con la hora de ese momento y también antes de 10 y 11: si ya no entra, esos
-    comandos no se corren. Si lo estimado no entra ni en la ventana entera, frena en **largo de la ventana**, que solo
-    destraba una persona. Con `--presente` no hay ventana, y tampoco esta compuerta.
+    en que está (su `hasta`). Se mira con la hora de ese momento, antes de 10 y otra vez justo antes de 11: si ya no
+    entra, esos comandos no se corren (un escaneo largo no deja correr un respaldo que ya no entra). Si lo estimado no
+    entra entero en ninguna de las ventanas en que puede entrar esa candidata (la ordinaria y, si es de una clase diaria,
+    la diaria), frena en **largo de la ventana**, que solo destraba una persona; si entra en otra, espera esa y no es
+    trabada. Con `--presente` no hay ventana, y tampoco esta compuerta.
 
 El tipo `reinicio` cambia 5 a 7 por **arranque medible**: la foto dice cuándo arrancó el servidor. El tipo `programa`
 cambia 5 a 7 por **vuelta atrás**: la versión de hoy y la propuesta tienen forma de versión (§3). Ninguno de los dos
@@ -396,16 +398,19 @@ instancia lo declara y, para el reinicio, que nada haya fallado antes en la mism
 que cuida que no siga después del cierre es la compuerta 12. Una candidata que no entra queda bloqueada y la pasada sigue
 con las demás: una más corta puede entrar.
 
-- **La estimación.** Lo que tardó el más lento de los últimos tres intentos del mismo tipo en ese servidor, más la mitad y
-  al menos cinco minutos. En `imagen`, `datos` y `propia` se cuenta por servicio y se multiplica por los servicios de la
-  candidata. Sin intentos anteriores, el valor de fábrica del tipo, que la instancia cambia con `duracion_s`: 1200 s
-  `imagen`, 1800 `datos` y 3600 `propia` (por servicio), 1800 `reinicio` y 900 `programa`. Si ninguno de esos intentos
-  llegó a aplicarse, no se sabe cuánto tarda uno entero y el de fábrica cuenta igual. Lo desconocido estima de más,
-  nunca de menos: ante la duda, no se empieza.
+- **La estimación.** Lo que tardó el más lento de los últimos tres intentos aplicados del mismo tipo en ese servidor, más
+  la mitad y al menos cinco minutos. En `imagen`, `datos` y `propia` se cuenta por servicio y se multiplica por los
+  servicios de la candidata. Sin ninguno aplicado, el valor de fábrica del tipo, que la instancia cambia con
+  `duracion_s`: 1200 s `imagen`, 1800 `datos` y 3600 `propia` (por servicio), 1800 `reinicio` y 900 `programa`. Una
+  falla no dice cuánto tarda una aplicación entera: si uno de los últimos tres intentos falló y, contado igual (por
+  servicio recorrido, más la mitad), da más, vale ese; si da menos, no baja nada. Lo desconocido estima de más, nunca de menos: ante la
+  duda, no se empieza.
 - **Lo que se anota.** Lo que tardó un intento, desde que la candidata pasa a `aplicando` hasta que se sabe cómo quedó,
-  solo si el ejecutor lo siguió de punta a punta en una misma pasada. Uno que un corte interrumpió (también el reinicio
-  que corta al propio vigía) no se anota: no se sabe cuánto tardó. Con el reloj hacia atrás, tampoco. Un estado de una
-  versión anterior no tiene nada anotado: estima con los valores de fábrica.
+  solo si el ejecutor lo siguió de punta a punta en una misma pasada, y sobre cuántos servicios llegó a pasar (una falla
+  en el primero de diez cuenta uno). Se mide con un reloj monótono del proceso, que no salta si cambia la hora; si en el
+  medio la hora del servidor y ese reloj difieren en más de un minuto (un salto de la hora o el equipo suspendido), la
+  muestra no se guarda. Uno que un corte interrumpió (también el reinicio que corta al propio vigía) no se anota: no se
+  sabe cuánto tardó. Un estado de una versión anterior no tiene nada anotado: estima con los valores de fábrica.
 - **La hora del cierre.** La del servidor. Si en la ventana la hora del servidor salta, vale el cierre más temprano.
 - **El tope por cantidad.** `max_por_ventana` es opcional: sin declararlo no hay. Declarado, vale como antes para todo
   menos el reinicio, que no cuenta para ningún tope por cantidad. El reinicio sigue yendo último, solo si la pasada salió

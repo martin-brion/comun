@@ -476,17 +476,20 @@ def contar_una_vez(db, fecha, intento, ahora):
 
 
 def anotar_duracion(db, servidor, tipo, servicios, segundos, resultado, ahora):
-    """Lo que tardó un intento que el ejecutor siguió de punta a punta en una misma pasada (CONTRATO §6). Uno que un
-    corte interrumpió no se anota: no se sabe cuánto tardó, y la hora en que se resolvió no lo dice."""
+    """Lo que tardó un intento que el ejecutor siguió de punta a punta en una misma pasada (CONTRATO §6), y sobre
+    cuántos servicios llegó a pasar. Uno que un corte interrumpió no se anota: no se sabe cuánto tardó, y la hora en que
+    se resolvió no lo dice."""
     with _tx(db):
         db.execute("INSERT INTO duraciones (servidor, tipo, servicios, segundos, resultado, ts) VALUES (?,?,?,?,?,?)",
                    (servidor, tipo, servicios, segundos, resultado, ahora))
 
 
-def duraciones(db, servidor, tipo, cuantas):
-    """Las últimas `cuantas` duraciones anotadas de ese tipo de acción en ese servidor, de la más nueva a la más vieja."""
-    return [dict(f) for f in db.execute("SELECT * FROM duraciones WHERE servidor = ? AND tipo = ? ORDER BY n DESC "
-                                        "LIMIT ?", (servidor, tipo, cuantas))]
+def duraciones(db, servidor, tipo, cuantas, resultado=None):
+    """Las últimas `cuantas` duraciones anotadas de ese tipo de acción en ese servidor (con `resultado`, solo las que
+    terminaron así), de la más nueva a la más vieja."""
+    return [dict(f) for f in db.execute("SELECT * FROM duraciones WHERE servidor = ? AND tipo = ? AND "
+                                        "(? IS NULL OR resultado = ?) ORDER BY n DESC LIMIT ?",
+                                        (servidor, tipo, resultado, resultado, cuantas))]
 
 
 def marcar(db, clave, valor):

@@ -95,7 +95,7 @@ class Unico(Base):
         datos.kev(self.red)
         return ejecutor.aplicar(cfg or self.cfg, presente=presente, tomar=s.tomar, pedir=self.red, correr=s.correr,
                                 reloj=self.reloj, dormir=lambda n: setattr(self, "ahora", self.ahora + n),
-                                local=time.gmtime, escanear=escanear or (lambda *a: {}))
+                                local=time.gmtime, escanear=escanear or (lambda *a: {}), monotono=self.monotono)
 
 
 class Proyecto(Unico):
