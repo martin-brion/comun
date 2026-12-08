@@ -200,5 +200,43 @@
       "remoto": "https://forja.ejemplo.test/addons/ejemplo.git",
       "rama": "18.0"
     }
+  ],
+  "chequeos": [
+    {
+      "nombre": "web",
+      "tipo": "https",
+      "url": "https://www.ejemplo.test/salud",
+      "estados": [
+        200
+      ],
+      "contiene": "ok"
+    },
+    {
+      "nombre": "certificado-web",
+      "tipo": "certificado",
+      "host": "www.ejemplo.test",
+      "puerto": 443,
+      "dias_minimos": 21
+    },
+    {
+      "nombre": "dominio",
+      "tipo": "dominio",
+      "url": "https://rdap.ejemplo.test/domain/ejemplo.test",
+      "dias_minimos": 30
+    },
+    {
+      "nombre": "sensor-app",
+      "tipo": "comando",
+      "comando": [
+        "/usr/local/sbin/vigia-sensor",
+        "app"
+      ],
+      "cada_min": 15,
+      "tolerancia_min": 30,
+      "tope_s": 60
+    }
+  ],
+  "latido": [
+    "/usr/local/sbin/vigia-latido"
   ]
 }
