@@ -276,6 +276,26 @@ class Repos(Sello):
 class RevisionDev2(Sello):
     """Un caso por cada hallazgo de la revisión independiente de 0.6.0-dev.2 que toca el sello, con su número."""
 
+    # 2
+    def test_2_se_suspende_solo_el_sello_de_lo_que_el_intento_toco(self):
+        # Dos servicios con la misma imagen: falla db y también su vuelta atrás; el intento nunca llega a db2.
+        self.s = Maquina({"db": f"postgres:16.15@{H}", "db2": f"postgres:16.15@{H}"})
+        self.correr()
+        self.s.falla_verificar = {"db"}
+        self.s.falla_volver = {"db"}
+        self.assertEqual(self.aplicar(presente=True)["pasos"][0]["resultado"], "falló y la vuelta atrás también")
+        roto = next(i for i in self.incidentes() if i.startswith("roto-"))
+        self.assertEqual(self.s.servicios["db2"], f"postgres:16.15@{H}")
+        sellos = estado.sellos(self.db(), "principal")
+        self.assertEqual((sellos[DB]["suspendido"], sellos["pila/db2"]["suspendido"]), (roto, None))
+        # Un cambio ajeno en db2 es una deriva, y resolver lo de db no lo acepta.
+        self.s.servicios["db2"] = f"postgres:16.16@{H3}"
+        self.correr(self.ahora + 60)
+        self.assertEqual(set(self.incidentes()), {roto, "deriva-principal-pila/db2"})
+        self.assertTrue(ejecutor.resuelto(self.cfg, roto, self.ahora + 120))
+        self.correr(self.ahora + 180)
+        self.assertEqual((set(self.incidentes()), self.sellado("pila/db2")), ({"deriva-principal-pila/db2"}, id_de(H)))
+
     # 6
     def detenido(self, nombre="db"):
         """Una foto donde Docker lista el contenedor, pero al inspeccionarlo ya se detuvo."""

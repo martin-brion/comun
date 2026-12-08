@@ -511,7 +511,7 @@ si el ejecutor se movió mientras se lo medía: el que está cambiando algo es e
 | corre otra cosa, y no la cambió el vigía | abre `deriva-<servidor>-<servicio>` o `deriva-repo-<nombre>`: «corre otra cosa que lo sellado, y no la cambió el vigía». El texto dice cómo aceptarlo |
 | no se pudo medir, o el servicio no tiene ningún contenedor en marcha | nada: lo que no se mide no abre ni cierra, y de lo que no corre no se sabe qué correría. Ni se sella ni cierra una deriva; su sello y su deriva quedan como estaban |
 | una aplicación o una vuelta atrás del vigía, ya verificadas (también la que se resuelve tras un corte) | lo que quedó corriendo se sella antes de dar el intento por cerrado |
-| algo que el ejecutor deja roto o a medias (`roto-…`, `ambiguo-…`) | el sello de esos servicios queda suspendido: no es una deriva, lo cambió el vigía. Cuando el incidente se cierra (`resuelto`), lo que corre se sella y deja una noticia |
+| algo que el ejecutor deja roto o a medias (`roto-…`, `ambiguo-…`) | el sello de los servicios que ese intento tocó (los que dejaron en el diario la intención de aplicar, volver, copiar o reponer) queda suspendido: no es una deriva, lo cambió el vigía. Los que el intento no llegó a tocar se siguen mirando. Cuando el incidente se cierra (`resuelto`), lo que corre se sella y deja una noticia |
 | la configuración deja de sellarlo (o deja de declarar el servidor o el repositorio) | se olvida y su deriva se cierra: lo decidió una persona |
 
 **El pase.** `python -m vigia sellar --config … <servidor> <servicio|repo>` (§5) mide en ese momento lo que corre y lo deja

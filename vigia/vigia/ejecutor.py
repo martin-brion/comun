@@ -458,12 +458,22 @@ RESUELTO = (" Cuando esté resuelto, decírselo al vigía: `python -m vigia resu
             "entonces no aplica nada más en ese servidor.")
 
 
+# Los pasos del diario que cambian lo que corre en un servicio. `construir` arma aparte y no lo toca.
+_ESCRITURA = ("aplicar", "volver", "respaldar", "restaurar")
+
+
 def escalar(db, candidata_id, servidor, incidente, clase, texto, ahora):
     """Una candidata que espera a una persona, con su incidente, y el servidor bloqueado hasta que se resuelva: todo en
-    una sola transacción. El sello de los servicios de su intento queda suspendido hasta entonces: lo que corre ahí lo
-    cambió el vigía, y lo deja como lo deje una persona."""
+    una sola transacción. El sello de los servicios que su intento tocó (los que dejaron una intención de escritura en el
+    diario) queda suspendido hasta entonces: lo que corre ahí lo cambió el vigía, y lo deja como lo deje una persona. Los
+    que el intento no llegó a tocar se siguen mirando: un cambio ajeno en ellos es una deriva."""
     it = estado.ultimo_intento(db, candidata_id)
-    sellos = [(f"{p}/{s}", it["datos"].get("pieza") or "") for p, s in (it["datos"].get("pares") or [])] if it else []
+    sellos = []
+    if it:
+        tocados = {(e["datos"].get("proyecto"), e["datos"].get("servicio")) for e in estado.diario(db)
+                   if e["candidata"] == candidata_id and e["abierta"] >= it["abierto"] and e["paso"] in _ESCRITURA}
+        sellos = [(f"{p}/{s}", it["datos"].get("pieza") or "") for p, s in (it["datos"].get("pares") or [])
+                  if (p, s) in tocados]
     estado.escalar(db, candidata_id, servidor, incidente, clase, texto + RESUELTO.format(id=incidente), ahora, sellos)
 
 
