@@ -23,9 +23,14 @@ Solo biblioteca estándar de Python (3.9 en adelante). No es un plugin del bot: 
    declarada, si la base se renovó después de armarla.
 4. **Estado**: cada candidata guarda cuándo se detectó; el plazo se cuenta desde ahí y sobrevive a los reinicios.
 5. **Sistema**: el reinicio que pide la rutina desatendida de la distribución es una candidata más (pieza `sistema`).
-6. **Urgencia**: un KEV con arreglo en una pieza `expuesto` acorta el plazo a un día y la manda al carril de urgencia.
+6. **Clases**: si lo que corre tiene fallas altas o KEV, el escáner mira también la propuesta; el plazo, la maduración y
+   la ventana salen de lo que la propuesta arregla. Un KEV que deja de estar, en una pieza `expuesto`, pide un día y
+   entra en la ventana diaria; una falla alta arreglada, unos días. Lo que entra antes de la maduración ordinaria se
+   comprueba de nuevo antes de aplicarlo. También: la misma versión rearmada con el arreglo, y una rama de soporte
+   declarada con su fin.
 7. **Incidentes** de lo que dura y solo una persona resuelve: servidor sin medir, parches de seguridad que no entran,
-   KEV sin arreglo en algo expuesto, máquina virtual ausente, pausa de más.
+   KEV sin arreglo en algo expuesto, máquina virtual ausente, pausa de más, plazos que la configuración no puede
+   cumplir, fin de soporte cerca.
 8. **Registro**: una ficha Markdown por corrida, con índice, un resumen corto para una persona y un latido para un
    monitor de afuera (`python -m vigia salud`).
 
@@ -127,8 +132,9 @@ la próxima corrida después de cada reinicio (`verificar_servidor`). Con lo mí
   para resolver un reinicio que cortó al propio vigía;
 - `salud` desde un monitor que no vive en lo que el vigía vigila, con aviso si da distinto de cero.
 
-**Una hoja remota** (lector por ssh) se observa, pero su escáner no: el escáner corre donde corre el vigía. Para que una
-hoja tenga vulnerabilidades, urgencia y KEV, el vigía corre en la hoja misma, con su propia configuración.
+**Una hoja remota** (lector por ssh) se observa; para que tenga vulnerabilidades, clases, urgencia y la compuerta de
+arreglo comprobado, se le declara su propio `escaner`: un comando, en lista, que corre el escáner en la hoja (por
+ejemplo, el mismo ssh con `trivy image --quiet --format json`). Sin él, su escáner queda «desconocido».
 
 ## Configuración
 
@@ -136,12 +142,13 @@ hoja tenga vulnerabilidades, urgencia y KEV, el vigía corre en la hoja misma, c
 
 | Clave | Qué es |
 |---|---|
-| `servidores` | Lista de `{nombre, lector}`. `lector` es `"local"` o un comando (lista) que recibe `foto.py` por la entrada. |
+| `servidores` | Lista de `{nombre, lector, escaner}`. `lector` es `"local"` o un comando (lista) que recibe `foto.py` por la entrada. `escaner` (opcional) es el comando (lista) del escáner propio de una hoja; se le agrega la imagen. |
 | `propias` | Prefijos de imágenes propias. No se consultan afuera. |
-| `componentes` | Por pieza (`registro/repositorio`): `nivel` (`nunca`, `patch`, `minor`), `expuesto`, `linea`, `base`, `playbook`, `nota`. |
+| `componentes` | Por pieza (`registro/repositorio`): `nivel` (`nunca`, `patch`, `minor`), `expuesto`, `linea`, `base`, `playbook`, `nota`, `rama` y `soporte_hasta`. |
 | `por_defecto` | Lo que vale para una pieza sin declarar. De fábrica: `nivel: nunca`, sin tipo de acción. |
-| `maduracion_dias` | Días desde la publicación antes de que una versión pase la compuerta. De fábrica, 7. |
-| `plazos_h` | Horas de plazo por clase: `kev_expuesto`, `alta_expuesta`, `alta_interna`, `ordinario`. |
+| `clases` | Por clase (`kev_expuesto`, `alta_expuesta`, `alta_interna`, `ordinario`): `plazo_h`, `maduracion_h` y `ventana` (`diaria` u `ordinaria`). De fábrica: 24/0/diaria, 72/24/diaria, 168/72/diaria y 720/168/ordinaria (CONTRATO §3). |
+| `maduracion_dias`, `plazos_h` | Las claves de antes: la maduración de `ordinario`, en días, y el plazo de cada clase. Siguen valiendo; si dicen distinto que `clases`, no carga. |
+| `aviso_soporte_dias` | Cuántos días antes del `soporte_hasta` de una rama se pide decidir. De fábrica, 90. |
 | `fuentes` | `docker_hub`, `kev`, la lista de `registros` OCI aprobados y `destinos`: los servidores adonde puede mandar un registro aprobado (su ficha de acceso, el almacén de sus capas). Un registro fuera de la lista no se consulta; una redirección o una ficha fuera de `destinos`, tampoco. |
 | `escaner` | `comando` (lista; se le agrega la imagen) y `tope_s` de toda la pasada. Sin comando: «desconocido». |
 | `ventana` | `{dias, desde, hasta}`: días 0 (lunes) a 6 y un tramo del mismo día, en la hora del servidor. Sin ventana no aplica solo. |
@@ -150,7 +157,7 @@ hoja tenga vulnerabilidades, urgencia y KEV, el vigía corre en la hoja misma, c
 | `max_por_ventana` | Cuántas candidatas se aplican como mucho en una ventana. De fábrica, 3. |
 | `espera_salud_s` | Cuánto se espera a que un servicio quede sano con la imagen nueva. De fábrica, 180. |
 | `aviso` | Comando (lista) que recibe la ruta del archivo de un aviso. El canal no puede depender de lo que el vigía actualiza. |
-| `ventana_urgente` | `{desde, hasta}` y, opcional, `dias` (de fábrica, todos). Solo toma candidatas urgentes. Sin ella, la urgencia solo acorta el plazo. |
+| `ventana_urgente` | La ventana diaria: `{desde, hasta}` y, opcional, `dias` (de fábrica, todos). Solo toma lo de una clase `diaria` que ya pasaría. Sin ella, esas clases caen en la ordinaria y se abre `plazos-incumplibles`. |
 | `espera_reinicio_s` | Cuánto se espera a que el servidor arranque de nuevo. De fábrica, 1200. |
 | `sistema_plazo_h` | Horas con parches de seguridad del sistema pendientes antes de avisar. De fábrica, 72. |
 | `pausa_max_dias` | Días con el archivo `PAUSA` antes de avisar. De fábrica, 7. |
@@ -165,6 +172,10 @@ fábrica tiene nivel `nunca`: el vigía solo informa que el servidor pide reinic
 `linea` dice cuántos números de adelante forman la línea que un parche no cambia. Sirve para una versión por
 calendario: con `linea: 1`, de `2026.10.0` a `2026.11.0` es un parche.
 
+`rama` es el comienzo de la versión que se sostiene (por ejemplo `"1.4"`): lo de otra rama se informa y no se propone.
+`soporte_hasta` (`AAAA-MM-DD`, solo con `rama`) es el fin de soporte de esa rama; desde `aviso_soporte_dias` antes, un
+incidente pide decidir el paso a otra.
+
 ## Pruebas
 
 `bash scripts/test.sh`. Datos inventados, sin red y sin tocar ningún servidor. Cubren: versiones y referencias, la foto
@@ -176,4 +187,7 @@ restauración de esa copia exacta, copia fallida, restauración fallida y cortes
 hallazgo de la revisión independiente): contenedor desde un ID, proyecto de compose, aviso de cierre y noticias, estreno
 pendiente y candidata trabada, urgencia (aplica sin madurar solo con el arreglo comprobado), reinicio (bien, sin volver,
 sin reiniciar, después de una falla, cortando al propio vigía), servidor sin medir, pausa de más, latido y salud,
-parches del sistema, censo de máquinas y repositorios.
+parches del sistema, censo de máquinas y repositorios. `tests/test_cobertura.py` cubre lo de 0.6.0, un caso por regla:
+la candidata nueva que no hereda el atraso, la clase por lo que arregla la propuesta, el escaneo guardado un día y dentro
+del tope, las clases y sus claves viejas, la ventana diaria con el arreglo comprobado, los plazos incumplibles, la
+versión rearmada, la rama de soporte y la hoja con su escáner.

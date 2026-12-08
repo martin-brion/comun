@@ -13,6 +13,17 @@
         "hoja-1",
         "python3",
         "-"
+      ],
+      "escaner": [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "hoja-1",
+        "trivy",
+        "image",
+        "--quiet",
+        "--format",
+        "json"
       ]
     }
   ],
@@ -26,7 +37,9 @@
   "componentes": {
     "docker.io/library/postgres": {
       "nivel": "patch",
-      "playbook": "datos"
+      "playbook": "datos",
+      "rama": "16",
+      "soporte_hasta": "2028-11-01"
     },
     "docker.io/library/odoo": {
       "nivel": "nunca",
@@ -49,13 +62,29 @@
       "playbook": "reinicio"
     }
   },
-  "maduracion_dias": 7,
-  "plazos_h": {
-    "kev_expuesto": 24,
-    "alta_expuesta": 72,
-    "alta_interna": 168,
-    "ordinario": 720
+  "clases": {
+    "kev_expuesto": {
+      "plazo_h": 24,
+      "maduracion_h": 0,
+      "ventana": "diaria"
+    },
+    "alta_expuesta": {
+      "plazo_h": 72,
+      "maduracion_h": 24,
+      "ventana": "diaria"
+    },
+    "alta_interna": {
+      "plazo_h": 168,
+      "maduracion_h": 72,
+      "ventana": "diaria"
+    },
+    "ordinario": {
+      "plazo_h": 720,
+      "maduracion_h": 168,
+      "ventana": "ordinaria"
+    }
   },
+  "aviso_soporte_dias": 90,
   "fuentes": {
     "docker_hub": true,
     "registros": [

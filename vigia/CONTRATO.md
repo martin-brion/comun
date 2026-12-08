@@ -1,12 +1,13 @@
 # Contrato de vigia
 
-Versión del contrato: 0.5.0-dev.2. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
+Versión del contrato: 0.6.0-dev.1. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
 
 ## 1. Reglas que no se negocian
 
 1. **Observar no escribe.** `correr` no ejecuta ninguna escritura en un servidor: los únicos comandos son los de
    `foto.py` (listar e inspeccionar contenedores e imágenes, consultar paquetes, leer cinco archivos del sistema), el
-   escáner y los comandos de lectura que la instancia declara en `repos` (el commit local de un repositorio).
+   escáner (el de la instancia o el propio de un servidor, §8) y los comandos de lectura que la instancia declara en
+   `repos` (el commit local de un repositorio).
 2. **Desconocido no es bueno.** Una foto ausente, vencida o ilegible, una fuente caída o un escaneo cortado dejan el
    dato en «desconocido». No cierran ni descartan candidatas y no se informan como «al día» ni como «cero».
 3. **La foto es de otra máquina.** Se reconstruye campo por campo, con tipos y tamaños fijos. Un campo de más no pasa;
@@ -18,10 +19,14 @@ Versión del contrato: 0.5.0-dev.2. Lo que sigue no cambia sin decirlo en el ped
    la ficha, ni una redirección llevan a otro.
 5. **El nivel de fábrica es `nunca`.** Una pieza admite aplicación automática solo si la instancia lo declara. Un salto
    mayor queda siempre afuera, cualquiera sea el nivel.
-6. **Sin maduración no pasa.** Una versión sin fecha de publicación conocida espera.
+6. **Sin maduración no pasa.** Una versión sin fecha de publicación conocida espera, salvo la de una clase con
+   maduración cero y el arreglo comprobado (§3). La maduración es la de la clase de la candidata solo con el arreglo
+   comprobado por el escáner; sin esa prueba, la ordinaria.
 7. **Un KEV no es una alarma por sí solo.** Acorta el plazo y abre el carril de urgencia solo con aplicabilidad
    verificada: el escáner lo encuentra en la imagen que corre, con una versión que lo arregla, y la pieza está declarada
-   `expuesto`. Si no, cuenta como una vulnerabilidad alta. Un KEV sin arreglo en algo expuesto es un incidente.
+   `expuesto`. Si no, cuenta como una vulnerabilidad alta. Para la urgencia, además, el escáner tiene que comprobar que
+   la propuesta ya no lo tiene; si no pudo mirarla, acorta el plazo pero no apura nada (§3). Un KEV sin arreglo en algo
+   expuesto es un incidente.
 8. **Una corrida a la vez.** El candado es un bloqueo del sistema operativo que tiene el proceso mientras vive: si
    muere (un corte, el reinicio que él mismo pidió), el sistema lo suelta. Ni la antigüedad ni el contenido del archivo
    deciden nada.
@@ -47,10 +52,12 @@ Versión del contrato: 0.5.0-dev.2. Lo que sigue no cambia sin decirlo en el ped
     Una candidata escalada espera a una persona.
 16. **Nada trabado en silencio, nada de más.** A una persona se la llama solo por lo que el vigía no puede resolver
     solo (§7). Lo que se arregla solo no se avisa; lo que dura, sí. Un incidente avisado avisa también su cierre.
-17. **La urgencia no saltea compuertas: solo la espera.** Una candidata urgente no espera la maduración y entra en la
-    ventana de urgencia; todas las demás compuertas valen igual, y además el escáner tiene que comprobar que la versión
-    propuesta ya no tiene esa falla (también si ya maduró). La propuesta urgente es la versión más nueva del paso, no la
-    madura. Solo para una imagen pública con el tipo `imagen` o `datos`, y con la lista KEV leída.
+17. **La urgencia no saltea compuertas: solo la espera.** Una candidata que arregla fallas altas de lo que corre madura
+    según su clase y entra en la ventana de su clase (§3); todas las demás compuertas valen igual. Si entra antes de
+    cumplir la maduración ordinaria, o es urgente por un KEV (también si ya maduró), el escáner vuelve a mirar la versión
+    propuesta antes de aplicarla y tiene que seguir sin esas fallas. La propuesta urgente por un KEV es la versión más
+    nueva del paso, no la madura, si el escáner comprueba que ya no lo tiene. Solo para una imagen pública con el tipo
+    `imagen` o `datos`, y, por un KEV, con la lista KEV leída.
 18. **El reinicio no tiene vuelta atrás.** Va último en la pasada, nunca después de una falla de esa pasada, solo con el
     arranque medible, y si algo no vuelve escala.
 
@@ -74,22 +81,67 @@ revisión. No viajan variables de entorno, montajes, comandos ni configuración 
 ## 3. Una pieza y su candidata
 
 Una pieza es una imagen distinta que corre en un servidor. Estados: `al día`, `atrasada`, `propia`, `base renovada`,
-`desconocido`. Un contenedor creado desde el ID de su imagen (`sha256:…` o su forma corta) no se consulta como si fuera un
+`fuera de rama`, `desconocido`. Un contenedor creado desde el ID de su imagen (`sha256:…` o su forma corta) no se consulta como si fuera un
 repositorio: se usa una etiqueta local de esa imagen, una propia antes que cualquier otra, y sin ninguna queda «sin
 referencia».
 
 **El sistema** de cada servidor es una pieza más, `sistema`, siempre la última de la lista: `al día`, `reinicio pedido`
 o `desconocido`. Los paquetes los instala la rutina desatendida de la distribución; lo que le queda al vigía es el
 reinicio que esa rutina pide (`/var/run/reboot-required`, o un kernel más nuevo instalado sin usar). Su candidata propone
-el kernel más nuevo, o `<kernel> reiniciado`; no tiene maduración (lo instalado ya está instalado) y su plazo es el de una
-vulnerabilidad alta. Su nivel y su tipo de acción salen del componente `sistema` de la configuración.
+el kernel más nuevo, o `<kernel> reiniciado`; no tiene maduración (lo instalado ya está instalado) y toma la clase
+`alta_interna`, o `alta_expuesta` si se declara `expuesto`: con `ventana_urgente`, el reinicio pedido entra la madrugada
+siguiente. Su nivel y su tipo de acción salen del componente `sistema` de la configuración.
 
 La candidata es el paso más chico disponible dentro de la misma familia de etiquetas (mismo prefijo, misma variante,
-misma cantidad de números; las preliminares no cuentan) y, dentro de ese paso, la versión más nueva que ya maduró (si
-ninguna maduró, la más nueva): si salen parches seguido, uno maduro no espera para siempre al siguiente. Los pasos más
-grandes se informan aparte, sin proponerlos. Si una etiqueta flotante apunta hoy a otra imagen y no se sabe qué versión
-corre, la candidata queda `fuera`: no se puede medir el salto. Una candidata que reemplaza a otra abierta de la misma
-pieza hereda su fecha de detección: el plazo no vuelve a empezar.
+misma cantidad de números; las preliminares no cuentan) y, dentro de ese paso, la versión más nueva que ya cumplió la
+maduración ordinaria (si ninguna, la más nueva): si salen parches seguido, uno maduro no espera para siempre al
+siguiente. Los pasos más grandes se informan aparte, sin proponerlos. Si una etiqueta flotante apunta hoy a otra imagen y
+no se sabe qué versión corre, la candidata queda `fuera`: no se puede medir el salto. Una candidata que reemplaza a otra
+abierta de la misma pieza hereda su fecha de detección, solo si las dos parten de la misma versión: si la pieza se
+actualizó, el atraso anterior terminó y el plazo empieza de nuevo.
+
+**El plazo y su clase.** El plazo cuenta desde que se detecta la candidata, y su clase sale de lo que la candidata
+arregla. Si la imagen que corre tiene fallas altas o críticas o KEV (un KEV cuenta como alta), en la misma corrida y
+dentro del tope del escáner se escanea también la propuesta, por su referencia con huella; un escaneo de una huella vale
+24 h y se guarda en el estado. «Arregla» una falla quiere decir que su identificador ya no aparece en el escaneo de la
+propuesta.
+
+| Clase | Cuándo | `plazo_h` | `maduracion_h` | `ventana` |
+|---|---|---|---|---|
+| `kev_expuesto` | deja de tener al menos uno de los KEV con arreglo de lo que corre, en una pieza `expuesto` | 24 | 0 | `diaria` |
+| `alta_expuesta`, `alta_interna` | deja de tener al menos una falla alta o crítica de lo que corre | 72, 168 | 24, 72 | `diaria` |
+| `ordinario` | no arregla ninguna | 720 | 168 | `ordinaria` |
+
+Son los valores de fábrica de la clave `clases`. `diaria` es `ventana_urgente`; sin ella, una clase diaria cae en la
+ordinaria. `plazos_h` (el plazo de cada clase) y `maduracion_dias` (la maduración de `ordinario`) siguen valiendo; si una
+de ellas y `clases` dicen distinto sobre lo mismo, la configuración no carga.
+
+- **Escaneo de la propuesta desconocido** (no se pudo, se acabó el tope, una hoja sin escáner propio): vale la clase de lo
+  que corre, que es el plazo más corto, pero la candidata no toma la maduración de su clase: sin prueba de arreglo nada
+  se apura. Lo mismo en una imagen propia: su propuesta es la base, que sola no tiene las fallas de sus dependencias.
+- **La maduración** de una candidata con el arreglo comprobado es la de su clase (`madura`, `compuerta_version`). Si así
+  pasaría antes de cumplir la ordinaria, queda `anticipada`: antes de aplicarla, el escáner vuelve a mirar la propuesta
+  (§6, compuerta 9) y cada aplicación así deja una noticia. Con maduración cero no hace falta la fecha de publicación.
+- **La ventana:** en la diaria entran solo las candidatas de una clase `diaria` que ya pasarían; en la ordinaria, todas.
+- **Una configuración que no puede cumplir sus plazos lo avisa:** para cada clase, la maduración más el período de su
+  ventana (la mayor distancia entre dos días de esa ventana) tiene que caber en el plazo. Si no, se abre
+  `plazos-incumplibles` con las clases que fallan, y la configuración igual carga: dejar de vigilar sería peor. Una
+  clase sin ventana no se mide: el vigía no la aplica solo.
+
+**La misma versión, rearmada.** Una etiqueta fija pública puede apuntar a otra huella sin cambiar de versión, cuando el
+proyecto la rearma sobre su sistema base al día. Si la huella publicada de la versión que corre es otra que la que corre y
+no hay otra candidata, o la que hay queda `fuera`, se escanea la rearmada: si deja de tener al menos una falla alta de lo
+que corre, es la candidata (la misma versión, con la huella nueva; `salto` `patch`, `rearmada`, nota «misma versión,
+rearmada el …» y maduración por su clase). La que quedaba fuera pasa a `otras`. Sin esa prueba solo se informa: un
+proyecto rearma seguido, y rearmar por rearmar no suma. La cierra la huella nueva corriendo, no el nombre de la versión;
+si un día no se la puede comprobar, lo abierto queda como está.
+
+**Rama de soporte declarada.** Un componente puede declarar `rama` (el comienzo de la versión, por ejemplo `1.4`) y
+`soporte_hasta` (`AAAA-MM-DD`). Una versión fuera de la rama no es candidata: se informa en `otras` («fuera de la rama»)
+y no abre plazo. Una pieza que corre fuera de su rama queda `fuera de rama`, se informa y no propone nada (lo abierto de
+ella se descarta). Desde `aviso_soporte_dias` antes del fin (de fábrica, 90), el incidente `soporte-<servidor>-<pieza>`
+pide decidir el paso a otra rama. Sin `rama`, todo sigue como antes, y una pieza que no se actualiza sola sigue venciendo
+su plazo y avisando.
 
 **La fecha de publicación** es la del índice público, o, en otro registro OCI, la más tardía entre la fecha de armado de
 la imagen y la primera vez que el vigía vio esa huella: un registro solo da la fecha de armado, que puede ser muy
@@ -108,14 +160,19 @@ base que es otra imagen propia no se consulta afuera. Con la fuente de la base c
 ```
 {"id", "servidor", "pieza", "actual", "propuesta", "salto": "patch" | "minor" | "mayor", "publicada", "madura",
  "nivel", "expuesto", "compuerta_version", "nota", "detectada", "plazo": {"clase", "vence"},
- "indice", "referencia", "anterior"}
+ "indice", "referencia", "anterior", "arreglo": [..] | null, "anticipada", "urgencia", "rearmada"}
 ```
+
+`arreglo` son las fallas de lo que corre que la propuesta ya no tiene (en `kev_expuesto`, los KEV; en las altas, las
+altas), `[]` si se comprobó que no arregla ninguna y `null` si no se sabe. `anticipada`, `urgencia` y `rearmada` solo
+aparecen cuando valen.
 
 `referencia` es la imagen propuesta fijada por huella (`registro/repo:versión@sha256:…`); `anterior`, la que corre hoy,
 también con huella. Sin alguna de las dos el ejecutor no aplica.
 
-`id` es estable: sale del servidor, la pieza, la variante y la versión propuesta. `urgencia` (opcional) lista los KEV con
-arreglo que el escáner encontró en la imagen que corre, si la pieza está declarada `expuesto` y no es propia. Un informe
+`id` es estable: sale del servidor, la pieza, la variante y la versión propuesta (en una rearmada, también su huella).
+`urgencia` (opcional) lista los KEV con arreglo de la imagen que corre que la propuesta ya no tiene, si la pieza está
+declarada `expuesto` y no es propia. Un informe
 del escáner con cualquier parte ilegible es «desconocido» entero: nunca cuenta como limpio (`Vulnerabilities` ausente o
 `null` es «sin hallazgos» en ese objetivo; cualquier otra cosa que no sea una lista, no). `compuerta_version` vale `pasaría`,
 `espera: …` o `fuera: …`. Es la primera de las compuertas del ejecutor (§6).
@@ -140,7 +197,8 @@ aprobada por su batería, antes y después.
 - `<estado_dir>/avisos/<incidente>.cerrado.txt`: el cierre de un incidente que se había avisado. Al escribirlo se retira
   el archivo abierto; el comando de aviso lo recibe igual que los otros.
 - `<estado_dir>/latido.json`: la hora de la última corrida (`corrida`) y de la última pasada del ejecutor (`ejecutor`).
-- `<estado_dir>/vigia.sqlite3`: el estado, el diario y los incidentes. No se edita a mano.
+- `<estado_dir>/vigia.sqlite3`: el estado, el diario, los incidentes y los escaneos de las propuestas (valen un día).
+  No se edita a mano. Una versión nueva suma sus tablas y columnas al abrirlo, sin perder lo que había.
 - `<estado_dir>/PAUSA`: si existe, el ejecutor no hace nada. Lo crea y lo borra una persona.
 
 Códigos de salida de `python -m vigia`: 0 bien, 1 sin corrida previa (o, en `resuelto`, sin ese incidente abierto), 2
@@ -235,8 +293,9 @@ dice la marca de la copia de ese intento.
 6. Vuelta atrás: se conoce la huella de la imagen de hoy.
 7. Servicios: cada contenedor que usa la imagen es un servicio de compose que se puede nombrar sin ambigüedad.
 8. Sin escalar.
-9. Arreglo comprobado, solo si la candidata no maduró y va por urgencia: el escáner revisa la versión propuesta (por su
-   referencia con huella) y ya no encuentra esos KEV. Sin escáner local, no pasa.
+9. Arreglo comprobado, si la candidata entra antes de la maduración ordinaria (`anticipada`) o es urgente por un KEV:
+   el escáner vuelve a revisar la versión propuesta (por su referencia con huella, sin usar el escaneo guardado) y ya no
+   encuentra esas fallas. Sin un escáner para ese servidor (el local o el propio de una hoja), no pasa.
 10. Respaldo: `respaldo_vigente` salió con cero. Va última porque es la única que corre un comando del servidor.
 
 El tipo `reinicio` cambia 5 a 7 por **arranque medible**: la foto dice cuándo arrancó el servidor.
@@ -244,9 +303,10 @@ El tipo `reinicio` cambia 5 a 7 por **arranque medible**: la foto dice cuándo a
 Además: la ventana (o `--presente`), un servidor por día de ventana, el tope `max_por_ventana`, el archivo `PAUSA` y,
 para el reinicio, que nada haya fallado antes en la misma pasada (va último).
 
-**Dos ventanas.** La ordinaria (`ventana`) toma todas las candidatas. La de urgencia (`ventana_urgente`, todos los días de
-fábrica) toma solo las urgentes (§3), en el servidor que ya la tomó ese día o, si no, en el que tiene la urgencia de plazo
-más corto. Cada una lleva su propio tope. Cada candidata que entró sin esperar la maduración deja una noticia.
+**Dos ventanas.** La ordinaria (`ventana`) toma todas las candidatas. La diaria (`ventana_urgente`, todos los días de
+fábrica) toma solo las de una clase `diaria` que ya pasarían (§3), en el servidor que ya la tomó ese día o, si no, en el
+que tiene la de plazo más corto. Cada una lleva su propio tope. Cada candidata que entró sin esperar la maduración
+ordinaria deja una noticia.
 
 **Varios servicios con la misma imagen.** Se aplican de a uno. Si uno falla y quedó como estaba, los que ya habían
 cambiado vuelven también; con `datos` eso no se hace a ciegas: se escala. Una candidata se intenta una sola vez por pasada.
@@ -274,17 +334,24 @@ cero; si no, se reintenta en la pasada siguiente. Lo que no se pudo medir no abr
 | `trabada-<candidata>` | dos ventanas seguidas frena en la misma compuerta de persona (acciones, imagen fija, vuelta atrás, servicios, arranque medible) | pasa esa compuerta o la candidata se cierra |
 | `respaldo:<servidor>` | dos ventanas seguidas sin respaldo vigente | `respaldo_vigente` vuelve a dar cero |
 | `sin-medir-<servidor>` | más de un día sin poder medir el servidor o listar sus contenedores | se lo vuelve a medir |
-| `escaner-<servidor>` | con escáner configurado, más de un día sin resultado para alguna imagen | da resultado para todas |
+| `escaner-<servidor>` | con escáner para ese servidor (el de la instancia o el suyo), más de un día sin resultado para alguna imagen | da resultado para todas |
 | `fuentes-<servidor>` | más de tres días con piezas públicas que no se pueden comparar con lo publicado (salvo las que la configuración deja sin fuente) | se las vuelve a comparar |
 | `fuente-kev` | más de tres días sin poder leer la lista KEV | se la vuelve a leer |
 | `sistema-desatendidas-<servidor>` | la rutina desatendida del sistema está apagada | se prende |
 | `sistema-seguridad-<servidor>` | un mismo parche de seguridad del sistema (paquete y versión) pendiente por más de `sistema_plazo_h` | ya no queda ninguno con esa antigüedad |
 | `kev:<servidor>:<pieza>` | una pieza expuesta tiene un KEV sin arreglo publicado | un escaneo válido y la lista KEV leída dicen que ya no, o la pieza dejó de correr |
-| `kevimg:<servidor>:<pieza>` | una pieza expuesta tiene un KEV con arreglo pero no hay imagen nueva que aplicar, por más que el plazo `kev_expuesto` | aparece la candidata, o lo anterior |
+| `kevimg:<servidor>:<pieza>` | una pieza expuesta tiene un KEV con arreglo pero no hay imagen nueva que aplicar (tampoco cuenta una candidata que el escáner comprobó que no arregla ninguno), por más que el plazo `kev_expuesto` | aparece una candidata que lo arregla o que no se pudo escanear, o lo anterior |
+| `plazos-incumplibles` | para alguna clase, la maduración más el período de su ventana no cabe en su plazo (§3) | la configuración cambia y caben |
+| `soporte-<servidor>-<pieza>` | faltan menos de `aviso_soporte_dias` para el `soporte_hasta` de su rama | la configuración cambia la rama o la fecha (si con los valores nuevos sigue cerca, se abre de nuevo), o la pieza deja de correr |
 | `pausa` | el archivo `PAUSA` tiene más de `pausa_max_dias` | se borra |
 | `maquinas-censo`, `maquina-…` | el censo de máquinas no se puede leer; una esperada falta o está detenida; una corre sin que la lea un servidor del vigía y sin estar excluida a propósito (`sin_vigia`); una entrada trae el nombre o el estado fuera de forma (`maquina-fuera-de-forma-<nombre saneado>`) | deja de pasar |
 
 ## 8. Lo que solo informa
+
+- **Una hoja remota con escáner propio** (`servidores[].escaner`): un comando de la instancia, en lista, que corre el
+  escáner en la hoja y devuelve su salida; se le agrega la imagen (el ID de una que corre, o la referencia con huella de
+  una propuesta). Con él, la hoja tiene vulnerabilidades, clases, urgencia y la compuerta de arreglo comprobado. Sin él,
+  queda como antes: «desconocido». Si pasa por ssh, la instancia trata la imagen como un dato (regla 9).
 
 - **Censo de máquinas virtuales** (`maquinas`): un archivo que deja la instancia, `{"tomada", "maquinas": [{"nombre",
   "estado"}]}`, con `estado` en `corriendo`, `apagada` u otro; se compara con las esperadas (`{servidor, apagada,
