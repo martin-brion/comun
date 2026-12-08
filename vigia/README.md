@@ -50,9 +50,11 @@ Solo biblioteca estándar de Python (3.9 en adelante). No es un plugin del bot: 
 2. Resuelve lo que un corte dejó a medias, midiendo. No repite ninguna acción.
 3. Fuera de la ventana no sigue (salvo `--presente`). Un servidor por ventana. En la ventana de urgencia solo toma lo
    urgente, sin esperar la maduración y después de comprobar con el escáner que la versión nueva ya no tiene la falla.
+   Lo que limita la ventana es su cierre, no una cantidad (0.6.0-dev.4): antes de empezar cada candidata estima cuánto
+   va a tardar y, si no termina antes del cierre, no la empieza y sigue con las demás.
 4. Observa de nuevo y, para cada candidata, pasa las compuertas en orden: versión, tipo de acción habilitado, acciones
-   definidas, estreno, imagen fija por huella, vuelta atrás exacta, servicios, sin escalar, sin deriva y respaldo
-   vigente.
+   definidas, estreno, imagen fija por huella, vuelta atrás exacta, servicios, sin escalar, sin deriva, respaldo
+   vigente y cierre de la ventana.
 5. Para cada servicio que usa la imagen: deja la intención en el diario, llama `aplicar_imagen`, espera a que el servicio
    corra **con esa imagen** y esté sano, y llama `verificar`. Si algo falla, llama `volver_imagen` con la referencia
    exacta que había y verifica de nuevo. Una pieza con datos se copia antes y, si falla, se repone esa copia primero.
@@ -206,7 +208,8 @@ ejemplo, el mismo ssh con `trivy image --quiet --format json`). Sin él, su esc�
 | `ventana` | `{dias, desde, hasta}`: días 0 (lunes) a 6 y un tramo del mismo día, en la hora del servidor. Sin ventana no aplica solo. |
 | `playbooks` | Tipos de acción habilitados. De fábrica, ninguno. |
 | `acciones` | Por servidor: las acciones con nombre, cada una un comando en lista con sus huecos. |
-| `max_por_ventana` | Cuántas candidatas se aplican como mucho en una ventana. De fábrica, 3. |
+| `duracion_s` | Por tipo de acción, cuántos segundos se estima que tarda un intento cuando todavía no hubo ninguno de ese tipo en ese servidor: por servicio en `imagen`, `datos` y `propia`; entero en `reinicio` y `programa`. De fábrica: 1200, 1800, 3600, 1800 y 900. Con intentos aplicados antes vale lo que tardó el más lento de los últimos tres, más la mitad (al menos cinco minutos); una falla reciente solo puede subir esa cuenta. Lo que no termina antes del cierre de la ventana no se empieza (CONTRATO §6). |
+| `max_por_ventana` | Opcional: cuántas candidatas se aplican como mucho en una ventana, sin contar el reinicio. Sin declararlo no hay tope por cantidad: lo que limita es el cierre de la ventana. |
 | `espera_salud_s` | Cuánto se espera a que un servicio quede sano con la imagen nueva. De fábrica, 180. |
 | `aviso` | Comando (lista) que recibe la ruta del archivo de un aviso. El canal no puede depender de lo que el vigía actualiza. |
 | `ventana_urgente` | La ventana diaria: `{desde, hasta}` y, opcional, `dias` (de fábrica, todos). Solo toma lo de una clase `diaria` que ya pasaría. Sin ella, esas clases caen en la ordinaria y se abre `plazos-incumplibles`. |
@@ -281,3 +284,14 @@ sin frenar a los otros incidentes; el índice de la cola y el plan de la consult
 `EXPLAIN QUERY PLAN`, sin medir tiempos) y el estado viejo que recibe el índice solo; y la noticia ya emitida que no
 vuelve a salir después de la limpieza de los 90 días. La prueba de dos procesos que avisan a la vez ahora falla si uno de
 sus hilos lanza una excepción.
+`tests/test_tiempo.py` cubre 0.6.0-dev.4, un caso por regla: la candidata que no entra antes del cierre y la más corta
+que entra después, el reinicio que también tiene que entrar, `--presente` sin cierre, lo que no entra por la hora (no es
+trabada) y lo que no entra en ninguna ventana (sí, a la segunda), el salto de la hora del servidor, la estimación sin
+antecedentes (de fábrica, por tipo y por servicio) y con ellos (el más lento de los últimos tres, la falla que deja
+contar el de fábrica, lo que cortó un corte que no se anota), el tope opcional, el reinicio fuera del tope, la
+configuración y el estado viejo que recibe la tabla. Suma un caso por hallazgo de la revisión de dev.4: la duración
+medida con un reloj monótono (con un salto de la hora, la muestra no se guarda), la falla que se divide solo por los
+servicios que recorrió y que nunca baja lo que dijeron las aplicadas, el cierre que se vuelve a mirar entre el escaneo y
+el respaldo, y lo que entra en otra ventana en que puede entrar, que no es trabado. Y de la revisión de esas
+correcciones: lo que la ordinaria le tapa a la diaria no cuenta para el largo (si la parte en dos, vale el pedazo libre
+más largo), y un día sin ordinaria la diaria cuenta entera.

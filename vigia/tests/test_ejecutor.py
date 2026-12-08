@@ -122,6 +122,7 @@ class Base(unittest.TestCase):
         self.s = Servidor({"db": f"postgres:16.15@{H}"})
         self.red = Red().hub("library/postgres", [tag("16.16", VIEJA, H2), tag("16.15", VIEJA, H)])
         self.ahora = AHORA                           # viernes 08:00 UTC
+        self.saltos = 0                              # cuánto saltó la hora: el reloj monótono no lo ve
 
     def config(self, **cambios):
         base = datos.config(self.tmp.name, componentes={
@@ -138,11 +139,15 @@ class Base(unittest.TestCase):
         self.ahora += 1
         return self.ahora
 
+    def monotono(self):
+        return self.ahora - self.saltos
+
     def aplicar(self, presente=False, cfg=None, s=None):
         s = s or self.s
         datos.kev(self.red)
         return ejecutor.aplicar(cfg or self.cfg, presente=presente, tomar=s.tomar, pedir=self.red, correr=s.correr,
-                                reloj=self.reloj, dormir=lambda n: setattr(self, "ahora", self.ahora + n), local=time.gmtime)
+                                reloj=self.reloj, dormir=lambda n: setattr(self, "ahora", self.ahora + n), local=time.gmtime,
+                                monotono=self.monotono)
 
     def db(self):
         db = estado.abrir(self.cfg["estado_dir"])

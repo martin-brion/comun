@@ -6,7 +6,8 @@ Estados: detectada → aplicando → verificada → cerrada, con esperando (un i
 ensayada, programada. Una pieza que esta corrida no pudo medir no cierra ni descarta nada.
 
 El diario guarda la intención antes de cada efecto y su resultado después: tras un corte se sabe qué quedó a medias.
-Cada entrada lleva el número de su intento: lo que tocó un intento no se reconoce por la hora.
+Cada entrada lleva el número de su intento: lo que tocó un intento no se reconoce por la hora. Lo que tardó cada intento
+que el ejecutor siguió de punta a punta (`duraciones`) sirve para estimar el próximo del mismo tipo (0.6.0-dev.4).
 
 Los avisos van en una cola durable (`avisos`), aparte de los incidentes: cada evento (se abrió la apertura N de un
 incidente, se cerró, el recordatorio, una noticia) se escribe como pendiente en la misma transacción que cambia el
@@ -51,6 +52,10 @@ CREATE TABLE IF NOT EXISTS avisos (
   clase TEXT NOT NULL, texto TEXT NOT NULL, ts INTEGER NOT NULL, intentado INTEGER, enviado INTEGER, retirado INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS avisos_unico ON avisos (incidente, apertura, evento) WHERE evento != 'recordatorio';
 CREATE INDEX IF NOT EXISTS avisos_por_incidente ON avisos (incidente, apertura, evento);
+CREATE TABLE IF NOT EXISTS duraciones (
+  n INTEGER PRIMARY KEY AUTOINCREMENT, servidor TEXT NOT NULL, tipo TEXT NOT NULL, servicios INTEGER NOT NULL,
+  segundos INTEGER NOT NULL, resultado TEXT NOT NULL, ts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS duraciones_por_tipo ON duraciones (servidor, tipo, n);
 """
 NOTICIA = "noticia:"               # la marca de una noticia ya emitida: sobrevive a la limpieza de la cola
 ESCANEO_S = 24 * 3600              # un escaneo de una huella vale un día: después se vuelve a mirar
@@ -311,11 +316,6 @@ def tomar_ventana(db, fecha, servidor):
         db.execute("INSERT OR IGNORE INTO ventanas (fecha, servidor) VALUES (?,?)", (fecha, servidor))
 
 
-def contar_aplicada(db, fecha):
-    with _tx(db):
-        db.execute("UPDATE ventanas SET aplicadas = aplicadas + 1 WHERE fecha = ?", (fecha,))
-
-
 def incidente(db, identificador, clase, texto, ahora):
     """Abre un incidente, una sola vez por identificador mientras siga abierto. Cada apertura lleva su número, y su aviso
     queda en la cola en la misma transacción."""
@@ -473,6 +473,23 @@ def contar_una_vez(db, fecha, intento, ahora):
                            (f"contada:{intento}", ahora)).rowcount
         if nueva:
             db.execute("UPDATE ventanas SET aplicadas = aplicadas + 1 WHERE fecha = ?", (fecha,))
+
+
+def anotar_duracion(db, servidor, tipo, servicios, segundos, resultado, ahora):
+    """Lo que tardó un intento que el ejecutor siguió de punta a punta en una misma pasada (CONTRATO §6), y sobre
+    cuántos servicios llegó a pasar. Uno que un corte interrumpió no se anota: no se sabe cuánto tardó, y la hora en que
+    se resolvió no lo dice."""
+    with _tx(db):
+        db.execute("INSERT INTO duraciones (servidor, tipo, servicios, segundos, resultado, ts) VALUES (?,?,?,?,?,?)",
+                   (servidor, tipo, servicios, segundos, resultado, ahora))
+
+
+def duraciones(db, servidor, tipo, cuantas, resultado=None):
+    """Las últimas `cuantas` duraciones anotadas de ese tipo de acción en ese servidor (con `resultado`, solo las que
+    terminaron así), de la más nueva a la más vieja."""
+    return [dict(f) for f in db.execute("SELECT * FROM duraciones WHERE servidor = ? AND tipo = ? AND "
+                                        "(? IS NULL OR resultado = ?) ORDER BY n DESC LIMIT ?",
+                                        (servidor, tipo, resultado, resultado, cuantas))]
 
 
 def marcar(db, clave, valor):
