@@ -21,7 +21,8 @@ Solo biblioteca estándar de Python (3.9 en adelante). No es un plugin del bot: 
 3. **Análisis**: para cada imagen, la versión que corre (aunque esté detrás de una etiqueta flotante), el paso más chico
    disponible, su tamaño (parche, menor, mayor) y si pasaría la compuerta de versión. Para una imagen propia con base
    declarada, si la base se renovó después de armarla.
-4. **Estado**: cada candidata guarda cuándo se detectó; el plazo se cuenta desde ahí y sobrevive a los reinicios.
+4. **Estado**: cada candidata guarda cuándo se detectó; el plazo se cuenta desde ahí y sobrevive a los reinicios. Si la
+   pieza se actualiza a mitad de camino (cambia la versión de la que parte), el plazo empieza de nuevo.
 5. **Sistema**: el reinicio que pide la rutina desatendida de la distribución es una candidata más (pieza `sistema`).
 6. **Clases**: si lo que corre tiene fallas altas o KEV, el escáner mira también la propuesta; el plazo, la maduración y
    la ventana salen de lo que la propuesta arregla. Un KEV que deja de estar, en una pieza `expuesto`, pide un día y
@@ -221,3 +222,7 @@ versión rearmada, la rama de soporte y la hoja con su escáner.
 `tests/test_chequeos.py` cubre la vigilancia continua de 0.6.0: cada tipo de chequeo (con un `pedir` de mentira para
 https y RDAP, una conexión TLS de mentira y comandos de mentira que corren acá), sus incidentes y avisos, lo que toca según
 `cada_min`, los dos candados nuevos y el latido.
+En los dos archivos, `Revision060` tiene un caso por cada hallazgo de la revisión independiente de 0.6.0-dev.1, con su
+número: la propia fuera de su rama, el aviso de una reapertura durante otro envío, la redirección que no se sigue, el
+archivo de aviso sin colisiones, la fecha RDAP fuera de rango, la urgencia sin arreglo probado y la herencia con el
+origen cambiado.
