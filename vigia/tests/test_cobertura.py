@@ -971,10 +971,14 @@ class RevisionDev2b(Unico):
                 seguir.wait(10)                         # el primer proceso sigue mandando mientras el otro arranca
             return 0
 
+        errores = []
+
         def proceso(canal):
             otra = estado.abrir(self.cfg["estado_dir"])
             try:
                 corrida.avisar(self.cfg, otra, AHORA, canal)
+            except BaseException as e:                  # noqa: BLE001 — una excepción de un hilo no llega a unittest
+                errores.append(e)
             finally:
                 otra.close()
         primero = threading.Thread(target=proceso, args=(lento,), daemon=True)
@@ -986,6 +990,8 @@ class RevisionDev2b(Unico):
         seguir.set()
         primero.join(30)
         segundo.join(30)
+        self.assertEqual((primero.is_alive(), segundo.is_alive()), (False, False))
+        self.assertEqual(errores, [])
         self.assertEqual(sorted(self.enviados), [(f"chequeo-{i}.txt", f"texto {i}") for i in range(3)])
 
     def test_sin_comando_el_archivo_es_el_aviso_y_el_recordatorio_sale_cada_dia(self):
@@ -1110,6 +1116,94 @@ class RevisionDev2b(Unico):
         db = estado.abrir(directorio)
         self.addCleanup(db.close)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM avisos").fetchone()[0], 7)
+
+
+class RevisionCola(Unico):
+    """Un caso por cada hallazgo de la revisión de la cola de avisos (261208), con su número."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = self.config(aviso=["accion", "avisar"])
+        self.enviados = []
+
+    def entregar(self, argv, tope=None):
+        self.enviados.append(os.path.basename(argv[-1]))
+        return 0
+
+    # 1
+    def test_1_un_nombre_de_archivo_imposible_no_frena_los_avisos_de_otros_incidentes(self):
+        largo = "d" * 245                                  # el cierre y su temporal pasarían los 255 de un nombre
+        db = self.db()
+        estado.incidente(db, largo, "chequeo", "A", AHORA)
+        corrida.avisar(self.cfg, db, AHORA, self.entregar)
+        estado.cerrar_incidente(db, largo, AHORA + 1)
+        estado.noticia(db, "chequeo-cola", "aviso", "N", AHORA + 2)
+        corrida.avisar(self.cfg, db, AHORA + 3, self.entregar)
+        self.assertIn("chequeo-cola.txt", self.enviados)
+        cerrado = [n for n in self.enviados if n.endswith(".cerrado.txt")]
+        self.assertEqual(len(cerrado), 1)
+        self.assertLessEqual(len(cerrado[0]) + len(".tmp"), 255)
+        self.assertTrue(cerrado[0].startswith("d" * 100))
+
+    def test_1_un_error_de_archivo_deja_el_evento_pendiente_y_sigue(self):
+        db = self.db()
+        estado.incidente(db, "chequeo-a", "chequeo", "A", AHORA)
+        estado.incidente(db, "chequeo-b", "chequeo", "B", AHORA)
+        real = corrida.informe._escribir
+
+        def escribir(ruta, texto):
+            if "chequeo-a" in ruta:
+                raise OSError("sin permiso")
+            real(ruta, texto)
+        with mock.patch.object(corrida.informe, "_escribir", escribir):
+            corrida.avisar(self.cfg, db, AHORA, self.entregar)
+        self.assertEqual(self.enviados, ["chequeo-b.txt"])
+        corrida.avisar(self.cfg, db, AHORA + 1, self.entregar)              # el pendiente sale cuando se puede escribir
+        self.assertEqual(self.enviados, ["chequeo-b.txt", "chequeo-a.txt"])
+
+    def test_1_dos_identificadores_largos_con_el_mismo_comienzo_no_comparten_archivo(self):
+        a, b = "d" * 245, "d" * 244 + "e"
+        self.assertNotEqual(corrida._archivo({"id": a}), corrida._archivo({"id": b}))
+
+    # 2
+    def test_2_los_recordatorios_se_calculan_con_el_indice(self):
+        db = self.db()
+        plan = " ".join(f["detail"] for f in db.execute("EXPLAIN QUERY PLAN " + estado._RECORDATORIOS))
+        self.assertIn("avisos_por_incidente", plan)
+        self.assertNotIn("SCAN a", plan)
+        self.assertNotIn("SCAN avisos", plan)
+
+    def test_2_un_estado_viejo_recibe_el_indice_solo(self):
+        db = self.db()
+        db.execute("DROP INDEX avisos_por_incidente")
+        db.commit()
+        db.close()
+        db = estado.abrir(self.cfg["estado_dir"])
+        self.addCleanup(db.close)
+        self.assertIn("avisos_por_incidente", {f["name"] for f in db.execute("PRAGMA index_list(avisos)")})
+
+    def test_2_el_recordatorio_agrupado_sale_solo_a_quien_le_toca(self):
+        db = self.db()
+        for i in range(3):
+            estado.incidente(db, f"chequeo-{i}", "chequeo", "t", AHORA)
+        corrida.avisar(self.cfg, db, AHORA, self.entregar)
+        self.assertEqual(len(self.enviados), 3)
+        estado.cerrar_incidente(db, "chequeo-1", AHORA + 10)
+        self.enviados.clear()
+        corrida.avisar(self.cfg, db, AHORA + DIA, self.entregar)
+        self.assertEqual(sorted(self.enviados), ["chequeo-0.txt",
+                                                  "chequeo-1.cerrado.txt", "chequeo-2.txt"])
+
+    # 3
+    def test_3_una_noticia_ya_emitida_no_sale_de_nuevo_tras_la_limpieza(self):
+        db = self.db()
+        estado.noticia(db, "urgencia-x-1", "aplicada por urgencia", "texto", AHORA)
+        corrida.avisar(self.cfg, db, AHORA, self.entregar)
+        corrida.avisar(self.cfg, db, AHORA + estado.GUARDA_S + 1, self.entregar)       # la limpieza borra la fila
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM avisos").fetchone()[0], 0)
+        estado.noticia(db, "urgencia-x-1", "aplicada por urgencia", "texto", AHORA + estado.GUARDA_S + 2)
+        corrida.avisar(self.cfg, db, AHORA + estado.GUARDA_S + 3, self.entregar)
+        self.assertEqual(self.enviados, ["urgencia-x-1.txt"])
 
 
 if __name__ == "__main__":
