@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timezone
 
 from . import foto as _foto
 
@@ -57,7 +58,7 @@ def limpiar(cruda, ahora, vigencia_s):
                "kernel_en_uso": _t(s.get("kernel_en_uso"), 120),
                "kernels": None if s.get("kernels") is None else [_r(k, 120) for k in _lista(s["kernels"], 50)],
                "reinicio_pedido": s.get("reinicio_pedido") is True, "paquetes": paquetes,
-               "listas_al": s["listas_al"] if type(s.get("listas_al")) is int else None,
+               "listas_al": s["listas_al"] if type(s.get("listas_al")) is int and _representable(s["listas_al"]) else None,
                "desatendidas": s["desatendidas"] if isinstance(s.get("desatendidas"), bool) else None,
                "arrancado": s["arrancado"] if type(s.get("arrancado")) is int and s["arrancado"] > 0 else None}
     contenedores = None
@@ -128,8 +129,17 @@ def _sino(valor):
     return valor
 
 
+def _representable(segundos):
+    """¿Se puede escribir como fecha, como la escribe la ficha? Una hora fuera de rango cortaría la corrida entera."""
+    try:
+        datetime.fromtimestamp(segundos, timezone.utc)
+        return True
+    except (OverflowError, OSError, ValueError):
+        return False
+
+
 def _segundos(valor):
-    if valor is not None and (type(valor) is not int or valor <= 0):
+    if valor is not None and (type(valor) is not int or valor <= 0 or not _representable(valor)):
         raise FotoError("hora fuera de forma")
     return valor
 

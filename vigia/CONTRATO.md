@@ -78,7 +78,8 @@ Versión del contrato: 0.6.0-dev.2. Lo que sigue no cambia sin decirlo en el ped
  "errores": [texto]}
 ```
 
-`null` es «no se pudo medir». `arrancado` es `btime` de `/proc/stat` y se suma en 0.5.0 sin cambiar el esquema: una foto
+`null` es «no se pudo medir»; una hora de `listas_al` que no se puede representar como fecha, también. `arrancado` es
+`btime` de `/proc/stat` y se suma en 0.5.0 sin cambiar el esquema: una foto
 sin ese campo vale igual (el reinicio queda sin poder medirse). De los rótulos de una imagen solo viajan cuatro: nombre y huella de la base, versión y
 revisión. No viajan variables de entorno, montajes, comandos ni configuración de los servicios.
 
@@ -541,7 +542,8 @@ instancia, en lista, que solo lee) y `tope_s` (de 1 a 600; de fábrica, 120). Se
 ```
 
 Se reconstruye campo por campo, como la foto (regla 3): un campo de más o de menos, un tipo distinto, un texto fuera de
-forma o una lectura de hace más de `foto_vigencia_s` invalidan la lectura entera. `null` es «no se pudo medir»: no abre ni
+forma, una hora que no se puede representar como fecha o una lectura de hace más de `foto_vigencia_s` invalidan la
+lectura entera: esa lectura es «desconocido» y la corrida sigue con los demás. `null` es «no se pudo medir»: no abre ni
 cierra el incidente de ese campo. Un lector que falla, no termina en `tope_s` o imprime otra cosa es «desconocido».
 
 | Incidente | Se abre | Se cierra |

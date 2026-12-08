@@ -212,6 +212,38 @@ class RevisionDev2(Equipos):
         self.assertLess(bloque.index("throw"), bloque.index("foreach"))           # antes de armar la lista
         self.assertRegex(codigo[fin:], r"^\$pendientes = \$lista\s*\}\s*catch\s*\{\s*\$pendientes\s*=\s*\$null\s*\}")
 
+    # 7
+    FUERA_DE_RANGO = 10 ** 20                  # un entero positivo que ninguna fecha representa
+
+    def test_7_una_fecha_que_no_se_puede_representar_deja_esa_lectura_desconocida(self):
+        with self.assertRaises(censo.FotoError):
+            censo.limpiar_equipo(lectura(ultima_instalacion=self.FUERA_DE_RANGO), AHORA, 900)
+        self.cfg = self.config(equipos=[{"nombre": "hipervisor", "lector": ["leer-equipo"]},
+                                        {"nombre": "controlador", "lector": ["leer-otro"]}])
+
+        def leer(argv, tope):
+            mala = lectura(ultima_instalacion=self.FUERA_DE_RANGO)
+            return 0, json.dumps(lectura() if argv[0] == "leer-otro" else mala).encode()
+        datos.kev(self.red)
+        r = corrida.correr(self.cfg, AHORA, tomar=self.s.tomar, pedir=self.red, escanear=lambda *a: {},
+                           leer_equipo=leer)
+        # La corrida sigue con los demás equipos y deja su ficha.
+        self.assertEqual([(e["nombre"], e["estado"]) for e in r["equipos"]],
+                         [("hipervisor", "desconocido"), ("controlador", "ok")])
+        self.assertTrue(os.path.exists(r["ficha"]))
+
+    def test_7_tampoco_corta_la_corrida_una_hora_de_la_foto_fuera_de_rango(self):
+        # La foto llega de otra máquina, como la lectura: la hora de sus listas de paquetes también va a la ficha.
+        cruda = datos.foto([("db", f"postgres:16.15@{datos.H}", 1)], listas_al=self.FUERA_DE_RANGO)
+        self.assertIsNone(censo.limpiar(cruda, AHORA, 900)["sistema"]["listas_al"])
+
+        def tomar(servidor, ahora, vigencia):
+            return {"nombre": servidor["nombre"], "estado": "ok", "motivo": "",
+                    "foto": censo.limpiar(dict(cruda, tomada=ahora), ahora, vigencia)}
+        datos.kev(self.red)
+        r = corrida.correr(self.config(), AHORA, tomar=tomar, pedir=self.red, escanear=lambda *a: {})
+        self.assertTrue(os.path.exists(r["ficha"]))
+
 
 if __name__ == "__main__":
     unittest.main()
