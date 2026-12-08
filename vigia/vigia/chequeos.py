@@ -27,7 +27,8 @@ MARGEN_S = 60
 TOPE_LATIDO_S = 60
 MAX_SALIDA = 65536
 _ULTIMO = "chequeo:ultimo:"
-_FECHA = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")
+# RFC 3339: el desplazamiento horario, con horas de 00 a 23 y minutos de 00 a 59. Fuera de eso la fecha no se entiende.
+_FECHA = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$")
 _RED = (fuentes.FuenteError, OSError, ValueError, http.client.HTTPException)
 
 

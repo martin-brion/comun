@@ -492,6 +492,31 @@ class Revision060(ConTmp):
         self.assertEqual(chequeos.medir(c, AHORA), ("desconocido", "el RDAP respondió 302"))
         self.assertEqual(https.vistas, [RDAP])
 
+    # 5
+    def test_5_una_fecha_rdap_con_desplazamiento_fuera_de_rango_no_se_lee(self):
+        for fecha in ("2027-02-11T08:00:00-99:99", "2027-02-11T08:00:00+24:00", "2027-02-11T08:00:00+05:60"):
+            with self.subTest(fecha=fecha):
+                self.assertIsNone(chequeos.vencimiento_rdap(rdap(("expiration", fecha))))
+        self.assertEqual(chequeos.vencimiento_rdap(rdap(("expiration", "2027-02-11T08:00:00+23:59"))),
+                         chequeos.vencimiento_rdap(rdap(("expiration", "2027-02-10T08:01:00Z"))))
+
+    def test_5_y_no_cierra_el_incidente_del_dominio(self):
+        cfg = self.config([{"nombre": "dominio", "tipo": "dominio", "url": RDAP, "tolerancia_min": 0}])
+        red = Red({RDAP: (200, {}, rdap(("expiration", iso(AHORA + 10 * DIA))))})
+
+        def abiertos():
+            db = estado.abrir(cfg["estado_dir"])
+            try:
+                return [i["id"] for i in estado.incidentes(db)]
+            finally:
+                db.close()
+        chequeos.chequear(cfg, AHORA, pedir=red)
+        self.assertEqual(abiertos(), ["chequeo-dominio"])
+        # Leída igual, con un desplazamiento de 99 h 99 min quedan más de 30 días: daría «bien» y cerraría el incidente.
+        red.respuestas[RDAP] = (200, {}, rdap(("expiration", "2027-02-11T08:00:00-99:99")))
+        (h,) = chequeos.chequear(cfg, AHORA + DIA, pedir=red)["chequeos"]
+        self.assertEqual((h["resultado"], abiertos()), ("desconocido", ["chequeo-dominio"]))
+
 
 class Cli(ConTmp):
     def preparar(self):
