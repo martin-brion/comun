@@ -1,22 +1,24 @@
 # Contrato de vigia
 
-Versión del contrato: 0.6.0-dev.1. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
+Versión del contrato: 0.6.0-dev.2. Lo que sigue no cambia sin decirlo en el pedido antes de cortar.
 
 ## 1. Reglas que no se negocian
 
 1. **Observar no escribe.** `correr` no ejecuta ninguna escritura en un servidor: los únicos comandos son los de
    `foto.py` (listar e inspeccionar contenedores e imágenes, consultar paquetes, leer cinco archivos del sistema), el
    escáner (el de la instancia o el propio de un servidor, §8) y los comandos de lectura que la instancia declara en
-   `repos` (el commit local de un repositorio).
+   `repos` (el commit local de un repositorio), en `equipos` (el lector de un equipo, §11) y en `programas` (la versión
+   que corre, §3). Mirar el sello (§10) usa esa misma foto y esos mismos comandos. Un lector de equipo solo lee.
 2. **Desconocido no es bueno.** Una foto ausente, vencida o ilegible, una fuente caída o un escaneo cortado dejan el
    dato en «desconocido». No cierran ni descartan candidatas y no se informan como «al día» ni como «cero».
 3. **La foto es de otra máquina.** Se reconstruye campo por campo, con tipos y tamaños fijos. Un campo de más no pasa;
-   un texto fuera de forma frena la foto entera.
+   un texto fuera de forma frena la foto entera. La lectura de un equipo (§11), igual.
 4. **Nada propio sale.** Una imagen cuyo nombre empieza con un prefijo de `propias` no se consulta en ninguna fuente.
    Hacia afuera solo va el nombre público de una imagen, por https y sin credenciales. Un registro que no está en
    `fuentes.registros` no se consulta, y una consulta a un registro solo va a ese registro y a los servidores que la
    instancia aprobó en `fuentes.destinos` (el de las fichas de acceso, el almacén de las capas): ni la paginación, ni
-   la ficha, ni una redirección llevan a otro.
+   la ficha, ni una redirección llevan a otro. Las publicaciones de un programa (§3) se consultan en su repositorio
+   público, por https, sin credenciales y solo a ese servidor: lo único que sale es el nombre del repositorio.
 5. **El nivel de fábrica es `nunca`.** Una pieza admite aplicación automática solo si la instancia lo declara. Un salto
    mayor queda siempre afuera, cualquiera sea el nivel.
 6. **Sin maduración no pasa.** Una versión sin fecha de publicación conocida espera, salvo la de una clase con
@@ -38,13 +40,15 @@ Versión del contrato: 0.6.0-dev.1. Lo que sigue no cambia sin decirlo en el ped
 10. **La intención va antes que el efecto.** Cada acción que cambia algo deja su entrada en el diario antes de correr, y
     su resultado después.
 11. **Que el comando salga bien no alcanza.** Una aplicación vale cuando el servicio corre con la huella pedida, está
-    sano y pasó `verificar`.
+    sano y pasó `verificar`. La de un programa, cuando imprime la versión pedida y pasó `verificar_programa`.
 12. **Un corte no se resuelve repitiendo.** Cada intento sobre una candidata queda abierto, aparte del diario, desde
     antes de su primer paso hasta que termina: un corte ENTRE dos pasos también se encuentra. Lo que quedó a medias se
     mide: si corre sano lo anterior en todos sus servicios y verifica, quedó como estaba; si corre sano lo nuevo, se lo
     **verifica** (`verificar`) y recién entonces está hecho; si no, se escala y en ese servidor no se aplica nada más hasta que una
-    persona diga que está resuelto (`resuelto`). Ese bloqueo sobrevive entre pasadas.
-13. **Sin vuelta atrás exacta no se aplica.** Hace falta la referencia con huella de lo que corre hoy.
+    persona diga que está resuelto (`resuelto`). Ese bloqueo sobrevive entre pasadas. En un programa, lo que se mide es
+    la versión que imprime; si no se la puede leer, escala.
+13. **Sin vuelta atrás exacta no se aplica.** Hace falta la referencia con huella de lo que corre hoy; de un programa, la
+    versión exacta que corre hoy.
     Una pieza con datos, además, se copia antes bajo una marca de ese intento, y solo esa copia se repone.
 14. **El estreno es con el dueño.** La primera aplicación de cada tipo de acción pide `--presente`. Un estreno que falla
     no cuenta. Un estreno listo y sin hacer se avisa, una vez.
@@ -92,6 +96,26 @@ el kernel más nuevo, o `<kernel> reiniciado`; no tiene maduración (lo instalad
 `alta_interna`, o `alta_expuesta` si se declara `expuesto`: con `ventana_urgente`, el reinicio pedido entra la madrugada
 siguiente. Su nivel y su tipo de acción salen del componente `sistema` de la configuración.
 
+**Un programa** (0.6.0) es lo que corre fuera de los contenedores y de los paquetes que instala la rutina desatendida: el
+escáner, la herramienta de respaldo, el motor de contenedores. Se declara en `programas` y es una pieza más de su
+servidor, `programa/<nombre>`, con candidata, maduración, plazo, ventana y nivel, igual que una imagen; va antes del
+sistema. Su clase es `ordinario`: no hay escáner de binarios.
+
+- **Qué declara:** `nombre` (en minúsculas, dígitos y guiones), `servidor`, `version` (un comando de lectura, en lista,
+  que imprime la versión que corre en su primera línea), `fuente` y, como un componente, `nivel`, `linea`, `rama`,
+  `soporte_hasta`, `playbook` (solo `programa`) y `nota`. No hereda `por_defecto`: de fábrica, nivel `nunca`. Un
+  componente no puede llamarse `programa/…`.
+- **La versión que corre:** la primera línea del comando, con salida cero, en hasta 60 s. Se compara sin la «v» de
+  adelante (`v0.58.1` y `0.58.1` son la misma) y tiene que tener forma de versión (`^[0-9A-Za-z][0-9A-Za-z.+~:_-]{0,127}$`).
+  Si no, la pieza queda `desconocido`, nunca `al día`.
+- **La versión nueva** (`fuente`, una de dos): `{"github": "dueño/repo"}`, las publicaciones de un repositorio público
+  (las primeras 100; sin borradores ni preliminares, y una publicación que no dice que no lo es tampoco cuenta), con la
+  candidata elegida como la de una imagen; o `{"paquete": "nombre"}`, un paquete del sistema: la versión disponible
+  sale de los pendientes de la foto, su fecha de publicación es la primera vez que el vigía la vio pendiente, y otra
+  época (`1:…`) es un salto mayor. Con `paquete`, el comando `version` imprime la versión como la escribe el gestor de
+  paquetes.
+- La candidata de un programa no tiene `indice`, `referencia` ni `anterior`: su vuelta atrás es `actual` (§6).
+
 La candidata es el paso más chico disponible dentro de la misma familia de etiquetas (mismo prefijo, misma variante,
 misma cantidad de números; las preliminares no cuentan) y, dentro de ese paso, la versión más nueva que ya cumplió la
 maduración ordinaria (si ninguna, la más nueva): si salen parches seguido, uno maduro no espera para siempre al
@@ -121,7 +145,7 @@ de ellas y `clases` dicen distinto sobre lo mismo, la configuración no carga.
   se apura. Lo mismo en una imagen propia: su propuesta es la base, que sola no tiene las fallas de sus dependencias.
 - **La maduración** de una candidata con el arreglo comprobado es la de su clase (`madura`, `compuerta_version`). Si así
   pasaría antes de cumplir la ordinaria, queda `anticipada`: antes de aplicarla, el escáner vuelve a mirar la propuesta
-  (§6, compuerta 9) y cada aplicación así deja una noticia. Con maduración cero no hace falta la fecha de publicación.
+  (§6, compuerta 10) y cada aplicación así deja una noticia. Con maduración cero no hace falta la fecha de publicación.
 - **La ventana:** en la diaria entran solo las candidatas de una clase `diaria` que ya pasarían; en la ordinaria, todas.
 - **Una configuración que no puede cumplir sus plazos lo avisa:** para cada clase, la maduración más el período de su
   ventana (la mayor distancia entre dos días de esa ventana) tiene que caber en el plazo. Si no, se abre
@@ -210,6 +234,12 @@ está muerto. Solo lee.
 `python -m vigia resuelto --config … <incidente>`: una persona dice que un incidente está resuelto. Se cierra (y se
 avisa su cierre), se levanta el bloqueo del servidor y la candidata escalada vuelve a quedar a la vista.
 
+`python -m vigia sellar --config … <servidor> <servicio|repo>`: una persona acepta lo que corre como lo sellado (§10). Sale
+con 0 si quedó sellado, 1 si no se pudo (no se pudo medir, no existe, no tiene sello o el ejecutor tiene algo abierto
+en ese servidor) y 2 con la configuración inválida.
+
+La ficha de la corrida suma, si hay `equipos`, la lectura de cada uno (§11).
+
 ## 6. El ejecutor
 
 **Tipos de acción.**
@@ -232,6 +262,11 @@ avisa su cierre), se levanta el bloqueo del servidor y la candidata escalada vue
   reiniciar (sigue arriba con el mismo arranque), nada cambió y cuenta como un intento fallido. Solo vale para la pieza
   `sistema`, y la pieza `sistema` solo admite este tipo.
 
+- `programa` (0.6.0): instala otra versión de un programa (§3). `instalar_programa` la baja, verifica su firma y la
+  instala (verificar la firma es de la instancia); lo que se mide después es la versión que imprime su comando
+  `version`. Su vuelta atrás es instalar la versión exacta que corre hoy: `volver_programa`. Solo vale para un
+  programa, y un programa solo admite este tipo. No se sella (§10): lo que se mide de él es su versión.
+
 El respaldo es de la instancia. El vigía pide por nombre (¿hay uno vigente?, copiá esto, reponé esto) y no sabe qué
 sistema responde: cambiar de servicio de respaldo es cambiar los comandos de `acciones`.
 
@@ -250,6 +285,9 @@ sistema responde: cambiar de servicio de respaldo es cambiar los comandos de `ac
 | `volver_propia` | `{servicio}`, `{base}` | Deja el servicio corriendo con la imagen armada sobre esa base anterior, la que conservó. |
 | `reiniciar` | — | Reinicia el servidor. Puede no volver (corta la conexión o al propio vigía): el vigía no mira su salida sino el arranque. |
 | `verificar_servidor` | — | Cero solo si el servidor quedó bien después de arrancar: lo que la instancia sepa que un reinicio puede romper (temporizadores sin próxima corrida, montajes, servicios fuera de compose). No cambia nada. |
+| `instalar_programa` | `{programa}`, `{version}` | Baja esa versión del programa, verifica su firma y la instala. Repetirla con los mismos valores no cambia nada. |
+| `verificar_programa` | `{programa}` | Cero solo si el programa funciona de verdad. No cambia nada. |
+| `volver_programa` | `{programa}`, `{version}` | Instala esa versión, la que corría antes. |
 
 Un intento, sus incidentes y el bloqueo del servidor se escriben antes de dar el intento por cerrado; escalar (candidata,
 incidente y bloqueo) y `resuelto` (incidente, bloqueo y candidata) son cada uno una sola transacción, y `resuelto` se
@@ -261,7 +299,8 @@ Toda acción que recibe `{servicio}` puede recibir además `{proyecto}`, el proy
 servicio con el mismo nombre; si no, el nombre del servicio tiene que ser único en todo el servidor.
 
 `{servicio}` es el nombre del servicio de compose (`^[a-z0-9][a-z0-9_.-]{0,62}$`); `{referencia}` y `{base}`, una imagen
-con huella; `{marca}`, un identificador que pone el vigía (`^m[0-9]{9,12}$`). Una acción tiene 15 minutos, y `construir_propia` una
+con huella; `{marca}`, un identificador que pone el vigía (`^m[0-9]{9,12}$`); `{programa}`, el nombre de un programa
+(`^[a-z0-9][a-z0-9-]{0,62}$`); `{version}`, una versión sin la «v» de adelante, con la forma de §3. Una acción tiene 15 minutos, y `construir_propia` una
 hora; pasado ese tiempo cuenta como falla. `reiniciar` tiene cinco minutos para salir, pero lo que vale es el arranque medido.
 
 Con `datos`, lo que el servicio haya escrito entre la copia y la restauración se pierde: por eso la copia se toma con el
@@ -276,12 +315,18 @@ versión → `verificar`. La instancia pone en el rótulo de la base exactamente
 Si el armado falla, no se tocó nada: queda como estaba y cuenta como un intento fallido. Si falla después,
 `volver_propia` → sano sobre la base anterior → `verificar`.
 
+**Orden de un intento con `programa`.** `instalar_programa` → imprime la versión pedida (se la mide hasta
+`espera_salud_s`) → `verificar_programa`. Si algo falla, `volver_programa` con la versión de hoy → imprime esa versión →
+`verificar_programa`. Si la vuelta atrás falla, escala como una imagen.
+
 **Tras un corte.** Un reinicio a medias se resuelve midiendo el arranque: si cambió, volvió todo lo que corría y
 `verificar_servidor` da cero, está hecho (y cuenta como estreno si lo era); si no cambió pasado `espera_reinicio_s`, no se
 aplicó; mientras el servidor recién arranca, espera; si arrancó y no volvió todo, escala. Para que esto pase cuando el
 vigía corre en el mismo servidor, la instancia corre una pasada de `aplicar` al arrancar. Un armado a medias con el servicio sobre la base de siempre es «no aplicado». Una copia a medias con el servicio corriendo lo de siempre es «no aplicado». Una copia a medias con el
 servicio detenido, o una restauración a medias, es ambiguo: no se mide cómo quedaron los datos desde afuera. El aviso
-dice la marca de la copia de ese intento.
+dice la marca de la copia de ese intento. Un programa a medias se resuelve midiendo la versión que imprime, sin repetir
+ninguna acción que cambie algo: si imprime la nueva y pasa `verificar_programa`, está hecho; si imprime la de antes y
+pasa `verificar_programa`, quedó como estaba; si imprime otra, no verifica o no se la puede leer, escala.
 
 **Compuertas**, en este orden; la primera que frena deja la candidata «bloqueada» y el acta dice cuál:
 
@@ -293,12 +338,16 @@ dice la marca de la copia de ese intento.
 6. Vuelta atrás: se conoce la huella de la imagen de hoy.
 7. Servicios: cada contenedor que usa la imagen es un servicio de compose que se puede nombrar sin ambigüedad.
 8. Sin escalar.
-9. Arreglo comprobado, si la candidata entra antes de la maduración ordinaria (`anticipada`) o es urgente por un KEV:
+9. Sin deriva (0.6.0): ninguno de sus servicios tiene una deriva abierta (§10). El vigía no aplica encima de algo que no
+   sabe quién cambió. No cuenta para `trabada`: la deriva ya llamó a una persona.
+10. Arreglo comprobado, si la candidata entra antes de la maduración ordinaria (`anticipada`) o es urgente por un KEV:
    el escáner vuelve a revisar la versión propuesta (por su referencia con huella, sin usar el escaneo guardado) y ya no
    encuentra esas fallas. Sin un escáner para ese servidor (el local o el propio de una hoja), no pasa.
-10. Respaldo: `respaldo_vigente` salió con cero. Va última porque es la única que corre un comando del servidor.
+11. Respaldo: `respaldo_vigente` salió con cero. Va última porque es la única que corre un comando del servidor.
 
-El tipo `reinicio` cambia 5 a 7 por **arranque medible**: la foto dice cuándo arrancó el servidor.
+El tipo `reinicio` cambia 5 a 7 por **arranque medible**: la foto dice cuándo arrancó el servidor. El tipo `programa`
+cambia 5 a 7 por **vuelta atrás**: la versión de hoy y la propuesta tienen forma de versión (§3). Ninguno de los dos
+pasa por la 9.
 
 Además: la ventana (o `--presente`), un servidor por día de ventana, el tope `max_por_ventana`, el archivo `PAUSA` y,
 para el reinicio, que nada haya fallado antes en la misma pasada (va último).
@@ -346,7 +395,8 @@ cero; si no, se reintenta en la pasada siguiente. Lo que no se pudo medir no abr
 | `pausa` | el archivo `PAUSA` tiene más de `pausa_max_dias` | se borra |
 | `maquinas-censo`, `maquina-…` | el censo de máquinas no se puede leer; una esperada falta o está detenida; una corre sin que la lea un servidor del vigía y sin estar excluida a propósito (`sin_vigia`); una entrada trae el nombre o el estado fuera de forma (`maquina-fuera-de-forma-<nombre saneado>`) | deja de pasar |
 
-Los de la vigilancia continua (`chequeo-<nombre>`, `chequeo-sin-medir-<nombre>`) están en §9.
+Los de la vigilancia continua (`chequeo-<nombre>`, `chequeo-sin-medir-<nombre>`) están en §9; los del sello
+(`deriva-…`), en §10, y los de los equipos (`equipo-…-<nombre>`), en §11.
 
 ## 8. Lo que solo informa
 
@@ -423,3 +473,72 @@ llegar: el vigía no puede avisar que está muerto. Se llama al final de cada co
 `chequeo`) y cuántos incidentes hay abiertos (`desconocido` si no se pudieron contar). Tiene un minuto. Si falla, no frena
 nada ni se reintenta: el monitor se entera porque deja de llegar. `salud` sigue igual, y `chequear` no toca
 `latido.json`.
+
+## 10. Sello: lo que cambia sin que lo cambie el vigía (0.6.0)
+
+El vigía sabe qué cambió él. Lo que cambia sin él (un despliegue a mano, otra herramienta, alguien que entró) puede ser
+legítimo o no: lo decide una persona.
+
+**Qué se sella.** Con `sello: true` en un componente (o en `por_defecto`, para todos), cada servicio de esa pieza: los ID
+de imagen con que corren sus contenedores. Un servicio se nombra `proyecto/servicio` en compose y, si no, por el nombre
+del contenedor. Con `sellado: true` en un repositorio de `repos`, su commit local. Lo sellado se guarda en el estado.
+
+**Cuándo se mira.** En cada corrida; en cada pasada del ejecutor, también la que no aplica nada (fuera de la ventana, sin
+servidor para hoy o con el servidor esperando a una persona); y, si se declara `sello.cada_min` (de 1 a 10080), en
+`chequear`, con su mismo margen. Un servidor donde el ejecutor tiene un paso o un intento abierto no se mira, y tampoco
+si el ejecutor se movió mientras se lo medía: el que está cambiando algo es el vigía. Queda para la mirada siguiente.
+
+| Caso | Qué hace |
+|---|---|
+| un servicio o un repositorio que aparece por primera vez | se sella y deja una noticia (una por servidor y mirada) |
+| corre lo sellado | nada; si había una deriva abierta, se cierra |
+| corre otra cosa, y no la cambió el vigía | abre `deriva-<servidor>-<servicio>` o `deriva-repo-<nombre>`: «corre otra cosa que lo sellado, y no la cambió el vigía». El texto dice cómo aceptarlo |
+| no se pudo medir, o el servicio no corre | nada: lo que no se mide no abre ni cierra, y de lo que no corre no se sabe qué correría |
+| una aplicación o una vuelta atrás del vigía, ya verificadas (también la que se resuelve tras un corte) | lo que quedó corriendo se sella antes de dar el intento por cerrado |
+| algo que el ejecutor deja roto o a medias (`roto-…`, `ambiguo-…`) | el sello de esos servicios queda suspendido: no es una deriva, lo cambió el vigía. Cuando el incidente se cierra (`resuelto`), lo que corre se sella y deja una noticia |
+| la configuración deja de sellarlo (o deja de declarar el servidor o el repositorio) | se olvida y su deriva se cierra: lo decidió una persona |
+
+**El pase.** `python -m vigia sellar --config … <servidor> <servicio|repo>` (§5) mide en ese momento lo que corre y lo deja
+como lo sellado; la deriva se cierra. Así entra un despliegue legítimo. Acepta `proyecto/servicio` o solo el servicio si
+no hay dos con ese nombre. No sella lo que no se pudo medir, ni algo sin sello, ni en un servidor donde el ejecutor tiene
+algo abierto.
+
+**Con una deriva abierta** el ejecutor no aplica nada sobre ese servicio (§6, compuerta 9).
+
+| Incidente | Se abre | Se cierra |
+|---|---|---|
+| `deriva-<servidor>-<servicio>` | un servicio sellado corre otra cosa, y no la cambió el vigía | vuelve a lo sellado, `sellar`, o la configuración deja de sellarlo |
+| `deriva-repo-<nombre>` | el commit local de un repositorio con `sellado` cambió | vuelve al sellado, `sellar`, o la configuración deja de sellarlo |
+
+## 11. Equipos: lo que se actualiza por su vía (0.6.0)
+
+Un host de hipervisor, un controlador de dominio, un almacenamiento o un gateway se actualizan por su propia vía. El vigía
+no aplica nada ahí: lee y llama a una persona si no se están actualizando.
+
+**Qué se declara.** En `equipos`, cada uno con `nombre` (en minúsculas, dígitos y guiones), `lector` (un comando de la
+instancia, en lista, que solo lee) y `tope_s` (de 1 a 600; de fábrica, 120). Se lee en cada corrida.
+
+**La lectura** (`esquema: 1`), lo que imprime el lector, en UTF-8 (con o sin BOM), hasta 1 MiB:
+
+```
+{"esquema": 1, "tomada": <segundos>, "version": texto | null, "disponible": texto | null,
+ "pendientes": [{"nombre", "seguridad": bool}] | null, "reinicio_pedido": bool | null,
+ "automaticas": bool | null, "ultima_instalacion": <segundos> | null}
+```
+
+Se reconstruye campo por campo, como la foto (regla 3): un campo de más o de menos, un tipo distinto, un texto fuera de
+forma o una lectura de hace más de `foto_vigencia_s` invalidan la lectura entera. `null` es «no se pudo medir»: no abre ni
+cierra el incidente de ese campo. Un lector que falla, no termina en `tope_s` o imprime otra cosa es «desconocido».
+
+| Incidente | Se abre | Se cierra |
+|---|---|---|
+| `equipo-sin-medir-<nombre>` | más de un día sin una lectura válida | hay una lectura válida |
+| `equipo-automaticas-<nombre>` | las actualizaciones automáticas están apagadas | se prenden |
+| `equipo-seguridad-<nombre>` | un pendiente de seguridad, por su nombre, lleva más de `sistema_plazo_h` | no queda ninguno con esa antigüedad |
+| `equipo-reinicio-<nombre>` | pide reiniciar hace más de `sistema_plazo_h` | ya no lo pide |
+| `equipo-version-<nombre>` | hay una `disponible` distinta de `version` desde hace más que el plazo `ordinario`, contado desde que esa `version` quedó atrás (si se actualiza y sale otra, empieza de nuevo) | `version` alcanza a `disponible`, o cambia y el atraso nuevo todavía no llega al plazo |
+
+Un equipo que la configuración deja de declarar cierra sus incidentes y olvida su historia.
+
+**El lector de ejemplo para Windows** (`ejemplo/equipo-windows.ps1`) lee Windows Update, el registro y la directiva de
+actualizaciones; no instala, no baja ni cambia nada. **No se probó contra un equipo real.**

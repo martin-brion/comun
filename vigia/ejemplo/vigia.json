@@ -39,7 +39,8 @@
       "nivel": "patch",
       "playbook": "datos",
       "rama": "16",
-      "soporte_hasta": "2028-11-01"
+      "soporte_hasta": "2028-11-01",
+      "sello": true
     },
     "docker.io/library/odoo": {
       "nivel": "nunca",
@@ -50,7 +51,8 @@
       "nivel": "patch",
       "expuesto": true,
       "linea": 1,
-      "playbook": "imagen"
+      "playbook": "imagen",
+      "sello": true
     },
     "docker.io/propio/bot": {
       "base": "python:3.13-slim",
@@ -120,7 +122,8 @@
     "imagen",
     "datos",
     "propia",
-    "reinicio"
+    "reinicio",
+    "programa"
   ],
   "acciones": {
     "principal": {
@@ -182,6 +185,23 @@
       "verificar_servidor": [
         "/usr/local/sbin/vigia-accion",
         "verificar-servidor"
+      ],
+      "instalar_programa": [
+        "/usr/local/sbin/vigia-accion",
+        "instalar-programa",
+        "{programa}",
+        "{version}"
+      ],
+      "verificar_programa": [
+        "/usr/local/sbin/vigia-accion",
+        "verificar-programa",
+        "{programa}"
+      ],
+      "volver_programa": [
+        "/usr/local/sbin/vigia-accion",
+        "volver-programa",
+        "{programa}",
+        "{version}"
       ]
     }
   },
@@ -227,7 +247,8 @@
         "HEAD"
       ],
       "remoto": "https://forja.ejemplo.test/addons/ejemplo.git",
-      "rama": "18.0"
+      "rama": "18.0",
+      "sellado": true
     }
   ],
   "chequeos": [
@@ -267,5 +288,54 @@
   ],
   "latido": [
     "/usr/local/sbin/vigia-latido"
+  ],
+  "sello": {
+    "cada_min": 15
+  },
+  "equipos": [
+    {
+      "nombre": "hipervisor",
+      "lector": [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "hipervisor.ejemplo.test",
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        "C:/vigia/equipo-windows.ps1"
+      ],
+      "tope_s": 120
+    }
+  ],
+  "programas": [
+    {
+      "nombre": "escaner",
+      "servidor": "principal",
+      "version": [
+        "/usr/local/sbin/vigia-version",
+        "escaner"
+      ],
+      "fuente": {
+        "github": "ejemplo/escaner"
+      },
+      "nivel": "patch",
+      "playbook": "programa"
+    },
+    {
+      "nombre": "respaldo",
+      "servidor": "principal",
+      "version": [
+        "/usr/local/sbin/vigia-version",
+        "respaldo"
+      ],
+      "fuente": {
+        "paquete": "herramienta-respaldo"
+      },
+      "nivel": "patch",
+      "playbook": "programa",
+      "nota": "la versión, como la escribe el gestor de paquetes"
+    }
   ]
 }

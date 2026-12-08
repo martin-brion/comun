@@ -28,10 +28,18 @@ Solo biblioteca estándar de Python (3.9 en adelante). No es un plugin del bot: 
    entra en la ventana diaria; una falla alta arreglada, unos días. Lo que entra antes de la maduración ordinaria se
    comprueba de nuevo antes de aplicarlo. También: la misma versión rearmada con el arreglo, y una rama de soporte
    declarada con su fin.
-7. **Incidentes** de lo que dura y solo una persona resuelve: servidor sin medir, parches de seguridad que no entran,
+7. **Programas** (0.6.0): lo que corre fuera de los contenedores (el escáner, la herramienta de respaldo, el motor de
+   contenedores) es una pieza más, `programa/<nombre>`. La versión que corre la imprime un comando de lectura; la nueva
+   sale de las publicaciones de su repositorio público o, si es un paquete del sistema, de los pendientes de la foto.
+8. **Equipos** (0.6.0): lo que se actualiza por su vía (un hipervisor, un controlador de dominio). Un lector de la
+   instancia, que solo lee, dice qué versión corre, qué tiene pendiente, si pide reinicio y si se actualiza solo. El
+   vigía no aplica nada ahí: avisa si no se está actualizando (CONTRATO §11).
+9. **Sello** (0.6.0): lo que cambia sin que lo cambie el vigía abre `deriva-…`; `python -m vigia sellar` es el pase de
+   un despliegue legítimo (CONTRATO §10).
+10. **Incidentes** de lo que dura y solo una persona resuelve: servidor sin medir, parches de seguridad que no entran,
    KEV sin arreglo en algo expuesto, máquina virtual ausente, pausa de más, plazos que la configuración no puede
    cumplir, fin de soporte cerca.
-8. **Registro**: una ficha Markdown por corrida, con índice, un resumen corto para una persona y un latido para un
+11. **Registro**: una ficha Markdown por corrida, con índice, un resumen corto para una persona y un latido para un
    monitor de afuera (`python -m vigia salud`).
 
 **Aplicar** (`python -m vigia aplicar`): una pasada del ejecutor.
@@ -41,12 +49,16 @@ Solo biblioteca estándar de Python (3.9 en adelante). No es un plugin del bot: 
 3. Fuera de la ventana no sigue (salvo `--presente`). Un servidor por ventana. En la ventana de urgencia solo toma lo
    urgente, sin esperar la maduración y después de comprobar con el escáner que la versión nueva ya no tiene la falla.
 4. Observa de nuevo y, para cada candidata, pasa las compuertas en orden: versión, tipo de acción habilitado, acciones
-   definidas, estreno, imagen fija por huella, vuelta atrás exacta, servicios, sin escalar y respaldo vigente.
+   definidas, estreno, imagen fija por huella, vuelta atrás exacta, servicios, sin escalar, sin deriva y respaldo
+   vigente.
 5. Para cada servicio que usa la imagen: deja la intención en el diario, llama `aplicar_imagen`, espera a que el servicio
    corra **con esa imagen** y esté sano, y llama `verificar`. Si algo falla, llama `volver_imagen` con la referencia
    exacta que había y verifica de nuevo. Una pieza con datos se copia antes y, si falla, se repone esa copia primero.
+   Un programa: `instalar_programa`, espera a que imprima la versión pedida y llama `verificar_programa`; si algo falla,
+   `volver_programa` con la versión exacta que había.
 6. El reinicio del servidor va último: mide el arranque, reinicia, espera que vuelva todo y verifica.
-7. Deja un acta con cada compuerta y, si hace falta una persona, un aviso. Un estreno pendiente o una candidata trabada
+7. Lo que el vigía cambió y verificó queda sellado. Cada pasada, aunque no aplique nada, mira también el sello.
+8. Deja un acta con cada compuerta y, si hace falta una persona, un aviso. Un estreno pendiente o una candidata trabada
    dos ventanas seguidas también se avisan: nada queda frenado en silencio.
 
 **Vigilar** (`python -m vigia chequear`, cada 5 minutos; CONTRATO §9): un motor, muchos sensores.
@@ -84,13 +96,16 @@ Nada en un servidor. Llama **acciones con nombre**, de una lista cerrada, que la
 | `volver_propia` | `{servicio}`, `{base}` | dejarlo corriendo con la imagen armada sobre la base anterior |
 | `reiniciar` | nada | reiniciar el servidor |
 | `verificar_servidor` | nada | probar que el servidor quedó bien después de arrancar |
+| `instalar_programa` | `{programa}`, `{version}` | bajar esa versión del programa, verificar su firma e instalarla |
+| `verificar_programa` | `{programa}` | probar que el programa funciona de verdad |
+| `volver_programa` | `{programa}`, `{version}` | instalar la versión que corría antes |
 
 Toda acción de un servicio puede usar también `{proyecto}`, el proyecto de compose: hace falta cuando dos proyectos tienen
 un servicio con el mismo nombre.
 
 La salida de una acción no se guarda: solo si salió con cero. Los valores se validan antes de armar el comando.
 
-Cuatro tipos de acción (`playbook`):
+Cinco tipos de acción (`playbook`):
 
 - `imagen`, para un servicio cuya vuelta atrás es volver a la imagen anterior. **No sirve para una pieza que migra datos
   al actualizarse** (una base, un servidor de chat, un forge): volver a la imagen no deshace la migración.
@@ -104,6 +119,8 @@ Cuatro tipos de acción (`playbook`):
 - `reinicio`, para la pieza `sistema`. **No tiene vuelta atrás**: va último en la pasada, nunca después de una falla, y
   si el servidor no vuelve o no vuelve todo lo que corría, escala. Si el vigía corre en el mismo servidor, el reinicio lo
   corta: la instancia corre una pasada de `aplicar` al arrancar y esa pasada lo resuelve midiendo.
+- `programa`, para un programa de `programas`. Lo que se mide es la versión que imprime; su vuelta atrás es instalar la
+  versión exacta de hoy. Verificar la firma de lo que baja es de la instancia.
 
 **El aviso.** Cada incidente deja un archivo y, si la instancia definió `aviso`, se lo pasa a ese comando. Una instancia
 avisa por chat y otra por mail: el vigía no sabe cuál, y el canal no puede depender de lo que el vigía actualiza.
@@ -119,12 +136,15 @@ Odoo pide además su ensayo en la copia de pruebas: todavía no está.
 
 - Odoo: ensayo en la copia de pruebas con batería antes y después. Hasta entonces, Odoo queda con nivel `nunca`.
 - Instalar paquetes del sistema: los instala la rutina desatendida de la distribución; el vigía avisa si no entran.
-- Actualizar un addon montado: solo informa si su commit es distinto del remoto.
+- Actualizar un addon montado: solo informa si su commit es distinto del remoto (y, con `sellado`, si cambió sin el
+  vigía).
+- Actualizar un equipo: solo lo lee y avisa. El lector de ejemplo para Windows no se probó contra un equipo real.
 - Las dependencias de las aplicaciones propias: entran al rehacer la imagen (`propia`).
 
 **Lo que se dejó afuera a propósito.** El dictamen de un modelo (solo podía frenar, y un «sin objeciones» nunca fue
-permiso: las compuertas ya frenan con datos) y las publicaciones de proyectos como fuente (lo que se puede aplicar es lo
-que está en el registro de imágenes; el escáner y la lista de explotadas cubren la seguridad).
+permiso: las compuertas ya frenan con datos) y las publicaciones de proyectos como fuente de imágenes (lo que se puede
+aplicar es lo que está en el registro de imágenes; el escáner y la lista de explotadas cubren la seguridad). Un programa
+no tiene registro: para él, su publicación es la fuente (0.6.0).
 
 ## Uso
 
@@ -138,6 +158,7 @@ python -m vigia salud --config vigia.json      # para un monitor de afuera: 0 bi
 python -m vigia resuelto --config vigia.json <incidente>   # una persona: «esto ya está», levanta el bloqueo
 python -m vigia foto                           # la foto de este servidor, en JSON
 python -m vigia chequear --config vigia.json   # los chequeos que tocan; 3 si hay otra pasada de chequear en curso
+python -m vigia sellar --config vigia.json <servidor> <servicio|repo>   # una persona acepta lo que corre como lo sellado
 ```
 
 La primera corrida no pide instalar nada en el servidor: desde otra máquina, con un lector por ssh (ver el ejemplo).
@@ -148,7 +169,8 @@ la próxima corrida después de cada reinicio (`verificar_servidor`). Con lo mí
 - `aplicar` todos los días dentro de la ventana de urgencia y en la ventana ordinaria; y una vez al arrancar el servidor,
   para resolver un reinicio que cortó al propio vigía;
 - `salud` desde un monitor que no vive en lo que el vigía vigila, con aviso si da distinto de cero.
-- `chequear` cada 5 minutos (`OnCalendar=*:0/5`), si hay `chequeos`; con `latido`, también es el que más seguido late.
+- `chequear` cada 5 minutos (`OnCalendar=*:0/5`), si hay `chequeos` o `sello.cada_min`; con `latido`, también es el
+  que más seguido late.
 
 **Una hoja remota** (lector por ssh) se observa; para que tenga vulnerabilidades, clases, urgencia y la compuerta de
 arreglo comprobado, se le declara su propio `escaner`: un comando, en lista, que corre el escáner en la hoja (por
@@ -162,7 +184,7 @@ ejemplo, el mismo ssh con `trivy image --quiet --format json`). Sin él, su esc�
 |---|---|
 | `servidores` | Lista de `{nombre, lector, escaner}`. `lector` es `"local"` o un comando (lista) que recibe `foto.py` por la entrada. `escaner` (opcional) es el comando (lista) del escáner propio de una hoja; se le agrega la imagen. |
 | `propias` | Prefijos de imágenes propias. No se consultan afuera. |
-| `componentes` | Por pieza (`registro/repositorio`): `nivel` (`nunca`, `patch`, `minor`), `expuesto`, `linea`, `base`, `playbook`, `nota`, `rama` y `soporte_hasta`. |
+| `componentes` | Por pieza (`registro/repositorio`): `nivel` (`nunca`, `patch`, `minor`), `expuesto`, `linea`, `base`, `playbook`, `nota`, `rama`, `soporte_hasta` y `sello` (CONTRATO §10). |
 | `por_defecto` | Lo que vale para una pieza sin declarar. De fábrica: `nivel: nunca`, sin tipo de acción. |
 | `clases` | Por clase (`kev_expuesto`, `alta_expuesta`, `alta_interna`, `ordinario`): `plazo_h`, `maduracion_h` y `ventana` (`diaria` u `ordinaria`). De fábrica: 24/0/diaria, 72/24/diaria, 168/72/diaria y 720/168/ordinaria (CONTRATO §3). |
 | `maduracion_dias`, `plazos_h` | Las claves de antes: la maduración de `ordinario`, en días, y el plazo de cada clase. Siguen valiendo; si dicen distinto que `clases`, no carga. |
@@ -180,9 +202,12 @@ ejemplo, el mismo ssh con `trivy image --quiet --format json`). Sin él, su esc�
 | `sistema_plazo_h` | Horas con parches de seguridad del sistema pendientes antes de avisar. De fábrica, 72. |
 | `pausa_max_dias` | Días con el archivo `PAUSA` antes de avisar. De fábrica, 7. |
 | `maquinas` | `{archivo, vigencia_s, esperadas: {nombre: {servidor, apagada, sin_vigia}}}`: el censo de máquinas virtuales (CONTRATO §8). |
-| `repos` | Lista de `{nombre, servidor, local, remoto, rama}`: repositorios montados, por commit (CONTRATO §8). |
+| `repos` | Lista de `{nombre, servidor, local, remoto, rama, sellado}`: repositorios montados, por commit (CONTRATO §8). Con `sellado`, un commit que cambia sin el vigía abre `deriva-repo-<nombre>` (§10). |
 | `chequeos` | Lista de `{nombre, tipo, cada_min, tolerancia_min, tope_s}` y las claves de su tipo: `https` (`url`, `estados`, `contiene`), `certificado` (`host`, `puerto`, `dias_minimos`), `dominio` (`url` del RDAP, `dias_minimos`) o `comando` (`comando`, en lista). Ver CONTRATO §9. |
 | `latido` | Comando (lista) que se llama al terminar bien cada corrida, pasada del ejecutor y `chequear`, con qué terminó y cuántos incidentes hay abiertos. Es para un monitor fuera de banda; si falla, no frena nada. |
+| `sello` | `{cada_min}`: cada cuánto mira el sello `chequear` (de 1 a 10080). Sin esta clave lo miran solo la corrida y el ejecutor. Qué se sella lo dice `sello` en cada componente y `sellado` en cada repositorio (CONTRATO §10). |
+| `equipos` | Lista de `{nombre, lector, tope_s}`: lo que se actualiza por su vía. `lector` es un comando (lista) que solo lee e imprime la lectura de `esquema: 1`; `tope_s`, de 1 a 600 (de fábrica, 120). Ver CONTRATO §11 y `ejemplo/equipo-windows.ps1`. |
+| `programas` | Lista de `{nombre, servidor, version, fuente}` y, como un componente, `nivel`, `linea`, `rama`, `soporte_hasta`, `playbook` (solo `programa`) y `nota`. `version` es un comando (lista) que imprime la versión que corre; `fuente`, `{"github": "dueño/repo"}` o `{"paquete": "nombre"}`. No hereda `por_defecto`. Ver CONTRATO §3. |
 
 La pieza `sistema` se declara como cualquier componente: `"sistema": {"nivel": "patch", "playbook": "reinicio"}`. De
 fábrica tiene nivel `nunca`: el vigía solo informa que el servidor pide reinicio.
@@ -213,4 +238,7 @@ del tope, las clases y sus claves viejas, la ventana diaria con el arreglo compr
 versión rearmada, la rama de soporte y la hoja con su escáner.
 `tests/test_chequeos.py` cubre la vigilancia continua de 0.6.0: cada tipo de chequeo (con un `pedir` de mentira para
 https y RDAP, una conexión TLS de mentira y comandos de mentira que corren acá), sus incidentes y avisos, lo que toca según
-`cada_min`, los dos candados nuevos y el latido.
+`cada_min`, los dos candados nuevos y el latido. `tests/test_sello.py`, `tests/test_equipos.py` y `tests/test_programas.py`
+cubren 0.6.0-dev.2, un caso por regla: la deriva, su pase y el resellado tras aplicar, volver y resolver un corte, cuándo se
+mira y lo que el ejecutor deja escalado; la lectura de un equipo, bien y fuera de forma, y cada uno de sus incidentes; un
+programa de punta a punta, con su vuelta atrás, sus fallas y cada corte.
