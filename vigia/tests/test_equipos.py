@@ -188,5 +188,30 @@ class LectorDeEjemplo(unittest.TestCase):
             self.assertRegex(codigo, rf"\b{re.escape(campo)}\b")
 
 
+def lector_de_ejemplo():
+    """El código del lector de ejemplo para Windows, sin sus comentarios."""
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(raiz, "ejemplo", "equipo-windows.ps1"), encoding="utf-8") as f:
+        return "\n".join(l.split("#", 1)[0] for l in f.read().splitlines())
+
+
+class RevisionDev2(Equipos):
+    """Un caso por cada hallazgo de la revisión independiente de 0.6.0-dev.2 que toca los equipos, con su número."""
+
+    # 4
+    def test_4_el_lector_de_ejemplo_toma_solo_una_busqueda_completa(self):
+        # No se puede probar acá contra Windows Update: se verifica el texto. Entre la búsqueda y la lista que se publica,
+        # el lector mira el código de resultado (2: salió bien) y las advertencias, y si no es un éxito completo lanza:
+        # el `catch` deja los pendientes en null, nunca una lista vacía que cerraría `equipo-seguridad`.
+        codigo = lector_de_ejemplo()
+        inicio, fin = codigo.index(".Search("), codigo.index("$pendientes = $lista")
+        bloque = codigo[inicio:fin]
+        self.assertRegex(bloque, r"\$hallados\.ResultCode\s+-ne\s+2\b")
+        self.assertRegex(bloque, r"\$null\s+-eq\s+\$hallados\.Warnings\b")
+        self.assertRegex(bloque, r"\$hallados\.Warnings\.Count\s+-ne\s+0\b")
+        self.assertLess(bloque.index("throw"), bloque.index("foreach"))           # antes de armar la lista
+        self.assertRegex(codigo[fin:], r"^\$pendientes = \$lista\s*\}\s*catch\s*\{\s*\$pendientes\s*=\s*\$null\s*\}")
+
+
 if __name__ == "__main__":
     unittest.main()

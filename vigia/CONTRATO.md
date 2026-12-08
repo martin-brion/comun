@@ -555,4 +555,6 @@ cierra el incidente de ese campo. Un lector que falla, no termina en `tope_s` o 
 Un equipo que la configuración deja de declarar cierra sus incidentes y olvida su historia.
 
 **El lector de ejemplo para Windows** (`ejemplo/equipo-windows.ps1`) lee Windows Update, el registro y la directiva de
-actualizaciones; no instala, no baja ni cambia nada. **No se probó contra un equipo real.**
+actualizaciones; no instala, no baja ni cambia nada. Una búsqueda de Windows Update que no terminó bien del todo (un
+resultado distinto de «salió bien», o con advertencias: puede ser parcial) da `pendientes: null`, nunca una lista vacía.
+**No se probó contra un equipo real.**

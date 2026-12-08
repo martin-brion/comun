@@ -13,7 +13,7 @@
 # - disponible: null. Windows no publica «una versión siguiente»: lo que falta va en `pendientes`.
 # - pendientes: lo que el propio Windows Update ofrece y no está instalado. `seguridad` si es de la categoría de
 #   actualizaciones de seguridad o trae la severidad de su boletín. La búsqueda consulta el servicio de actualizaciones:
-#   pregunta, no baja nada.
+#   pregunta, no baja nada. Si no terminó bien del todo (con errores, con advertencias o parcial), null.
 # - reinicio_pedido: si Windows Update o el servicio de componentes piden reiniciar.
 # - automaticas: si se instalan solas, por directiva o por la configuración del agente. Sin una ni otra, null.
 # - ultima_instalacion: la última instalación que salió bien, del historial de Windows Update.
@@ -47,6 +47,12 @@ try {
     $sesion = New-Object -ComObject Microsoft.Update.Session
     $buscador = $sesion.CreateUpdateSearcher()
     $hallados = $buscador.Search('IsInstalled=0 and IsHidden=0')
+    # Solo una búsqueda completa cuenta: ResultCode 2 (orcSucceeded) y ninguna advertencia. Una que terminó con errores
+    # (3), con advertencias o parcial puede no traer justo lo pendiente: eso es null («no se pudo medir»), nunca una
+    # lista vacía que diga «nada pendiente».
+    if ($hallados.ResultCode -ne 2 -or $null -eq $hallados.Warnings -or $hallados.Warnings.Count -ne 0) {
+        throw 'busqueda incompleta'
+    }
     $lista = @()
     foreach ($u in $hallados.Updates) {
         $seguridad = -not [string]::IsNullOrEmpty($u.MsrcSeverity)
