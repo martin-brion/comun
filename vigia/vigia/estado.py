@@ -73,9 +73,11 @@ def registrar(db, servidor, piezas, ahora):
             fila = db.execute("SELECT estado FROM candidatas WHERE id = ?", (c["id"],)).fetchone()
             if fila is None:
                 # Si reemplaza a otra candidata abierta de la misma pieza (salió una versión más), hereda su fecha: el
-                # plazo cuenta desde que la pieza quedó atrasada, no desde la última publicación.
+                # plazo cuenta desde que la pieza quedó atrasada, no desde la última publicación. Solo de una que parte
+                # de la misma versión: si la pieza se actualizó, el atraso de antes terminó y el plazo empieza de nuevo.
                 previa = db.execute("SELECT MIN(detectada) AS d FROM candidatas WHERE servidor = ? AND pieza = ? AND "
-                                    "estado IN (?,?,?)", (servidor, c["pieza"]) + ABIERTOS).fetchone()["d"]
+                                    "actual = ? AND estado IN (?,?,?)",
+                                    (servidor, c["pieza"], c["actual"]) + ABIERTOS).fetchone()["d"]
                 db.execute("INSERT INTO candidatas (id, servidor, pieza, actual, propuesta, salto, estado, detectada, "
                            "actualizada, datos) VALUES (?,?,?,?,?,?,?,?,?,?)",
                            (c["id"], servidor, c["pieza"], c["actual"], c["propuesta"], c["salto"], "detectada",
@@ -88,7 +90,8 @@ def registrar(db, servidor, piezas, ahora):
                 # Una candidata que se había cerrado o descartado vuelve a aparecer (por ejemplo, una vuelta atrás, o
                 # 16.16 → 16.17 → 16.16). Si otra de la misma pieza sigue abierta, hereda su fecha.
                 previa = db.execute("SELECT MIN(detectada) AS d FROM candidatas WHERE servidor = ? AND pieza = ? AND "
-                                    "estado IN (?,?,?) AND id != ?", (servidor, c["pieza"]) + ABIERTOS + (c["id"],)).fetchone()["d"]
+                                    "actual = ? AND estado IN (?,?,?) AND id != ?",
+                                    (servidor, c["pieza"], c["actual"]) + ABIERTOS + (c["id"],)).fetchone()["d"]
                 db.execute("UPDATE candidatas SET estado = 'detectada', motivo = '', detectada = ?, actualizada = ?, "
                            "actual = ?, datos = ? WHERE id = ?",
                            (previa or ahora, ahora, c["actual"], json.dumps(c, sort_keys=True), c["id"]))
