@@ -23,6 +23,7 @@ Ideas de capacidad, workflow o herramientas que todavía no se construyen. Lo de
 | 13 | Baja | mail: sustituir una función de texto desde `outlook_mail` llega al componente | `texto_a_html` y `_aviso_firma_a_mano` viven en `mail.texto`: un `patch.object(outlook_mail, …)` no cambia lo que el componente usa por dentro | S `[SUPUESTO]` | idea | revisión independiente de mail 0.1.0 |
 | 15 | Media | informe: el atlas en niveles para una persona, hasta llegar al markdown | El atlas muestra el markdown de la casa casi tal cual: duro, formal, centrado en la vigencia y el origen. A una persona le faltan uno o dos niveles entre el mapa y el archivo | M `[SUPUESTO]` | idea; una maqueta gustó, falta resolver cómo se llega al markdown | maqueta revisada por el dueño |
 | 16 | Media | archivo: la baja frena ante una raíz que no es el store | La baja de un mensaje llama a la validación de la raíz pero no mira su resultado: con una carpeta local que se llama como el store, trabaja ahí y dice que terminó | S `[SUPUESTO]` | aprobada | porte de la herramienta de archivo de correo (archivo 0.1.0-dev.1) |
+| 18 | Alta | vigia: plazos que el propio vigía pueda cumplir | Con la maduración y una ventana semanal, una pieza con fallas altas vence su plazo en la operación normal, expuesta (72 h) o interna (7 días): el aviso sale siempre y deja de decir que algo anda mal | M `[SUPUESTO]` | en evaluación | avisos de plazo vencido en uso real (vigia 0.5.0-dev.2) |
 
 Estados: `idea → en evaluación → aprobada → en curso → hecha / descartada`.
 
@@ -170,3 +171,32 @@ Estados: `idea → en evaluación → aprobada → en curso → hecha / descarta
 - **Propuesta:** `scripts/test.sh` los rechaza en todo el repo, sin excepciones, y una prueba planta uno y espera el
   rechazo.
 - **Plan:** S. Lo dispara el dueño, antes de traer código de una copia que no sea la suya.
+
+### 18 · vigia: plazos que el propio vigía pueda cumplir
+
+- **Problema:** el plazo cuenta desde que se detecta la candidata, pero para entrar la versión espera la maduración (7
+  días de fábrica) y después la ventana ordinaria (semanal en las instancias): entra entre 7 y 14 días después de
+  publicada. Con fallas altas, una pieza expuesta tiene 72 h y una interna, 7 días. Las dos vencen antes de poder
+  entrar, sin que nada falle. Bajar la maduración a 3 días no alcanza: con ventana semanal, el aviso sigue saliendo en
+  6 de cada 7 casos o más. Se suman dos causas:
+  - **La clase del plazo** sale de las altas de lo que corre, aunque la candidata no arregle ninguna.
+  - **Herencia de la fecha (error):** en `estado.registrar`, la candidata nueva hereda la fecha de una abierta de la
+    misma pieza antes de que el segundo recorrido cierre esa abierta porque la pieza ya se actualizó. Una pieza recién
+    actualizada nace con el plazo vencido.
+- **Propuesta,** en este orden:
+  1. Heredar la fecha solo de una abierta con el mismo `actual`: si la pieza se movió, el plazo empieza de nuevo.
+  2. La clase del plazo por lo que arregla la candidata. El escáner revisa la propuesta por su huella, como ya hace en
+     la urgencia. Si no arregla altas, la clase es `ordinario`.
+  3. Por clase, además del plazo, maduración y ventana. Una candidata que arregla altas en una pieza expuesta madura
+     en 24 h `[SUPUESTO]` y entra en la ventana diaria, con la compuerta de arreglo comprobado. Una interna que arregla
+     altas, en 3 días `[SUPUESTO]` y también en la diaria. El resto, como hoy. El KEV expuesto sigue sin maduración.
+  4. Una configuración que no puede cumplir sus plazos no carga: para cada clase, maduración + espera máxima a su
+     ventana + un reintento tiene que caber en el plazo.
+- **Descartado:** contar el plazo desde que la versión madura, o desde la primera ventana en que podía entrar. Apaga el
+  aviso estirando la exposición sin que nadie lo decida: con 7 días y ventana semanal, una pieza expuesta con altas
+  quedaría de 10 a 14 días sin aviso.
+- **Relacionados, aparte:** seguir una rama de soporte largo declarada, con su fin de soporte, y proponer la misma
+  versión rearmada cuando arregla altas. Con 2 y una rama declarada, una candidata fuera de política deja de vencer
+  por ruido sin tocar la regla de 0.5.0 de que una pieza que no se actualiza sola también vence su plazo.
+- **Plan:** contrato primero (§1.17, §3 y §6). Pruebas con fechas inventadas para cada clase (publicada, detectada,
+  madura, ventana, vence) y la del error, con una pieza actualizada en la misma corrida. Versión menor: 0.6.0.
