@@ -412,6 +412,7 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
     try:
         sello._olvidar(cfg, db, ahora)
         for servidor in cfg["servidores"]:
+            antes = estado.movimiento(db, servidor["nombre"])       # el ejecutor, antes de la foto (para el sello)
             t = tomar(servidor, ahora, cfg["foto_vigencia_s"])
             sin_medir = t["estado"] != "ok" or t["foto"]["contenedores"] is None
             _durable(db, f"sin-medir-{servidor['nombre']}", sin_medir, ahora, SIN_MEDIR_S, "servidor sin medir",
@@ -422,9 +423,9 @@ def _correr(cfg, ahora, tomar, pedir, escanear, con_fuentes, leer_local=repos._c
                                    "piezas": None, "errores": []})
                 continue
             foto = t["foto"]
-            if not estado.en_curso(db, servidor["nombre"]):
-                # Mientras el ejecutor tiene algo abierto ahí (un corte lo dejó), lo que cambió puede ser obra suya.
-                sello.revisar_servidor(cfg, db, servidor["nombre"], foto, ahora)
+            # Mientras el ejecutor tiene algo abierto ahí (un corte lo dejó), o si se movió mientras se medía, lo que cambió
+            # puede ser obra suya: no se mira.
+            sello.revisar_servidor(cfg, db, servidor["nombre"], foto, ahora, antes)
             sis = analisis.sistema(foto)
             _sistema(cfg, db, servidor["nombre"], sis, ahora)
             piezas = analisis.piezas(cfg, servidor["nombre"], foto, consultar, detalle, ahora, fechas)

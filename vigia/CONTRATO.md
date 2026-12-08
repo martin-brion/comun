@@ -248,8 +248,8 @@ está muerto. Solo lee.
 avisa su cierre), se levanta el bloqueo del servidor y la candidata escalada vuelve a quedar a la vista.
 
 `python -m vigia sellar --config … <servidor> <servicio|repo>`: una persona acepta lo que corre como lo sellado (§10). Sale
-con 0 si quedó sellado, 1 si no se pudo (no se pudo medir, no existe, no corre, no tiene sello o el ejecutor tiene algo
-abierto en ese servidor) y 2 con la configuración inválida.
+con 0 si quedó sellado, 1 si no se pudo (no se pudo medir, no existe, no corre, no tiene sello, o el ejecutor tiene algo
+abierto en ese servidor o se movió mientras se medía) y 2 con la configuración inválida.
 
 La ficha de la corrida suma, si hay `equipos`, la lectura de cada uno (§11).
 
@@ -507,6 +507,9 @@ del contenedor. Con `sellado: true` en un repositorio de `repos`, su commit loca
 servidor para hoy o con el servidor esperando a una persona); y, si se declara `sello.cada_min` (de 1 a 10080), en
 `chequear`, con su mismo margen. Un servidor donde el ejecutor tiene un paso o un intento abierto no se mira, y tampoco
 si el ejecutor se movió mientras se lo medía: el que está cambiando algo es el vigía. Queda para la mirada siguiente.
+Esa validación y la decisión sobre el sello son una sola transacción de la base, con el permiso de escritura tomado
+desde el principio: el ejecutor deja su intención con una escritura antes de cambiar algo, así que o se movió antes (y
+no se decide nada) o espera y se mueve después, sobre lo ya decidido.
 
 | Caso | Qué hace |
 |---|---|
@@ -521,7 +524,8 @@ si el ejecutor se movió mientras se lo medía: el que está cambiando algo es e
 **El pase.** `python -m vigia sellar --config … <servidor> <servicio|repo>` (§5) mide en ese momento lo que corre y lo deja
 como lo sellado; la deriva se cierra. Así entra un despliegue legítimo. Acepta `proyecto/servicio` o solo el servicio si
 no hay dos con ese nombre. No sella lo que no se pudo medir, ni lo que no corre (un servicio sin contenedores en
-marcha), ni algo sin sello, ni en un servidor donde el ejecutor tiene algo abierto.
+marcha), ni algo sin sello, ni en un servidor donde el ejecutor tiene algo abierto o se movió mientras se medía (la
+misma validación, en la misma transacción que el pase).
 
 **Con una deriva abierta** el ejecutor no aplica nada sobre ese servicio (§6, compuerta 9).
 

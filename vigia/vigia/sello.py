@@ -78,11 +78,24 @@ def _olvidar(cfg, db, ahora):
             estado.cerrar_incidente(db, incidente(f["servidor"], f["clave"]), ahora)
 
 
-def revisar_servidor(cfg, db, servidor, foto, ahora):
-    """Compara lo que corre en un servidor con lo sellado. Lo que no corre no se compara: no se sabe qué correría."""
+def revisar_servidor(cfg, db, servidor, foto, ahora, antes):
+    """Compara lo que corre en un servidor con lo sellado. Lo que no corre no se compara: no se sabe qué correría.
+
+    `antes` es el movimiento del ejecutor en ese servidor (`estado.movimiento`) medido antes de sacar la foto. La
+    validación de que no cambió (y de que no tiene nada abierto) y la decisión sobre el sello son una sola transacción:
+    el ejecutor deja su intención antes de cambiar algo, así que o se movió antes (y no se decide nada: queda para la
+    mirada siguiente) o se mueve después, sobre lo ya decidido. Devuelve si se miró."""
     if foto["contenedores"] is None:
-        return
+        return False
     actuales = servicios(cfg, foto)
+    with estado.atomica(db):
+        if any(antes[2:]) or estado.movimiento(db, servidor) != antes:
+            return False
+        _decidir(cfg, db, servidor, actuales, ahora)
+    return True
+
+
+def _decidir(cfg, db, servidor, actuales, ahora):
     guardados = estado.sellos(db, servidor)
     nuevos, retomados = [], []
     for k in sorted(set(actuales) | set(guardados)):
@@ -165,9 +178,9 @@ def revisar_todo(cfg, db, tomar, leer_local, ahora):
             if any(antes[2:]):
                 continue
             t = tomar(s, ahora, cfg["foto_vigencia_s"])
-            if t["estado"] != "ok" or estado.movimiento(db, s["nombre"]) != antes:
+            if t["estado"] != "ok":
                 continue
-            revisar_servidor(cfg, db, s["nombre"], t["foto"], ahora)
+            revisar_servidor(cfg, db, s["nombre"], t["foto"], ahora, antes)
     if any(r["sellado"] for r in cfg["repos"]):
         revisar_repos(cfg, db, {r["nombre"]: repos.local(r["local"], leer_local) for r in cfg["repos"] if r["sellado"]},
                       ahora)
@@ -207,7 +220,8 @@ def sellar(cfg, servidor, cual, ahora, tomar, leer_local=repos._correr):
         s = next((x for x in cfg["servidores"] if x["nombre"] == servidor), None)
         if s is None:
             return False, f"no hay un servidor {servidor} en la configuración"
-        if estado.en_curso(db, servidor):
+        antes = estado.movimiento(db, servidor)
+        if any(antes[2:]):
             return False, f"el vigía tiene algo abierto en {servidor}: probar cuando termine"
         t = tomar(s, ahora, cfg["foto_vigencia_s"])
         if t["estado"] != "ok" or t["foto"]["contenedores"] is None:
@@ -222,10 +236,15 @@ def sellar(cfg, servidor, cual, ahora, tomar, leer_local=repos._correr):
             cual = iguales[0]
         huella, piezas = actuales[cual]
         pieza = next((p for p in piezas if _activo(cfg, p)), None)
-        if pieza is None and not estado.sellos(db, servidor).get(cual):
-            return False, f"{cual} no tiene sello en la configuración"
-        estado.sellar(db, servidor, cual, huella, pieza or piezas[0], ahora)
-        estado.cerrar_incidente(db, incidente(servidor, cual), ahora)
+        # Como en la mirada: la validación de que el ejecutor no se movió mientras se medía y el pase, en una sola
+        # transacción. Un intento que empieza mientras tanto frena el pase.
+        with estado.atomica(db):
+            if estado.movimiento(db, servidor) != antes:
+                return False, f"el vigía se movió en {servidor} mientras se medía: probar de nuevo"
+            if pieza is None and not estado.sellos(db, servidor).get(cual):
+                return False, f"{cual} no tiene sello en la configuración"
+            estado.sellar(db, servidor, cual, huella, pieza or piezas[0], ahora)
+            estado.cerrar_incidente(db, incidente(servidor, cual), ahora)
         return True, f"{cual} sellado en {servidor}: {_corta(huella)}"
     finally:
         db.close()

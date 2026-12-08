@@ -7,6 +7,7 @@ ensayada, programada. Una pieza que esta corrida no pudo medir no cierra ni desc
 
 El diario guarda la intención antes de cada efecto y su resultado después: tras un corte se sabe qué quedó a medias.
 """
+import contextlib
 import json
 import os
 import sqlite3
@@ -43,6 +44,31 @@ ESCANEO_S = 24 * 3600              # un escaneo de una huella vale un día: desp
 # `apertura` cuenta las veces que un incidente se abrió de nuevo: un aviso confirma exactamente la apertura que mandó.
 _AGREGADAS = {"incidentes": (("tipo", "TEXT NOT NULL DEFAULT 'incidente'"), ("cierre_avisado", "INTEGER"),
                              ("apertura", "INTEGER NOT NULL DEFAULT 0"))}
+_ATOMICAS = set()                  # las conexiones (por su id) que están dentro de `atomica`
+
+
+def _tx(db):
+    """La transacción de una escritura de este módulo: la suya (`with db`, corta) o, dentro de `atomica`, la de afuera."""
+    return contextlib.nullcontext() if id(db) in _ATOMICAS else db
+
+
+@contextlib.contextmanager
+def atomica(db):
+    """Una sola transacción, con el permiso de escritura tomado desde el principio (BEGIN IMMEDIATE): lo que se lee
+    adentro no cambia hasta que termina, porque ningún otro proceso escribe en el medio (el que quiere escribir espera,
+    como con cualquier escritura). Las funciones de este módulo que se llaman adentro se suman a ella. Así se valida que
+    el ejecutor no se movió (`movimiento`) y se decide sobre el sello en una sola operación: el ejecutor deja su
+    intención en el diario con una escritura, antes de cambiar nada."""
+    db.execute("BEGIN IMMEDIATE")
+    _ATOMICAS.add(id(db))
+    try:
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        _ATOMICAS.discard(id(db))
 
 
 def abrir(directorio):
@@ -53,7 +79,7 @@ def abrir(directorio):
     db.executescript(_ESQUEMA)
     for tabla, columnas in _AGREGADAS.items():
         hay = {f["name"] for f in db.execute(f"PRAGMA table_info({tabla})")}
-        with db:
+        with _tx(db):
             for nombre, tipo in columnas:
                 if nombre not in hay:
                     db.execute(f"ALTER TABLE {tabla} ADD COLUMN {nombre} {tipo}")
@@ -69,7 +95,7 @@ def registrar(db, servidor, piezas, ahora):
     cambios = {"nuevas": [], "cerradas": [], "descartadas": []}
     if piezas is None:
         return cambios
-    with db:
+    with _tx(db):
         # Varias imágenes pueden tener el mismo nombre de pieza (por ejemplo, una propia rehecha en un servicio y no en
         # otro): se mira cada una, y una que no se pudo medir deja todo como está.
         medidas, sin_medir = {}, {p["pieza"] for p in piezas if p["estado"] == "desconocido"}
@@ -166,20 +192,20 @@ def candidata(db, identificador):
 
 
 def pasar(db, identificador, estado, motivo, ahora):
-    with db:
+    with _tx(db):
         db.execute("UPDATE candidatas SET estado = ?, motivo = ?, actualizada = ? WHERE id = ?",
                    (estado, motivo, ahora, identificador))
 
 
 def intencion(db, candidata_id, servidor, paso, datos, ahora):
     """Deja escrito lo que se va a hacer ANTES de hacerlo. Devuelve el número de la entrada."""
-    with db:
+    with _tx(db):
         return db.execute("INSERT INTO diario (candidata, servidor, paso, datos, abierta) VALUES (?,?,?,?,?)",
                           (candidata_id, servidor, paso, json.dumps(datos, sort_keys=True), ahora)).lastrowid
 
 
 def resultado(db, n, valor, detalle, ahora):
-    with db:
+    with _tx(db):
         db.execute("UPDATE diario SET resultado = ?, detalle = ?, cerrada = ? WHERE n = ? AND resultado IS NULL",
                    (valor, detalle, ahora, n))
 
@@ -199,7 +225,7 @@ def estrenado(db, playbook):
 
 
 def estrenar(db, playbook, candidata_id, ahora):
-    with db:
+    with _tx(db):
         db.execute("INSERT OR IGNORE INTO estrenos (playbook, ts, candidata) VALUES (?,?,?)", (playbook, ahora, candidata_id))
 
 
@@ -214,18 +240,18 @@ def ultima_ventana(db, servidor):
 
 
 def tomar_ventana(db, fecha, servidor):
-    with db:
+    with _tx(db):
         db.execute("INSERT OR IGNORE INTO ventanas (fecha, servidor) VALUES (?,?)", (fecha, servidor))
 
 
 def contar_aplicada(db, fecha):
-    with db:
+    with _tx(db):
         db.execute("UPDATE ventanas SET aplicadas = aplicadas + 1 WHERE fecha = ?", (fecha,))
 
 
 def incidente(db, identificador, clase, texto, ahora):
     """Abre un incidente, una sola vez por identificador mientras siga abierto."""
-    with db:
+    with _tx(db):
         f = _preservar_cierre(db, identificador, ahora)
         if f is None:
             db.execute("INSERT INTO incidentes (id, clase, texto, abierto) VALUES (?,?,?,?)", (identificador, clase, texto, ahora))
@@ -236,7 +262,7 @@ def incidente(db, identificador, clase, texto, ahora):
 
 
 def cerrar_incidente(db, identificador, ahora):
-    with db:
+    with _tx(db):
         db.execute("UPDATE incidentes SET cerrado = ? WHERE id = ? AND cerrado IS NULL", (ahora, identificador))
 
 
@@ -260,7 +286,7 @@ def cerrar_por_prefijo(db, prefijo, ahora, salvo=()):
 
 def noticia(db, identificador, clase, texto, ahora):
     """Un aviso de una sola vez, sin incidente abierto (por ejemplo, una aplicación por urgencia): nada que cerrar."""
-    with db:
+    with _tx(db):
         db.execute("INSERT OR IGNORE INTO incidentes (id, clase, texto, abierto, cerrado, tipo) VALUES (?,?,?,?,?,?)",
                    (identificador, clase, texto, ahora, ahora, "noticia"))
 
@@ -282,7 +308,7 @@ def avisado(db, identificador, ahora, cierre=False, *, apertura, enviado=None):
     Y el cierre de la que salió se conserva: si era su primer aviso (`enviado`, la fila que se mandó, sin aviso previo),
     al reabrirla no se sabía que había salido y su cierre no quedó guardado. Sale ahora, como noticia aparte. Si era un
     recordatorio, su cierre ya lo guardó quien la reabrió."""
-    with db:
+    with _tx(db):
         n = db.execute(f"UPDATE incidentes SET {'cierre_avisado' if cierre else 'avisado'} = ? WHERE id = ? AND "
                        "apertura = ?", (ahora, identificador, apertura)).rowcount
         if (n == 0 and not cierre and enviado is not None and enviado.get("tipo") == "incidente"
@@ -303,7 +329,7 @@ def por_avisar_cierre(db, ahora):
 def bloqueo(db, candidata_id, compuerta, detalle, fecha):
     """Anota que una candidata frenó en una compuerta que solo destraba una persona. Devuelve en cuántas fechas
     distintas frenó seguido en esa misma compuerta."""
-    with db:
+    with _tx(db):
         f = db.execute("SELECT compuerta, fechas FROM bloqueos WHERE candidata = ?", (candidata_id,)).fetchone()
         fechas = json.loads(f["fechas"]) if f and f["compuerta"] == compuerta else []
         if fecha not in fechas:
@@ -314,20 +340,20 @@ def bloqueo(db, candidata_id, compuerta, detalle, fecha):
 
 
 def desbloquear(db, candidata_id):
-    with db:
+    with _tx(db):
         db.execute("DELETE FROM bloqueos WHERE candidata = ?", (candidata_id,))
 
 
 def abrir_intento(db, candidata_id, servidor, datos, ahora):
     """El intento entero sobre una candidata, antes de su primer paso: si un corte cae ENTRE dos pasos (todos los del
     diario ya cerrados), el intento sigue abierto y la pasada siguiente lo encuentra."""
-    with db:
+    with _tx(db):
         return db.execute("INSERT INTO intentos (candidata, servidor, datos, abierto) VALUES (?,?,?,?)",
                           (candidata_id, servidor, json.dumps(datos, sort_keys=True), ahora)).lastrowid
 
 
 def cerrar_intento(db, n, valor, ahora):
-    with db:
+    with _tx(db):
         db.execute("UPDATE intentos SET resultado = ?, cerrado = ? WHERE n = ? AND resultado IS NULL", (valor, ahora, n))
 
 
@@ -349,7 +375,7 @@ def _preservar_cierre(db, identificador, ahora):
 
 def contar_una_vez(db, fecha, intento, ahora):
     """Cuenta una aplicación en el tope de su ventana una sola vez por intento, aunque un corte haga repetir el cierre."""
-    with db:
+    with _tx(db):
         nueva = db.execute("INSERT OR IGNORE INTO marcas (clave, desde) VALUES (?,?)",
                            (f"contada:{intento}", ahora)).rowcount
         if nueva:
@@ -357,7 +383,7 @@ def contar_una_vez(db, fecha, intento, ahora):
 
 
 def marcar(db, clave, valor):
-    with db:
+    with _tx(db):
         db.execute("INSERT OR REPLACE INTO marcas (clave, desde) VALUES (?,?)", (clave, valor))
 
 
@@ -368,7 +394,7 @@ def marca(db, clave):
 
 
 def quitar_marca(db, clave):
-    with db:
+    with _tx(db):
         db.execute("DELETE FROM marcas WHERE clave = ?", (clave,))
 
 
@@ -381,7 +407,7 @@ def escalar(db, candidata_id, servidor, incidente, clase, texto, ahora, sellos=(
     """En una sola transacción: la candidata espera a una persona, el incidente se abre y el servidor queda bloqueado.
     Un corte no puede dejar una cosa sin la otra. El sello de los servicios que tocó (`sellos`: [(clave, pieza)]) queda
     suspendido hasta que se resuelva: lo que corre ahí lo cambió el vigía, y lo deja como lo deje una persona."""
-    with db:
+    with _tx(db):
         for clave, pieza in sellos:
             db.execute("INSERT OR IGNORE INTO sellos (servidor, clave, huella, pieza, ts, suspendido) VALUES "
                        "(?,?,'',?,?,?)", (servidor, clave, pieza, ahora, incidente))
@@ -401,7 +427,7 @@ def resolver(db, incidente, candidata_id, ahora):
     """Una persona dice que está resuelto, en una sola transacción: se cierra el incidente, se levanta su bloqueo y la
     candidata escalada vuelve a la vista. Se puede repetir: completa una resolución que un corte dejó a medias. False si
     no había nada que resolver."""
-    with db:
+    with _tx(db):
         abierto = db.execute("SELECT 1 FROM incidentes WHERE id = ? AND cerrado IS NULL AND tipo = 'incidente'",
                              (incidente,)).fetchone() is not None
         claves = [f["clave"] for f in db.execute("SELECT clave FROM marcas WHERE clave LIKE 'bloqueo:%'").fetchall()
@@ -418,12 +444,12 @@ def resolver(db, incidente, candidata_id, ahora):
 
 def bloquear(db, servidor, incidente, ahora):
     """En ese servidor no se aplica nada más hasta que el incidente se resuelva: sobrevive entre pasadas."""
-    with db:
+    with _tx(db):
         db.execute("INSERT OR IGNORE INTO marcas (clave, desde) VALUES (?,?)", (f"bloqueo:{servidor}:{incidente}", ahora))
 
 
 def desbloquear_incidente(db, incidente):
-    with db:
+    with _tx(db):
         for f in db.execute("SELECT clave FROM marcas WHERE clave LIKE 'bloqueo:%'").fetchall():
             if f["clave"].split(":", 2)[2] == incidente:
                 db.execute("DELETE FROM marcas WHERE clave = ?", (f["clave"],))
@@ -436,7 +462,7 @@ def bloqueados(db):
 def desde_conjunto(db, prefijo, claves, ahora):
     """Como `desde`, para un conjunto: anota cada clave presente, borra las que ya no están y devuelve la más vieja (o
     None si no queda ninguna)."""
-    with db:
+    with _tx(db):
         for f in db.execute("SELECT clave FROM marcas WHERE clave LIKE ?", (prefijo + "%",)).fetchall():
             if f["clave"][len(prefijo):] not in claves:
                 db.execute("DELETE FROM marcas WHERE clave = ?", (f["clave"],))
@@ -449,7 +475,7 @@ def desde_conjunto(db, prefijo, claves, ahora):
 def desde(db, clave, activa, ahora):
     """Desde cuándo sigue pasando algo (por ejemplo, un servidor que no se puede medir). Con `activa` falso se borra y
     devuelve None. Sirve para avisar solo lo que dura, no lo que se arregla solo."""
-    with db:
+    with _tx(db):
         if not activa:
             db.execute("DELETE FROM marcas WHERE clave = ?", (clave,))
             return None
@@ -467,14 +493,14 @@ def escaneo(db, huella, ahora):
 
 def guardar_escaneo(db, huella, resumen, ahora):
     """Guarda un escaneo que dio resultado (uno desconocido no se guarda: se vuelve a intentar) y borra los vencidos."""
-    with db:
+    with _tx(db):
         db.execute("DELETE FROM escaneos WHERE ts <= ?", (ahora - ESCANEO_S,))
         db.execute("INSERT OR REPLACE INTO escaneos (huella, ts, resumen) VALUES (?,?,?)",
                    (huella, ahora, json.dumps(resumen, sort_keys=True)))
 
 
 def anotar_corrida(db, ahora, resumen):
-    with db:
+    with _tx(db):
         db.execute("INSERT OR REPLACE INTO corridas (ts, resumen) VALUES (?, ?)", (ahora, json.dumps(resumen, sort_keys=True)))
 
 
@@ -496,7 +522,7 @@ def todos_los_sellos(db):
 def sellar(db, servidor, clave, huella, pieza, ahora, solo_si_nuevo=False):
     """Deja `huella` como lo sellado de esa clave y levanta su suspensión. Con `solo_si_nuevo`, solo si no había nada:
     devuelve True si lo selló (dos pasadas a la vez no anuncian dos veces el mismo sello nuevo)."""
-    with db:
+    with _tx(db):
         if solo_si_nuevo:
             return db.execute("INSERT OR IGNORE INTO sellos (servidor, clave, huella, pieza, ts) VALUES (?,?,?,?,?)",
                               (servidor, clave, huella, pieza, ahora)).rowcount == 1
@@ -506,7 +532,7 @@ def sellar(db, servidor, clave, huella, pieza, ahora, solo_si_nuevo=False):
 
 
 def olvidar_sello(db, servidor, clave):
-    with db:
+    with _tx(db):
         db.execute("DELETE FROM sellos WHERE servidor = ? AND clave = ?", (servidor, clave))
 
 

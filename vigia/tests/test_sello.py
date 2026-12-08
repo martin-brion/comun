@@ -7,7 +7,9 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import unittest
+from unittest import mock
 
 from vigia import __main__ as cli
 from vigia import chequeos, config, corrida, ejecutor, estado, sello
@@ -332,6 +334,58 @@ class RevisionDev2(Sello):
         self.assertEqual(self.incidentes(), {DERIVA: "deriva"})
         self.s.servicios["db"] = f"postgres:16.15@{H}"
         correr(AHORA + 240, self.detenido())                               # lo sellado, pero detenido: no cierra
+        self.assertEqual((self.incidentes(), self.sellado()), ({DERIVA: "deriva"}, id_de(H)))
+
+    # 8
+    def test_8_chequear_valida_el_movimiento_y_decide_el_sello_en_una_sola_operacion(self):
+        """El intercalado de la revisión: `chequear` toma la foto A y valida el movimiento; justo después el ejecutor
+        aplica, verifica y resella B (otro proceso, con su propia conexión). Sin la operación atómica, `chequear` compara
+        su foto A contra el sello B y abre una deriva por un cambio del propio vigía. Con ella, el ejecutor no puede dejar
+        su intención entre la validación y la decisión: espera, y aplica sobre lo ya decidido."""
+        cfg = self.config(componentes={PG: {"nivel": "patch", "sello": True}}, sello={"cada_min": 5})
+        self.correr()
+        termino = threading.Event()
+
+        def ejecutor_aplica():
+            otra = estado.abrir(cfg["estado_dir"])
+            try:
+                n = estado.abrir_intento(otra, "x", "principal", {"pares": [["pila", "db"]]}, AHORA + 61)
+                m = estado.intencion(otra, "x", "principal", "aplicar", {"servicio": "db", "proyecto": "pila"}, AHORA + 61)
+                self.s.servicios["db"] = f"postgres:16.16@{H2}"
+                estado.resultado(otra, m, "hecho", "", AHORA + 62)
+                sello.resellar(cfg, otra, "principal", PG, {("pila", "db"): frozenset({id_de(H2)})}, AHORA + 62)
+                estado.cerrar_intento(otra, n, "hecho", AHORA + 62)
+            finally:
+                otra.close()
+                termino.set()
+        original, vistas = estado.movimiento, []
+
+        def movimiento(db, servidor):
+            valor = original(db, servidor)
+            vistas.append(valor)
+            if len(vistas) == 2:                       # la validación, con la foto ya tomada
+                threading.Thread(target=ejecutor_aplica, daemon=True).start()
+                termino.wait(1)                        # sin la operación atómica, el ejecutor termina acá
+            return valor
+        with mock.patch.object(estado, "movimiento", movimiento):
+            chequeos.chequear(cfg, AHORA + 60, tomar=self.s.tomar)
+        self.assertTrue(termino.wait(30))
+        self.assertEqual((self.incidentes(), self.sellado()), ({}, id_de(H2)))
+        chequeos.chequear(cfg, AHORA + 400, tomar=self.s.tomar)           # la mirada siguiente, tampoco
+        self.assertEqual(self.incidentes(), {})
+
+    def test_8_sellar_no_acepta_el_pase_si_empieza_un_intento_mientras_mide(self):
+        self.correr()
+        self.s.servicios["db"] = f"postgres:16.16@{H2}"
+        self.correr(AHORA + 60)
+        original = self.s.tomar
+
+        def tomar(servidor, ahora, vigencia):
+            t = original(servidor, ahora, vigencia)
+            estado.abrir_intento(self.db(), "x", "principal", {"pares": [["pila", "db"]]}, ahora)
+            return t
+        hecho, texto = sello.sellar(self.cfg, "principal", "db", AHORA + 90, tomar)
+        self.assertFalse(hecho, texto)
         self.assertEqual((self.incidentes(), self.sellado()), ({DERIVA: "deriva"}, id_de(H)))
 
 
