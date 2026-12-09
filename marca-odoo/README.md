@@ -7,12 +7,17 @@ marca y escribe un módulo chico, sin Python propio, que se instala como cualqui
 |---|---|
 | Botones y enlaces, modo claro | el color de la marca, oscurecido lo justo para que la letra blanca dé 4,5:1 |
 | Barra superior, los dos modos | ese mismo color, o el de `--barra`, también con letra blanca a 4,5:1 |
+| Botones, modo oscuro | el de acción, oscurecido para que siga en 4,5:1 cuando `web_dark_mode` lo aclara al pasar y al apretar |
 | Enlaces, modo oscuro | el color de la marca, aclarado lo justo para dar 4,5:1 sobre el fondo oscuro |
-| Grilla de aplicaciones (`web_responsive`) | un tinte claro de la marca en modo claro; grises neutros en el oscuro |
-| Ícono de la pestaña | el PNG de `--icono`, si se da |
+| Grilla de aplicaciones (`web_responsive`) | un tinte claro de la marca, con letra oscura, en los dos modos: así la deja `web_responsive` con `web_dark_mode`. Una grilla oscura es una hoja propia de la casa, que manda sobre estas variables |
+| Ícono de la pestaña | el PNG cuadrado de `--icono`, si se da |
 
-No toca el sitio web, los reportes, la tipografía ni el logo del acceso (es el logo de la compañía, un dato de Odoo). El
-modo oscuro aplica si la base tiene `web_dark_mode` de OCA; sin él, esa parte no hace nada.
+No cambia la tipografía ni el logo del acceso (es el logo de la compañía, un dato de Odoo). El modo oscuro aplica si la
+base tiene `web_dark_mode` de OCA; sin él, esa parte no hace nada.
+
+**Alcance:** las variables van al paquete de variables primarias de Odoo, que también usan el frontend y los reportes.
+Un sitio con tema propio y un reporte con colores propios no deberían cambiar, pero se comprueba con una captura antes y
+después, en la base de prueba.
 
 ## Uso
 
@@ -38,6 +43,6 @@ python marca_odoo.py --marca ejemplo/marca.json --modulo ejemplo_marca --nombre 
 bash scripts/test.sh
 ```
 
-Solo biblioteca estándar de Python 3.8 o más nuevo. Las pruebas no levantan Odoo: comprueban colores, contrastes,
-archivos, manifiesto, determinismo y que no se pise una carpeta ajena. Que el backend se vea bien se mira en una base de
-prueba, en los dos modos, antes de llevarlo a producción.
+Solo biblioteca estándar de Python 3.8 o más nuevo. Las pruebas no levantan Odoo: comprueban colores, contrastes
+(también al pasar y al apretar), archivos, manifiesto, determinismo, el reemplazo seguro y que no se pise una carpeta
+ajena. Que el backend se vea bien se mira en una base de prueba, en los dos modos, antes de llevarlo a producción.

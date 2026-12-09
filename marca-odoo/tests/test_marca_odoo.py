@@ -16,11 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import marca_odoo as m  # noqa: E402
 
 
-def png_1x1():
+def png_1x1(ancho=1, alto=1):
     def bloque(tipo, datos):
         return struct.pack(">I", len(datos)) + tipo + datos + struct.pack(">I", zlib.crc32(tipo + datos))
-    return (b"\x89PNG\r\n\x1a\n" + bloque(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-            + bloque(b"IDAT", zlib.compress(b"\x00\x10\x80\xc0")) + bloque(b"IEND", b""))
+    filas = (b"\x00" + b"\x10\x80\xc0" * ancho) * alto
+    return (b"\x89PNG\r\n\x1a\n" + bloque(b"IHDR", struct.pack(">IIBBBBB", ancho, alto, 8, 2, 0, 0, 0))
+            + bloque(b"IDAT", zlib.compress(filas)) + bloque(b"IEND", b""))
 
 
 def variables(texto):
@@ -66,6 +67,16 @@ class Colores(Base):
         self.assertEqual(p["accion"], "#1A3D6E")
         self.assertNotEqual(p["enlace_oscuro"], "#1A3D6E")
         self.assertGreaterEqual(m.contraste(p["enlace_oscuro"], m.FONDO_OSCURO), m.MINIMO)
+
+    def test_el_boton_oscuro_se_lee_tambien_al_pasar_y_al_apretar(self):
+        for marca in ("#FFFFFF", "#1FB5A8", "#F2C94C", "#000000"):
+            p = m.paleta(marca)
+            for puntos in (0, 0.05, 0.10):
+                self.assertGreaterEqual(m.contraste(m.aclarar(p["boton_oscuro"], puntos), m.BLANCO), m.MINIMO, marca)
+
+    def test_aclarar_como_sass(self):
+        self.assertEqual(m.aclarar("#808080", 0.10), "#9A9A9A")   # lighten(#808080, 10%) en Sass
+        self.assertEqual(m.aclarar("#FFFFFF", 0.10), "#FFFFFF")
 
     def test_la_barra_propia_tambien_se_lee_con_blanco(self):
         p = m.paleta("#1FB5A8", "#F2C94C")
@@ -125,6 +136,57 @@ class Modulo(Base):
         self.assertEqual(self.aplicar()[0], 0)
         self.assertFalse((self.tmp / "addons" / "ejemplo_marca" / "views").exists())
 
+    def test_regenerar_no_deja_carpetas_temporales(self):
+        self.aplicar()
+        self.aplicar()
+        self.assertEqual(sorted(p.name for p in (self.tmp / "addons").iterdir()), ["ejemplo_marca"])
+
+    def test_si_falla_la_escritura_queda_la_version_anterior(self):
+        self.aplicar()
+        mod = self.tmp / "addons" / "ejemplo_marca"
+        antes = {p.relative_to(mod).as_posix(): p.read_bytes() for p in mod.rglob("*") if p.is_file()}
+        original = Path.write_bytes
+        llamadas = []
+
+        def falla(ruta, datos):
+            llamadas.append(ruta)
+            if len(llamadas) == 2:
+                raise OSError("disco lleno")
+            return original(ruta, datos)
+        Path.write_bytes = falla
+        try:
+            codigo, _, error = self.aplicar("--barra", "#202020")
+        finally:
+            Path.write_bytes = original
+        self.assertEqual(codigo, 2)
+        self.assertIn("disco lleno", error)
+        despues = {p.relative_to(mod).as_posix(): p.read_bytes() for p in mod.rglob("*") if p.is_file()}
+        self.assertEqual(antes, despues)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "addons").iterdir()), ["ejemplo_marca"])
+
+    def test_admite_el_cache_de_python_de_odoo(self):
+        self.aplicar()
+        cache = self.tmp / "addons" / "ejemplo_marca" / "__pycache__"
+        cache.mkdir()
+        (cache / "__init__.cpython-312.pyc").write_bytes(b"\x00")
+        self.assertEqual(self.aplicar()[0], 0)
+
+    def test_no_pisa_si_el_readme_solo_cita_la_herramienta(self):
+        ajena = self.tmp / "addons" / "ejemplo_marca"
+        ajena.mkdir(parents=True)
+        (ajena / "README.md").write_text("Notas: esto no es Generado por `marca_odoo.py` x\n", encoding="utf-8")
+        self.assertEqual(self.aplicar()[0], 2)
+        self.assertTrue((ajena / "README.md").is_file())
+
+    def test_no_pisa_una_generada_con_archivos_agregados(self):
+        self.aplicar()
+        extra = self.tmp / "addons" / "ejemplo_marca" / "models.py"
+        extra.write_text("# agregado a mano\n", encoding="utf-8")
+        codigo, _, error = self.aplicar()
+        self.assertEqual(codigo, 2)
+        self.assertIn("no se pisa", error)
+        self.assertTrue(extra.is_file())
+
     def test_no_pisa_una_carpeta_ajena(self):
         ajena = self.tmp / "addons" / "ejemplo_marca"
         ajena.mkdir(parents=True)
@@ -148,9 +210,18 @@ class Errores(Base):
         self.assertIn("ficha", self.falla("--marca", str(self.tmp / "no.json"), *base))
         self.assertIn("--modulo", self.falla("--marca", str(self.ficha), "--modulo", "Ejemplo-Marca", "--nombre", "E"))
         self.assertIn("--barra", self.falla("--marca", str(self.ficha), *base, "--barra", "#12"))
+        self.assertIn("--modulo", self.falla("--marca", str(self.ficha), "--modulo", "ejemplo_marca\n", "--nombre", "E"))
+        self.assertIn("color_marca", self.falla("--marca", str(self.ficha_con({"color_marca": "#123456\n"}, "c.json")),
+                                                *base))
+        self.assertIn("--barra", self.falla("--marca", str(self.ficha), *base, "--barra", "#123456\n"))
         texto = self.tmp / "icono.png"
         texto.write_text("no es png", encoding="utf-8")
         self.assertIn("PNG", self.falla("--marca", str(self.ficha), *base, "--icono", str(texto)))
+        texto.write_bytes(png_1x1()[:8])
+        self.assertIn("PNG", self.falla("--marca", str(self.ficha), *base, "--icono", str(texto)))
+        texto.write_bytes(png_1x1(2, 1))
+        self.assertIn("cuadrado", self.falla("--marca", str(self.ficha), *base, "--icono", str(texto)))
+        self.assertIn("ícono", self.falla("--marca", str(self.ficha), *base, "--icono", str(self.tmp / "no.png")))
 
 
 class Ejemplo(Base):
