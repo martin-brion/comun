@@ -170,3 +170,19 @@ Estados: `idea → en evaluación → aprobada → en curso → hecha / descarta
 - **Propuesta:** `scripts/test.sh` los rechaza en todo el repo, sin excepciones, y una prueba planta uno y espera el
   rechazo.
 - **Plan:** S. Lo dispara el dueño, antes de traer código de una copia que no sea la suya.
+
+### 18 · marca-odoo: tres observaciones de la primera instalación (0.1.0-dev.1)
+- **Problema:** lo vio el lado que recibe al instalarla en producción (pedido `261209-marca-odoo.md`); ninguna bloquea.
+  1. Odoo toma el `README.md` del módulo generado como descripción y docutils lo lee como RST: la tabla con `|---|`
+     deja dos `ERROR/3 Undefined substitution referenced` en el log al actualizar la lista de módulos.
+  2. Con `web_dark_mode`, el servidor repone la cookie `color_scheme` en cada respuesta: para mirar el oscuro hay que
+     reponerla antes de cada vista. El README no lo dice.
+  3. El ícono es un estático del módulo: tras instalar en caliente, los procesos que ya corrían no lo sirven hasta
+     reciclarse. El README no lo dice.
+- **Propuesta:** el README generado sin tabla (una lista con colores y contrastes, que RST lee sin errores) o la
+  descripción en `static/description/index.html`; la primera es más simple. Dos líneas en el README del componente,
+  en «Probarlo» y en «Uso».
+- **Por qué no va ahora:** cambia los bytes del módulo generado, y llevarlo a producción por un aviso del log no vale
+  un despliegue.
+- **Plan:** S. En `marca-odoo` 0.1.0-dev.2, junto con el próximo cambio que pida regenerar el módulo, o a pedido del
+  dueño. Prueba: el README generado pasa por `docutils` sin errores cuando está disponible.
